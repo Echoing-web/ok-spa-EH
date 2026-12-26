@@ -15,10 +15,11 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 COMMON = """\
-import os, sys, tempfile, time
+import json, os, sys, tempfile, time
 from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
+from ok.core.plugin_staging import apply_pending_plugin_changes, finish_plugin_update, pending_plugin_changes
 from src.workshop_client import Client
 from src.workshop_install import WorkshopInstaller, read_workshop_record
 from src.workshop_mock import MockWorkshopService, plugin_archive, work_row
@@ -46,11 +47,64 @@ try:
     svc.add(work_row(1, "helper", "1.0.0", helper, revision=10, title="Helper One", updated=100), helper)
     other = plugin_archive("other", "1.0.0", entry_source=marker_source(marker))
     svc.add(work_row(2, "other", "1.0.0", other, revision=20, title="Other Two", updated=50), other)
+    failer = plugin_archive("failer", "1.0.0", entry_source=marker_source(marker))
+    svc.add(work_row(3, "failer", "1.0.0", failer, revision=30, title="Failer Three", updated=40), failer)
 
+    # In-memory stand-in for the GitHub HTTP session used by ok-script's public helpers.
+    github_blob = plugin_archive("github_demo", "1.2.0", entry_source=marker_source(marker))
+    github_url = "https://github.com/Acme/Plugins/releases/download/v1.2.0/github_demo-1.2.0.zip"
+    github_releases = [{
+        "tag_name": "v1.2.0", "draft": False, "prerelease": False,
+        "assets": [{"name": "github_demo-1.2.0.zip", "size": len(github_blob),
+                    "browser_download_url": github_url}],
+    }]
+
+    class FakeResponse:
+        def __init__(self, payload=None, content=b"", status=200, headers=None):
+            self._payload = payload
+            self._content = content
+            self.status = status
+            self.headers = headers or {}
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
+            return False
+        def raise_for_status(self):
+            if self.status >= 400:
+                raise RuntimeError("HTTP %s" % self.status)
+        def json(self):
+            return self._payload
+        def iter_content(self, chunk_size=65536):
+            for i in range(0, len(self._content), 37):
+                yield self._content[i:i + 37]
+
+    class FakeGithubSession:
+        def __init__(self, releases, downloads):
+            self.releases = releases
+            self.downloads = downloads
+            self.calls = []
+        def get(self, url, *, params=None, headers=None, stream=False, timeout=None):
+            self.calls.append(url)
+            if url.endswith("/releases"):
+                return FakeResponse(payload=self.releases, headers={"Content-Type": "application/json"})
+            content = self.downloads.get(url)
+            if content is None:
+                return FakeResponse(status=404)
+            return FakeResponse(content=content)
+
+    github_session = FakeGithubSession(github_releases, {github_url: github_blob})
     client = Client(svc.origin, app_version=APP)
     installer = WorkshopInstaller(svc.origin, import_base=base, app_version=APP)
-    page = WorkshopPage(client=client, installer=installer, auto_refresh=False)
+    page = WorkshopPage(client=client, installer=installer, auto_refresh=False,
+                        github_session=github_session)
     try:
+        def select_catalog(plugin_id):
+            for row in range(page.list_widget.count()):
+                if page.list_widget.item(row).data(Qt.ItemDataRole.UserRole).id == plugin_id:
+                    page.list_widget.setCurrentRow(row)
+                    return True
+            return False
+
         # --- initial state and catalog -----------------------------------
         assert page.content.objectName() == "workshopContent"
         assert page.origin_label.parent() is page.content, page.origin_label.parent()
@@ -61,8 +115,8 @@ try:
         assert page.install_button.isEnabled() is False
         assert page.refresh_catalog() is True
         assert page.wait_idle()
-        assert page.list_widget.count() == 2, page.list_widget.count()
-        assert "已加载 2 件公开作品" in page.status_label.text(), page.status_label.text()
+        assert page.list_widget.count() == 3, page.list_widget.count()
+        assert "已加载 3 件公开作品" in page.status_label.text(), page.status_label.text()
         first = page.list_widget.item(0).data(Qt.ItemDataRole.UserRole)
         assert first.id == "helper", first.id  # sorted by most recently updated
         assert "Helper One" in page.list_widget.item(0).text()
@@ -75,7 +129,15 @@ try:
         page.search_edit.setText("nothing-matches")
         assert page.list_widget.count() == 0
         page.search_edit.setText("")
-        assert page.list_widget.count() == 2
+        assert page.list_widget.count() == 3
+
+        # --- consent checkbox defaults to unchecked -----------------------
+        prompt_box, consent_box = page._install_prompt(first)
+        assert consent_box.objectName() == "workshopAutoUpdateConsent"
+        assert consent_box.isChecked() is False, "auto-update consent must default to unchecked"
+        assert "自动更新" in consent_box.text(), consent_box.text()
+        assert prompt_box.checkBox() is consent_box
+        prompt_box.deleteLater()
 
         # --- share code lookup --------------------------------------------
         assert page.find_share_code("SP-1") is True
@@ -97,13 +159,13 @@ try:
         assert "全部版本" in page.detail_view.toPlainText(), page.detail_view.toPlainText()
         assert "已加载全部版本" in page.status_label.text(), page.status_label.text()
 
-        # --- install: confirmation gate and queue -------------------------
-        page._ask = lambda title, text: False
+        # --- install: confirmation gate and unchecked-by-default consent --
+        page._confirm_install = lambda work: (False, False)
         assert page.install_work(first) is False
         assert not (base / "helper").exists()
         assert page.install_button.isEnabled() is True
         assert page.install_button.text() == "安装", page.install_button.text()
-        page._ask = lambda title, text: True
+        page._confirm_install = lambda work: (True, False)
         page.install_button.click()
         assert page.wait_idle(15)
         assert (base / "helper" / "manifest.json").is_file()
@@ -116,13 +178,14 @@ try:
         assert "已安装，重启后生效" in page.status_label.text(), page.status_label.text()
         record = read_workshop_record(base / "helper")
         assert record is not None and record["workshop"] == svc.origin
+        assert record["auto_update"] is False, record
 
-        # --- update: only higher version, staged for restart --------------
+        # --- update: manual gate without consent, staged for restart ------
         helper2 = plugin_archive("helper", "1.1.0", entry_source=marker_source(marker))
         svc.add(work_row(1, "helper", "1.1.0", helper2, revision=11, title="Helper One", updated=200), helper2)
         assert page.refresh_catalog() is True
         assert page.wait_idle()
-        assert page.list_widget.count() == 2, page.list_widget.count()
+        assert page.list_widget.count() == 3, page.list_widget.count()
         page.list_widget.setCurrentRow(0)
         assert page.install_button.text() == "更新到 v1.1.0", page.install_button.text()
         assert page.install_button.isEnabled() is True
@@ -147,6 +210,122 @@ try:
         assert page.uninstall_button.isEnabled() is False
         assert page.install_work(first) is False
 
+        # --- simulate restart: staged update applies, consent stays off ----
+        apply_pending_plugin_changes(str(base))
+        finish_plugin_update("helper", import_base=str(base))
+        assert page.refresh_catalog() is True
+        assert page.wait_idle(15)
+        record = read_workshop_record(base / "helper")
+        assert record["plugin_version"] == "1.1.0", record
+        assert record["auto_update"] is False, record
+        applied_text = page.installed_list.item(0).text()
+        assert "helper" in applied_text and "v1.1.0" in applied_text, applied_text
+        assert "更新将在重启后生效" not in applied_text, applied_text
+
+        # --- install 'other' with the explicit automatic-update consent ----
+        assert select_catalog("other")
+        page._confirm_install = lambda work: (True, True)
+        page._ask = lambda title, text: True
+        page.install_button.click()
+        assert page.wait_idle(15)
+        assert (base / "other" / "manifest.json").is_file()
+        other_record = read_workshop_record(base / "other")
+        assert other_record["auto_update"] is True, other_record
+        assert page.installed_list.count() == 2, page.installed_list.count()
+
+        # --- automatic update: only the consented plugin, on refresh ------
+        other2 = plugin_archive("other", "1.1.0", entry_source=marker_source(marker))
+        svc.add(work_row(2, "other", "1.1.0", other2, revision=21, title="Other Two", updated=250), other2)
+        helper3 = plugin_archive("helper", "1.2.0", entry_source=marker_source(marker))
+        svc.add(work_row(1, "helper", "1.2.0", helper3, revision=12, title="Helper One", updated=300), helper3)
+        assert page.refresh_catalog() is True
+        assert page.wait_idle(20)
+        assert "已自动更新 other" in page.status_label.text(), page.status_label.text()
+        assert "已自动更新 other" in page.restart_label.text(), page.restart_label.text()
+        assert not page.restart_label.isHidden()
+        pending = pending_plugin_changes(str(base))
+        assert set(pending) == {"other"}, pending
+        assert pending["other"]["action"] == "update", pending["other"]
+        assert json.loads((base / "other" / "manifest.json").read_text(encoding="utf-8"))["version"] == "1.0.0"
+        items = [page.installed_list.item(i).text() for i in range(page.installed_list.count())]
+        assert any("other" in text and "更新将在重启后生效" in text for text in items), items
+        assert any("helper" in text and "可更新到 v1.2.0" in text for text in items), items
+        assert not marker.exists()
+
+        # --- automatic update failure keeps the old version -----------------
+        # A tampered download fails; the old version stays and nothing is staged.
+        assert select_catalog("failer")
+        page._confirm_install = lambda work: (True, True)
+        page.install_button.click()
+        assert page.wait_idle(15)
+        assert read_workshop_record(base / "failer")["auto_update"] is True
+        failer2 = plugin_archive("failer", "1.1.0", entry_source=marker_source(marker))
+        svc.add(work_row(3, "failer", "1.1.0", failer2, revision=31, title="Failer Three", updated=350), failer2)
+        good31 = svc.blobs[31]
+        svc.blobs[31] = good31[:-1] + bytes([good31[-1] ^ 1])
+        assert page.refresh_catalog() is True
+        assert page.wait_idle(20)
+        assert "自动更新失败" in page.status_label.text(), page.status_label.text()
+        assert "failer" in page.status_label.text() and "已保留旧版本" in page.status_label.text(), page.status_label.text()
+        assert page.status_label.property("workshopError") is True
+        assert json.loads((base / "failer" / "manifest.json").read_text(encoding="utf-8"))["version"] == "1.0.0"
+        pending = pending_plugin_changes(str(base))
+        assert set(pending) == {"other"}, pending
+        assert not marker.exists()
+
+        # The failed revision is not downloaded again automatically; the status
+        # points to a manual update instead.
+        svc.blobs[31] = good31
+        downloads_before = sum(1 for r in svc.requests if r["path"].startswith("/api/v1/download/31"))
+        assert page.refresh_catalog() is True
+        assert page.wait_idle(20)
+        assert "自动更新失败" in page.status_label.text(), page.status_label.text()
+        assert "手动更新" in page.status_label.text(), page.status_label.text()
+        assert sum(1 for r in svc.requests if r["path"].startswith("/api/v1/download/31")) == downloads_before
+        assert json.loads((base / "failer" / "manifest.json").read_text(encoding="utf-8"))["version"] == "1.0.0"
+
+        # Manual update after the confirmation still works for the repaired plugin.
+        assert select_catalog("failer")
+        assert page.install_button.text() == "更新到 v1.1.0", page.install_button.text()
+        assert page.install_button.isEnabled() is True
+        page._ask = lambda title, text: True
+        page.install_button.click()
+        assert page.wait_idle(15)
+        pending = pending_plugin_changes(str(base))
+        assert set(pending) == {"other", "failer"}, pending
+        assert pending["failer"]["action"] == "update", pending["failer"]
+        assert "更新已排队" in page.status_label.text(), page.status_label.text()
+        assert not marker.exists()
+
+        # --- GitHub manual import through ok-script public adapter --------
+        page._prompt_github_repository = lambda: ""
+        assert page.github_import() is False
+        assert "已取消 GitHub 导入" in page.status_label.text(), page.status_label.text()
+        page._prompt_github_repository = lambda: "not a repo"
+        page.github_button.click()
+        assert page.wait_idle(15)
+        assert "读取 GitHub 发布资产失败" in page.status_label.text(), page.status_label.text()
+        assert page.status_label.property("workshopError") is True
+        assert len(github_session.calls) == 0, github_session.calls  # invalid repo never reaches HTTP
+        page._prompt_github_repository = lambda: "Acme/Plugins"
+        page._ask = lambda title, text: False
+        page.github_button.click()
+        assert page.wait_idle(15)
+        assert "已取消 GitHub 导入" in page.status_label.text(), page.status_label.text()
+        assert not (base / "github_demo").exists()
+        assert len(github_session.calls) == 1 and github_session.calls[0].endswith("/releases")
+        page._ask = lambda title, text: True
+        page.github_button.click()
+        assert page.wait_idle(20)
+        assert (base / "github_demo" / "manifest.json").is_file()
+        assert read_workshop_record(base / "github_demo") is None
+        assert "已从 GitHub 导入（手动插件）" in page.status_label.text(), page.status_label.text()
+        assert "不会被工坊自动更新接管" in page.status_label.text()
+        assert not marker.exists()
+        assert sum(1 for u in github_session.calls if u.endswith("/releases")) == 2, github_session.calls
+        assert sum(1 for u in github_session.calls if "/download/" in u) == 1, github_session.calls
+        assert page.installed_list.count() == 3, page.installed_list.count()  # manual import is not listed
+
         # --- offline keeps the last loaded catalog ------------------------
         before = list(page.controller.items)
         svc.overrides["/api/v1/works"] = (500, {"detail": "down"})
@@ -154,12 +333,8 @@ try:
         assert page.wait_idle()
         assert "已保留上次加载的目录" in page.status_label.text(), page.status_label.text()
         assert page.status_label.property("workshopError") is True
-        assert page.list_widget.count() == 2, page.list_widget.count()
+        assert page.list_widget.count() == 3, page.list_widget.count()
         assert page.controller.items == tuple(before)
-
-        # --- GitHub import is only an explanatory boundary ----------------
-        page.github_button.click()
-        assert "GitHub" in page.status_label.text(), page.status_label.text()
     finally:
         page.deleteLater()
         app.processEvents()
@@ -180,7 +355,7 @@ try:
                 target_row = row
         assert target_row is not None
         page2.list_widget.setCurrentRow(target_row)
-        page2._ask = lambda title, text: True
+        page2._confirm_install = lambda work: (True, False)
         page2.install_button.click()
         assert page2.wait_idle(15)
         assert (base2 / "other" / "manifest.json").is_file()
@@ -295,7 +470,7 @@ def run_script(script: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-X", "utf8", "-c", script],
         cwd=ROOT, env=env, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=120,
+        encoding="utf-8", errors="replace", timeout=180,
     )
 
 

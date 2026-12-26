@@ -6,20 +6,24 @@ All extraction/staging/apply steps go through ok-script 3.0.31 public functions.
 """
 
 import json
+import hashlib
 import tempfile
 import unittest
 import zipfile
 from io import BytesIO
 from pathlib import Path
 
+from ok.core.plugins import read_plugin_source
 from ok.core.plugin_staging import (
     apply_pending_plugin_changes, finish_plugin_update, pending_plugin_changes,
 )
+from ok.core.script_packager import MAX_ARCHIVE_SIZE
 from src.workshop_client import (
     Client, IntegrityError, UnavailableError, WorkshopError, parse_work,
 )
 from src.workshop_install import (
-    WorkshopInstallError, WorkshopInstaller, import_local_plugin, read_workshop_record,
+    WorkshopInstallError, WorkshopInstaller, github_import_assets, github_import_plugin,
+    import_local_plugin, read_workshop_record,
 )
 from src.workshop_mock import MockWorkshopService, plugin_archive, work_row
 
@@ -44,6 +48,58 @@ def raw_zip(members) -> bytes:
             info.external_attr = 0o644 << 16
             archive.writestr(info, content)
     return buffer.getvalue()
+
+
+class FakeResponse:
+    """Minimal requests.Response stand-in for ok-script's public GitHub helpers."""
+
+    def __init__(self, *, payload=None, content=b"", status=200, headers=None):
+        self._payload = payload
+        self._content = content
+        self.status = status
+        self.headers = headers or {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise RuntimeError(f"HTTP {self.status}")
+
+    def json(self):
+        return self._payload
+
+    def iter_content(self, chunk_size=65536):
+        size = max(1, min(int(chunk_size), 37))
+        for index in range(0, len(self._content), size):
+            yield self._content[index:index + size]
+
+
+class FakeGithubSession:
+    """Offline stand-in for requests.Session; nothing leaves the process."""
+
+    def __init__(self, releases=None, downloads=None, *, error=None, headers=None):
+        self.releases = releases
+        self.downloads = downloads or {}
+        self.error = error
+        self.headers = headers or {}
+        self.calls = []
+
+    def get(self, url, *, params=None, headers=None, stream=False, timeout=None):
+        self.calls.append({
+            "url": url, "params": params, "headers": headers, "stream": stream, "timeout": timeout,
+        })
+        if self.error is not None:
+            raise self.error
+        if url.endswith("/releases"):
+            return FakeResponse(payload=self.releases, headers={"Content-Type": "application/json"})
+        content = self.downloads.get(url)
+        if content is None:
+            return FakeResponse(status=404)
+        return FakeResponse(content=content, headers=dict(self.headers.get(url, {})))
 
 
 class WorkshopInstallCase(unittest.TestCase):
@@ -72,6 +128,17 @@ class WorkshopInstallCase(unittest.TestCase):
         row = work_row(number, plugin_id, version, blob, revision=revision, **overrides)
         service.add(row, blob)
         return row, blob
+
+    def github_asset(self, plugin_id="github_demo", version="1.2.0", blob=None, **kwargs):
+        blob = self.blob(plugin_id, version) if blob is None else blob
+        name = kwargs.pop("name", f"{plugin_id}-{version}.zip")
+        url = kwargs.pop(
+            "url",
+            f"https://github.com/acme/plugins/releases/download/v{version}/{name}",
+        )
+        asset = {"name": name, "url": url, "tag": f"v{version}", "repository": "acme/plugins"}
+        asset.update(kwargs)
+        return asset, blob
 
     def catalog(self, client=None):
         items, _login = (client or self.client).listing("all")
@@ -168,6 +235,7 @@ class WorkshopInstallCase(unittest.TestCase):
     def test_update_only_same_origin_same_code_higher_version(self):
         self.publish("helper", "1.0.0", number=1, revision=10)
         self.installer.install(self.client, self.catalog()["helper"])
+        self.assertIs(read_workshop_record(self.base / "helper")["auto_update"], False)
 
         self.publish("helper", "1.1.0", number=1, revision=11)
         pending_row, _ = self.publish("helper", "1.2.0", number=1, revision=12,
@@ -175,7 +243,10 @@ class WorkshopInstallCase(unittest.TestCase):
         lower_row, _ = self.publish("helper", "0.9.0", number=1, revision=9)
         works = self.catalog()
         self.assertEqual("1.1.0", works["helper"].version)
-        updates = self.installer.auto_updates([works["helper"]])
+        # Without explicit consent a higher version is only offered manually.
+        self.assertEqual({}, self.installer.auto_updates([works["helper"]]))
+        self.assertEqual([], self.installer.apply_auto_updates(self.client, list(works.values())))
+        updates = self.installer.update_candidates([works["helper"]])
         self.assertEqual(["helper"], list(updates))
 
         # Pending, lower and equal versions are never auto-updated.
@@ -219,7 +290,8 @@ class WorkshopInstallCase(unittest.TestCase):
 
         # A later update is measured against the applied version.
         self.publish("helper", "1.3.0", number=1, revision=13)
-        updates = self.installer.auto_updates(self.catalog().values())
+        self.assertEqual({}, self.installer.auto_updates(self.catalog().values()))
+        updates = self.installer.update_candidates(self.catalog().values())
         self.assertEqual("1.3.0", updates["helper"].version)
 
     def test_other_workshop_origin_cannot_update_or_delete(self):
@@ -236,6 +308,7 @@ class WorkshopInstallCase(unittest.TestCase):
         other_work = self.catalog(other_client)["helper"]
 
         self.assertEqual({}, other_installer.auto_updates([other_work]))
+        self.assertEqual({}, other_installer.update_candidates([other_work]))
         self.assertFalse(other_installer.can_auto_update(
             other_work, other_installer.installed_entries()["helper"]))
         with self.assertRaises(WorkshopInstallError):
@@ -353,15 +426,19 @@ class WorkshopInstallCase(unittest.TestCase):
         self.publish("managed", "1.0.0", number=2, revision=21)
         self.installer.install(self.client, self.catalog()["managed"])
         self.publish("managed", "1.2.0", number=2, revision=22)
-        updates = self.installer.auto_updates(self.catalog().values())
+        # Installed without consent: manual update candidate only.
+        self.assertEqual({}, self.installer.auto_updates(self.catalog().values()))
+        self.assertEqual([], self.installer.apply_auto_updates(self.client, list(self.catalog().values())))
+        updates = self.installer.update_candidates(self.catalog().values())
         self.assertEqual(["managed"], list(updates))
         self.assertEqual("1.2.0", updates["managed"].version)
         self.assert_no_marker()
 
     def test_manual_import_replaces_managed_copy_and_drops_ownership(self):
         self.publish("helper", "1.0.0", number=1, revision=10)
-        self.installer.install(self.client, self.catalog()["helper"])
+        self.installer.install(self.client, self.catalog()["helper"], auto_update_consent=True)
         self.assertTrue(self.installer.installed_entries()["helper"]["managed"])
+        self.assertIs(read_workshop_record(self.base / "helper")["auto_update"], True)
 
         manual_zip = self.tmp / "helper-2.0.0.zip"
         manual_zip.write_bytes(self.blob("helper", "2.0.0"))
@@ -379,9 +456,261 @@ class WorkshopInstallCase(unittest.TestCase):
         # A workshop version, even higher, no longer auto-updates this plugin.
         self.publish("helper", "3.0.0", number=1, revision=30)
         self.assertEqual({}, self.installer.auto_updates([self.catalog()["helper"]]))
+        self.assertEqual([], self.installer.apply_auto_updates(self.client, list(self.catalog().values())))
         with self.assertRaises(WorkshopInstallError):
             self.installer.update(self.client, self.catalog()["helper"])
         self.assert_no_staging()
+
+    # -- explicit automatic-update consent ---------------------------------
+    def test_auto_update_requires_explicit_consent_and_legacy_records_default_off(self):
+        self.publish("helper", "1.0.0", number=1, revision=10)
+        self.installer.install(self.client, self.catalog()["helper"])
+        record = read_workshop_record(self.base / "helper")
+        self.assertIs(record["auto_update"], False)
+        self.assertFalse(self.installer.consents_auto_update(self.installer.installed_entries()["helper"]))
+        self.publish("helper", "1.1.0", number=1, revision=11)
+        works = list(self.catalog().values())
+        self.assertEqual({}, self.installer.auto_updates(works))
+        self.assertEqual([], self.installer.apply_auto_updates(self.client, works))
+        self.assertEqual("1.0.0", self.installed_version())
+        self.assertEqual({}, self.installer.pending_changes())
+
+        # A legacy workshop record written before consent existed defaults to off.
+        source = self.base / "helper" / ".ok-plugin-source.json"
+        data = json.loads(source.read_text(encoding="utf-8"))
+        del data["auto_update"]
+        source.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIs(read_workshop_record(self.base / "helper")["auto_update"], False)
+        self.assertEqual({}, self.installer.auto_updates(works))
+        self.assertEqual([], self.installer.apply_auto_updates(self.client, works))
+        self.assert_no_marker()
+
+    def test_auto_update_applies_only_consented_and_keeps_old_version_on_failure(self):
+        self.publish("helper", "1.0.0", number=1, revision=10)
+        self.publish("other", "1.0.0", number=2, revision=20)
+        self.installer.install(self.client, self.catalog()["helper"], auto_update_consent=True)
+        self.installer.install(self.client, self.catalog()["other"])
+        self.assertIs(read_workshop_record(self.base / "helper")["auto_update"], True)
+        self.assertIs(read_workshop_record(self.base / "other")["auto_update"], False)
+
+        self.publish("helper", "1.1.0", number=1, revision=11)
+        self.publish("other", "1.1.0", number=2, revision=21)
+        works = list(self.catalog().values())
+        self.assertEqual(["helper"], list(self.installer.auto_updates(works)))
+
+        results = self.installer.apply_auto_updates(self.client, works)
+        self.assertEqual(1, len(results))
+        self.assertTrue(results[0]["ok"])
+        self.assertEqual("helper", results[0]["namespace"])
+        self.assertEqual("update", results[0]["action"])
+        self.assertTrue(results[0]["restart_required"])
+        self.assertEqual("1.0.0", self.installed_version("helper"))
+        self.assertEqual("1.0.0", self.installed_version("other"))
+        self.assertEqual({"helper"}, set(self.installer.pending_changes()))
+
+        # Applying the staged update at restart keeps the consent decision.
+        apply_pending_plugin_changes(str(self.base))
+        finish_plugin_update("helper", import_base=str(self.base))
+        self.assertEqual("1.1.0", self.installed_version("helper"))
+        record = read_workshop_record(self.base / "helper")
+        self.assertEqual("1.1.0", record["plugin_version"])
+        self.assertIs(record["auto_update"], True)
+        self.assertEqual({}, self.installer.pending_changes())
+        self.assert_no_marker()
+
+        # A tampered download fails the automatic update and keeps the old version.
+        self.publish("helper", "1.2.0", number=1, revision=12)
+        good = self.service.blobs[12]
+        self.service.blobs[12] = good[:-1] + bytes([good[-1] ^ 1])
+        bad = self.catalog()["helper"]
+        self.assertEqual("1.2.0", bad.version)
+        results = self.installer.apply_auto_updates(self.client, [bad])
+        self.assertEqual(1, len(results))
+        self.assertFalse(results[0]["ok"])
+        self.assertEqual("helper", results[0]["namespace"])
+        self.assertTrue(results[0]["error"])
+        self.assertEqual("1.1.0", self.installed_version("helper"))
+        self.assertEqual({}, self.installer.pending_changes())
+        self.assert_no_marker()
+
+        # The same failed revision is not downloaded again automatically; the
+        # user is pointed to a manual update instead.
+        downloads = [r for r in self.service.requests if r["path"].startswith("/api/v1/download/")]
+        results = self.installer.apply_auto_updates(self.client, [self.catalog()["helper"]])
+        self.assertEqual(1, len(results))
+        self.assertFalse(results[0]["ok"])
+        self.assertIn("手动更新", results[0]["error"])
+        self.assertEqual(
+            len(downloads),
+            len([r for r in self.service.requests if r["path"].startswith("/api/v1/download/")]),
+        )
+        self.assertEqual("1.1.0", self.installed_version("helper"))
+
+        # After the source is repaired a manual update still works.
+        self.service.blobs[12] = good
+        outcome = self.installer.update(self.client, self.catalog()["helper"])
+        self.assertEqual("update", outcome["action"])
+        self.assertTrue(outcome["restart_required"])
+        self.assertEqual(["helper"], list(self.installer.pending_changes()))
+        self.assert_no_marker()
+
+    # -- GitHub manual import through ok-script public entry ---------------
+    def test_github_assets_use_public_entry_and_reject_bad_repository(self):
+        blob = self.blob("github_demo", "1.2.0")
+        url = "https://github.com/acme/plugins/releases/download/v1.2.0/github_demo-1.2.0.zip"
+        releases = [
+            {"tag_name": "v1.0.0", "draft": True, "prerelease": False, "assets": [
+                {"name": "draft.zip", "size": 10,
+                 "browser_download_url": "https://github.com/acme/plugins/releases/download/v1.0.0/draft.zip"},
+            ]},
+            {"tag_name": "v1.2.0", "draft": False, "prerelease": False, "assets": [
+                {"name": "notes.txt", "size": 5,
+                 "browser_download_url": "https://github.com/acme/plugins/releases/download/v1.2.0/notes.txt"},
+                {"name": "github_demo-1.2.0.zip", "size": len(blob), "browser_download_url": url},
+            ]},
+        ]
+        session = FakeGithubSession(releases)
+        full, assets = github_import_assets("https://github.com/Acme/Plugins/", session=session)
+        self.assertEqual("Acme/Plugins", full)
+        self.assertEqual(1, len(assets))
+        self.assertEqual("github_demo-1.2.0.zip", assets[0]["name"])
+        self.assertEqual(url, assets[0]["url"])
+        self.assertEqual("v1.2.0", assets[0]["tag"])
+        self.assertEqual("Acme/Plugins", assets[0]["repository"])
+        self.assertEqual(1, len(session.calls))
+        self.assertEqual("https://api.github.com/repos/Acme/Plugins/releases", session.calls[0]["url"])
+        self.assertEqual({"per_page": 20}, session.calls[0]["params"])
+        self.assertTrue(session.calls[0]["timeout"])
+
+        for value in ("", "   ", "not a repo", "https://gitlab.com/acme/plugins",
+                      "acme/plugins/extra", "acme/plugins?tab=1", 123):
+            with self.assertRaises(WorkshopInstallError):
+                github_import_assets(value, session=session)
+
+        # Transport failures and repositories without plugin archives are reported.
+        failed = FakeGithubSession(error=OSError("offline"))
+        with self.assertRaises(WorkshopInstallError) as caught:
+            github_import_assets("acme/plugins", session=failed)
+        self.assertIn("无法读取 GitHub 发布资产", str(caught.exception))
+        empty = FakeGithubSession([{"tag_name": "v1", "assets": []}])
+        with self.assertRaises(WorkshopInstallError):
+            github_import_assets("acme/plugins", session=empty)
+
+    def test_github_import_downloads_checks_and_installs_as_manual(self):
+        asset, blob = self.github_asset()
+        session = FakeGithubSession(downloads={asset["url"]: blob})
+        result = github_import_plugin(
+            asset, session=session, import_base=str(self.base), repository="acme/plugins",
+        )
+        self.assertTrue(result["manual"])
+        self.assertEqual("github", result["source_kind"])
+        self.assertEqual("acme/plugins", result["repository"])
+        self.assertEqual("v1.2.0", result["tag"])
+        self.assertEqual("1.2.0", result["version"])
+        self.assertEqual(hashlib.sha256(blob).hexdigest(), result["sha256"])
+        self.assertFalse(result["restart_required"])
+        self.assertEqual("install", result["action"])
+        self.assertEqual("github_demo", result["namespace"])
+        self.assertTrue((self.base / "github_demo" / "manifest.json").is_file())
+        self.assertIsNone(read_workshop_record(self.base / "github_demo"))
+        self.assertEqual(
+            {"repository": "acme/plugins", "tag": "v1.2.0", "asset_name": "github_demo-1.2.0.zip"},
+            read_plugin_source(self.base / "github_demo"),
+        )
+        self.assertFalse(self.installer.installed_entries()["github_demo"]["managed"])
+        self.assert_no_marker()
+        self.assertEqual(1, len(session.calls))
+        self.assertEqual(asset["url"], session.calls[0]["url"])
+        self.assertTrue(session.calls[0]["stream"])
+        self.assertTrue(session.calls[0]["timeout"])
+
+        # Workshop automatic updates never take over this GitHub manual import.
+        self.publish("github_demo", "2.0.0", number=5, revision=50)
+        works = list(self.catalog().values())
+        self.assertEqual({}, self.installer.auto_updates(works))
+        self.assertEqual([], self.installer.apply_auto_updates(self.client, works))
+        with self.assertRaises(WorkshopInstallError):
+            self.installer.update(self.client, self.catalog()["github_demo"])
+        self.assertEqual("1.2.0", self.installed_version("github_demo"))
+        self.assert_no_marker()
+
+    def test_github_import_rejects_bad_asset_archive_and_conflicts(self):
+        asset, blob = self.github_asset()
+        session = FakeGithubSession(downloads={asset["url"]: blob})
+        # Unsafe names, non-package suffixes, non-GitHub URLs and repo mismatch
+        # are refused before any download request is made.
+        with self.assertRaises(WorkshopInstallError):
+            github_import_plugin(dict(asset, name="../evil.zip"), session=session, import_base=str(self.base))
+        with self.assertRaises(WorkshopInstallError):
+            github_import_plugin(dict(asset, name="notes.txt"), session=session, import_base=str(self.base))
+        with self.assertRaises(WorkshopInstallError):
+            github_import_plugin(dict(asset, url="http://evil.example/plugin.zip"), session=session,
+                                 import_base=str(self.base))
+        with self.assertRaises(WorkshopInstallError):
+            github_import_plugin(dict(asset, url="https://github.com/other/repo/releases/download/v1/plugin.zip"),
+                                 session=session, import_base=str(self.base), repository="acme/plugins")
+        with self.assertRaises(WorkshopInstallError):
+            github_import_plugin(asset, session=session, import_base=str(self.base), repository="other/repo")
+        with self.assertRaises(WorkshopInstallError):
+            github_import_plugin(asset, session=session, import_base=str(self.base), repository="not a repo")
+        with self.assertRaises(WorkshopInstallError):
+            github_import_plugin("not-an-asset", session=session, import_base=str(self.base))
+        self.assertEqual([], session.calls)
+        self.assertFalse((self.base / "github_demo").exists())
+
+        # Non-plugin bytes, oversized Content-Length, missing entry module and missing version.
+        plain_url = "https://github.com/acme/plugins/releases/download/v9/plain.zip"
+        plain = {"name": "plain.zip", "url": plain_url, "tag": "v9", "repository": "acme/plugins"}
+        with self.assertRaises(WorkshopInstallError):
+            github_import_plugin(plain, session=FakeGithubSession(downloads={plain_url: b"not a zip"}),
+                                 import_base=str(self.base))
+        big_url = "https://github.com/acme/plugins/releases/download/v9/big.zip"
+        big = {"name": "big.zip", "url": big_url, "tag": "v9", "repository": "acme/plugins"}
+        too_big = FakeGithubSession(
+            downloads={big_url: blob},
+            headers={big_url: {"Content-Length": str(MAX_ARCHIVE_SIZE + 1)}},
+        )
+        with self.assertRaises(WorkshopInstallError) as caught:
+            github_import_plugin(big, session=too_big, import_base=str(self.base))
+        self.assertIn("too large", str(caught.exception))
+
+        missing_blob = plugin_archive("missing_entry", "1.0.0", tasks=[["nope_module", "MainTask"]])
+        missing_asset, _ = self.github_asset("missing_entry", "1.0.0", blob=missing_blob)
+        with self.assertRaises(WorkshopError):
+            github_import_plugin(missing_asset, session=FakeGithubSession(
+                downloads={missing_asset["url"]: missing_blob}), import_base=str(self.base))
+        self.assertFalse((self.base / "missing_entry").exists())
+
+        no_version = plugin_archive("no_version", "1.0.0", manifest_extra={"version": ""})
+        no_version_asset, _ = self.github_asset("no_version", "1.0.0", blob=no_version)
+        with self.assertRaises(WorkshopInstallError) as caught:
+            github_import_plugin(no_version_asset, session=FakeGithubSession(
+                downloads={no_version_asset["url"]: no_version}), import_base=str(self.base))
+        self.assertIn("缺少版本", str(caught.exception))
+        self.assertFalse((self.base / "no_version").exists())
+
+        # An installed plugin with the same namespace is never replaced.
+        existing_zip = self.tmp / "existing.zip"
+        existing_zip.write_bytes(self.blob("github_demo", "1.0.0"))
+        import_local_plugin(str(existing_zip), import_base=str(self.base))
+        before = (self.base / "github_demo" / "manifest.json").read_bytes()
+        with self.assertRaises(WorkshopInstallError) as caught:
+            github_import_plugin(asset, session=session, import_base=str(self.base))
+        self.assertIn("同名插件已安装", str(caught.exception))
+        self.assertEqual(before, (self.base / "github_demo" / "manifest.json").read_bytes())
+        self.assertEqual("1.0.0", self.installed_version("github_demo"))
+
+        # A pending update for the same namespace also blocks the GitHub import.
+        self.publish("helper", "1.0.0", number=1, revision=10)
+        self.installer.install(self.client, self.catalog()["helper"])
+        self.publish("helper", "1.1.0", number=1, revision=11)
+        self.installer.update(self.client, self.installer.update_candidates(self.catalog().values())["helper"])
+        helper_asset, helper_blob = self.github_asset("helper", "9.0.0")
+        with self.assertRaises(WorkshopInstallError) as caught:
+            github_import_plugin(helper_asset, session=FakeGithubSession(
+                downloads={helper_asset["url"]: helper_blob}), import_base=str(self.base))
+        self.assertIn("待处理", str(caught.exception))
+        self.assert_no_marker()
 
     # -- local ZIP import --------------------------------------------------
     def test_local_import_validation_boundaries(self):
