@@ -958,11 +958,15 @@ def fifth_room_waypoint(view: FrameView) -> tuple[int, int] | None:
     return (x, y)
 
 
-def shop_exit_action(view: FrameView) -> HotelAction | None:
-    """Leave the shop page without touching any purchase control."""
+SHOP_PURCHASE_LABEL = "商店：按 MAA 顺序购买后离店"
+SHOP_EXIT_LABEL = "商店：购买流程完成后按 Esc 离店"
+
+
+def shop_action(view: FrameView) -> HotelAction | None:
+    """Recognise the shop modal; the engine runs MAA's fixed purchase sequence."""
     if view.text(ROOM_TITLE, scale=view.text_scale) != "商店":
         return None
-    return HotelAction("press", "离开商店（不购买）", key="esc")
+    return HotelAction("shop", SHOP_PURCHASE_LABEL)
 
 
 def _tier_from_ocr(text: str, *, allow_bare: bool = False) -> str | None:

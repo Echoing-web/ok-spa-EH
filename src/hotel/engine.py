@@ -338,6 +338,7 @@ class HotelEngine:
         self._exit_clicks = 0
         self._shop_exit_at = None
         self._shop_exits = 0
+        self._shop_entry_frame = None
         self._home_frames = 0
         self._team_tab_at = None
         self._team_apply_at = None
@@ -444,6 +445,7 @@ class HotelEngine:
         self._training_enter_presses = 0
         self._shop_exit_at = None
         self._shop_exits = 0
+        self._shop_entry_frame = None
         self._shop_visited_room = None
         self._shop_visited_at = None
         self._shop_seen_room = None
@@ -681,6 +683,8 @@ class HotelEngine:
             self._door_turn_sample_source = None
         if kind == "stop":
             return self._stop(action.label)
+        if kind == "shop":
+            self._perform_shop()
         if action.label not in (
             "打开待办事项",
             "选择希尔伯特旅馆页签",
@@ -718,6 +722,9 @@ class HotelEngine:
             if not action.key:
                 return self._stop("旅馆按键目标缺失，已停止")
             self.session.press(action.key)
+        elif kind == "shop":
+            # _perform_shop already sent the complete MAA purchase sequence.
+            pass
         elif kind == "turn":
             if not action.key:
                 return self._stop("旅馆转向方向缺失，已停止")
@@ -849,12 +856,6 @@ class HotelEngine:
             ):
                 self._settlement_pressed_at = now
                 self._settlement_presses += 1
-            elif action.label == "离开商店（不购买）":
-                self._shop_exit_at = now
-                self._shop_exits += 1
-                self._shop_visited_room = self.last_progress
-                self._shop_visited_at = now
-                self._shop_scan_started_at = None
             elif action.label == "打开待办事项":
 
                 self._training_panel_at = now
@@ -865,6 +866,14 @@ class HotelEngine:
             elif action.label == RECOVERY_ESC_LABEL:
                 self._recovery_esc_at = now
                 self._recovery_esc_presses += 1
+        if kind == "shop" or (
+            kind == "press" and action.label == vision.SHOP_EXIT_LABEL
+        ):
+            self._shop_exit_at = now
+            self._shop_exits += 1
+            self._shop_visited_room = self.last_progress
+            self._shop_visited_at = now
+            self._shop_scan_started_at = None
         self._pending_card_title = None
         # Searching for a door must not consume the action budget: rooms may
         # need more than a few full-width sweeps before a door label is seen.
@@ -875,6 +884,47 @@ class HotelEngine:
         self._log(action.label)
         self.session.sleep(TURN_POLL_SECONDS if kind == "turn" else ACTION_POLL_SECONDS)
         return None
+
+    def _perform_shop(self):
+        """Port MAA handleShopModal (runner.go:310-335), including its error path.
+
+        The entry frame is the shop-open capture used by MAA SelectCardAction to
+        detect the carry.  Courtesy slots are selected and bought in order with
+        no other condition.  Each catalyst is selected, then a new frame is
+        captured and its description scored; only score >= 32 is bought.  A
+        capture failure skips the remaining catalysts and still sends Esc.
+        Task stop/focus/user guards from the public session wrappers propagate.
+        """
+        from src.hotel import shop
+
+        frame = self._shop_entry_frame
+        self._shop_entry_frame = None
+        _slot, carry = shop.resolve_carry(frame)
+        for point in shop.COURTESY_SLOTS:
+            self.session.click(*point)
+            self.session.sleep(shop.AFTER_SLOT_SECONDS)
+            self.session.click(*shop.BUY_BUTTON)
+            self.session.sleep(shop.AFTER_BUY_SECONDS)
+        for point in shop.CATALYST_SLOTS:
+            self.session.click(*point)
+            self.session.sleep(shop.AFTER_SLOT_SECONDS)
+            try:
+                current_frame = self.session.screen()
+            except Exception:
+                # Distinguish a real stop/focus guard failure (must propagate)
+                # from a missing/bad capture while the task may keep running.
+                self.guard()
+                self._log("商店：催化剂选中后重新抓图失败，跳过剩余催化剂并离店")
+                break
+            current_view = self.reader(current_frame)
+            description = current_view.text(
+                shop.SHOP_DESC_BOX, scale=current_view.text_scale,
+            )
+            if shop.score_card_text(0, description, "blue", carry, True).score >= shop.BUY_THRESHOLD:
+                self.session.click(*shop.BUY_BUTTON)
+                self.session.sleep(shop.AFTER_BUY_SECONDS)
+        self.session.press("esc")
+        self.session.sleep(shop.AFTER_EXIT_SECONDS)
 
     def _run_combat(self) -> HotelResult | None:
         if self.combat_factory is None:
@@ -1655,8 +1705,8 @@ class HotelEngine:
             # Keep this modal page from falling through to lobby shortcuts.
             return None
 
-        shop = vision.shop_exit_action(view)
-        if shop is not None:
+        shop_action = vision.shop_action(view)
+        if shop_action is not None:
             if self._shop_exit_at is None:
                 # Entering a supply shop interrupts the room approach.  Start
                 # a fresh search after Esc instead of carrying over the old
@@ -1664,10 +1714,16 @@ class HotelEngine:
                 self._reset_approach()
             if self._shop_exits >= MAX_SHOP_EXITS:
                 return HotelAction(
-                    "stop", "商店页面按 Esc 后仍未离开，已停止（未购买）。",
+                    "stop", "商店购买流程结束并按 Esc 后仍未离开，已停止。",
                 )
-            if self._shop_exit_at is None or now - self._shop_exit_at >= RETRY_SECONDS:
-                return shop
+            if self._shop_exit_at is None:
+                self._shop_entry_frame = frame
+                return shop_action
+            if now - self._shop_exit_at >= RETRY_SECONDS:
+                # The purchase sequence ran exactly once on entry.  If the
+                # shop remains open, repeat only Esc: MAA has no second
+                # purchase retry, and reselecting slots could buy again.
+                return HotelAction("press", vision.SHOP_EXIT_LABEL, key="esc")
             self._known_wait = True
             return None
         if (self._shop_exit_at is not None
