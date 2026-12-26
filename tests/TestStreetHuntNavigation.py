@@ -5,6 +5,7 @@ mouse), the navigator with scripted screen tokens and a fake vision adapter.
 """
 from __future__ import annotations
 
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -54,8 +55,7 @@ class FakeForegroundTask:
         self.events = []
         self.guard_decision = None
         self.on_sleep = None
-        self.turn_moves = []
-        self._street_fake_mouse = self.turn_moves.append
+        self.hwnd = SimpleNamespace(hwnd=0x200)
 
     def exit_is_set(self):
         return self.exit_requested
@@ -102,6 +102,63 @@ class FakeForegroundTask:
 
 def make_frame(width=1920, height=1080):
     return np.zeros((height, width, 3), dtype=np.uint8)
+
+
+SCREEN = (100, 50)
+GAME_HWND = 0x200
+OTHER_HWND = 0x999
+
+
+def new_fake_desktop(*, occluded=False):
+    """Desktop state for the shared camera wrapper's fake win32 modules."""
+    return {"cursor": (1000, 500), "moves": [], "occluded": occluded}
+
+
+def make_fake_win32(state):
+    """Fake win32 modules so the shared wrapper runs without real input."""
+
+    class Win32api:
+        @staticmethod
+        def SetCursorPos(point):
+            state["cursor"] = (int(point[0]), int(point[1]))
+
+        @staticmethod
+        def mouse_event(flag, dx, dy, data, extra):
+            state["moves"].append((flag, dx, dy))
+            x, y = state["cursor"]
+            state["cursor"] = (x + dx, y + dy)
+
+    class Win32gui:
+        @staticmethod
+        def GetClientRect(hwnd):
+            return 0, 0, 1920, 1080
+
+        @staticmethod
+        def GetCursorPos():
+            return state["cursor"]
+
+        @staticmethod
+        def ScreenToClient(hwnd, point):
+            return point[0] - SCREEN[0], point[1] - SCREEN[1]
+
+        @staticmethod
+        def ClientToScreen(hwnd, point):
+            return point[0] + SCREEN[0], point[1] + SCREEN[1]
+
+        @staticmethod
+        def WindowFromPoint(point):
+            if state["occluded"]:
+                return OTHER_HWND
+            x, y = point
+            if SCREEN[0] <= x < SCREEN[0] + 1920 and SCREEN[1] <= y < SCREEN[1] + 1080:
+                return GAME_HWND
+            return OTHER_HWND
+
+    return {
+        "win32api": Win32api,
+        "win32gui": Win32gui,
+        "win32con": SimpleNamespace(MOUSEEVENTF_MOVE=1),
+    }
 
 
 class TestStreetSession(unittest.TestCase):
@@ -195,15 +252,113 @@ class TestStreetSession(unittest.TestCase):
             self.session.activity_keys(("w", "a"), 1.0, self.session.check_input)
         self.assertEqual(self.task.events, [])
 
-    def test_view_turn_splits_into_bounded_mouse_chunks(self):
-        self.session.view_turn(300, self.session.check_input)
-        self.assertEqual(self.task.turn_moves, [120, 120, 60])
-        self.task.turn_moves.clear()
-        self.session.view_turn(-130, self.session.check_input)
-        self.assertEqual(self.task.turn_moves, [-120, -10])
-        self.task.turn_moves.clear()
-        self.session.view_turn(0, self.session.check_input)
-        self.assertEqual(self.task.turn_moves, [])
+    def test_view_turn_splits_into_bounded_shared_wrapper_chunks(self):
+        calls = []
+        guard = self.session.check_input
+
+        def fake_turn(task, session, passed_guard, direction, *, feature, step):
+            calls.append((task, session, passed_guard, direction, feature, step))
+
+        with patch.object(nav_module, "turn_view", side_effect=fake_turn):
+            self.session.view_turn(300, guard)
+            self.session.view_turn(-130, guard)
+            self.session.view_turn(0, guard)
+        self.assertEqual(
+            [(c[3], c[5]) for c in calls],
+            [("right", 120), ("right", 120), ("right", 60), ("left", -120), ("left", -10)],
+        )
+        for task, session, passed_guard, direction, feature, step in calls:
+            self.assertIs(task, self.task)
+            self.assertIs(session, self.session)
+            self.assertIs(passed_guard, guard)
+            self.assertEqual(feature, "自动刷狼人")
+            self.assertLessEqual(abs(step), nav_module.TURN_CHUNK)
+            self.assertEqual(direction == "right", step > 0)
+        # No direct device input happened in the fake task and no test-only
+        # native hook is consulted anymore.
+        names = [e[0] for e in self.task.events]
+        self.assertNotIn("move", names)
+        self.assertFalse(hasattr(self.session, "_mouse_move"))
+        self.assertFalse(hasattr(self.task, "_street_fake_mouse"))
+
+    def test_view_turn_converts_shared_wrapper_refusal_to_hunt_exit(self):
+        def refuse(*args, **kwargs):
+            raise RuntimeError("鼠标位置或目标被遮挡，未调整自动刷狼人视角")
+
+        with patch.object(nav_module, "turn_view", side_effect=refuse):
+            with self.assertRaises(HuntExit) as ctx:
+                self.session.view_turn(120, self.session.check_input)
+        self.assertIn("遮挡", str(ctx.exception))
+        self.assertNotIn("mouse_down", [e[0] for e in self.task.events])
+
+    def test_view_turn_uses_real_shared_wrapper_release_and_midturn_guards(self):
+        state = new_fake_desktop()
+        with patch.dict(sys.modules, make_fake_win32(state)):
+            self.session.view_turn(300, self.session.check_input)
+        self.assertEqual(state["moves"], [(1, 120, 0), (1, 120, 0), (1, 60, 0)])
+        # Entry + shared wrapper entry/exit guards are all the session guard.
+        self.assertGreaterEqual([e[0] for e in self.task.events].count("guard"), 5)
+
+        state = new_fake_desktop()
+        calls = {"n": 0}
+
+        def guard():
+            calls["n"] += 1
+            if calls["n"] >= 4:
+                raise HuntExit("用户正在操作，自动刷狼人已停止")
+
+        with patch.dict(sys.modules, make_fake_win32(state)):
+            with self.assertRaises(HuntExit):
+                self.session.view_turn(300, guard)
+        # The first chunk went through the shared wrapper; the guard before the
+        # second chunk denied, so nothing more was moved.
+        self.assertEqual(state["moves"], [(1, 120, 0)])
+
+    def test_view_turn_stops_before_shared_wrapper_on_stop_or_user_occupation(self):
+        with patch.object(nav_module, "turn_view") as shared:
+            self.task.exit_requested = True
+            with self.assertRaises(HuntExit):
+                self.session.view_turn(120, self.session.check_input)
+            self.task.exit_requested = False
+            self.task.guard_decision = GuardDecision.deny("user", "用户正在操作")
+            with self.assertRaises(HuntExit) as ctx:
+                self.session.view_turn(120, self.session.check_input)
+            self.assertIn("用户正在操作", str(ctx.exception))
+        shared.assert_not_called()
+
+    def test_view_turn_shared_wrapper_refuses_focus_loss_and_occlusion(self):
+        state = new_fake_desktop()
+        self.task.foreground = False
+        with patch.dict(sys.modules, make_fake_win32(state)):
+            with self.assertRaises(HuntExit) as ctx:
+                self.session.view_turn(120, lambda: None)
+        self.assertIn("失去焦点", str(ctx.exception))
+        self.assertEqual(state["moves"], [])
+
+        self.task.foreground = True
+        state = new_fake_desktop(occluded=True)
+        with patch.dict(sys.modules, make_fake_win32(state)):
+            with self.assertRaises(HuntExit) as ctx:
+                self.session.view_turn(120, self.session.check_input)
+        self.assertIn("遮挡", str(ctx.exception))
+        self.assertEqual(state["moves"], [])
+
+    def test_source_guard_no_direct_device_mouse_turn_in_production(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        files = [*sorted((root / "src" / "street_hunt").glob("*.py")),
+                 root / "src" / "tasks" / "AutoStreetHuntTask.py"]
+        forbidden = (
+            "win32api", "win32con", "win32gui", "mouse_event", "SendInput",
+            "ctypes", "pynput", "pyautogui", "_street_fake_mouse",
+        )
+        for path in files:
+            source = path.read_text(encoding="utf-8")
+            for token in forbidden:
+                self.assertNotIn(token, source, f"{path.name}: {token}")
+        nav_source = (root / "src" / "street_hunt" / "navigation.py").read_text(encoding="utf-8")
+        self.assertIn("from src.camera_control import turn_view", nav_source)
+        self.assertNotIn("def _mouse_move", nav_source)
 
     def test_release_held_releases_mouse_and_keys(self):
         self.session.mouse_down("left")

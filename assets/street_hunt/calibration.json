@@ -1,28 +1,28 @@
 {
   "aspect": "16:9",
   "reference": [1920, 1080],
-  "source": "Native 1920x1080 street-hunt glyph templates shipped under assets/street_hunt/templates (AGPL-3.0-or-later; see assets/street_hunt/LICENSE)",
+  "source": "Only four upstream 1920x1080 cropped glyph templates and four cropped combat templates are available under assets/street_hunt/templates (AGPL-3.0-or-later; see assets/street_hunt/LICENSE). No native full-frame 16:9 street-hunt screenshot exists in the repository or the upstream snapshot, so no profile is verified and every real run fails closed before any input.",
   "profiles": [
     {
       "width": 2304,
       "height": 1296,
       "verified": false,
       "preferred": false,
-      "notes": "No native 2304x1296 street-hunt sample is available; template matching is not scale invariant. Fail closed until real samples are captured and calibrated."
+      "notes": "Preferred profile, but no native 2304x1296 full-frame street-hunt sample is available; template matching is not scale invariant and rescaled composites do not count as native evidence. Fail closed until real native frames are captured and calibrated."
     },
     {
       "width": 1920,
       "height": 1080,
-      "verified": true,
+      "verified": false,
       "preferred": true,
-      "notes": "Reference 1920x1080 space of the shipped glyph templates and the shared OCR/anchor coordinates; no local MCP real-device re-verification has been run."
+      "notes": "Reference space of the shipped cropped glyph templates and upstream OCR/anchor coordinates only. No native 1920x1080 full-frame street-hunt screenshot exists locally or upstream, and no local MCP real-device verification was done; cropped templates pasted on synthetic frames are not native evidence. Fail closed until real native frames are captured and calibrated."
     },
     {
       "width": 1280,
       "height": 720,
       "verified": false,
       "preferred": false,
-      "notes": "No native 1280x720 street-hunt sample is available. Fail closed until real samples are captured and calibrated."
+      "notes": "No native 1280x720 full-frame street-hunt sample is available. Fail closed until real native frames are captured and calibrated."
     }
   ]
 }

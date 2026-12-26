@@ -95,20 +95,29 @@ class TestStreetHuntSettings(unittest.TestCase):
 
 
 class TestStreetHuntCalibration(unittest.TestCase):
-    def test_shipped_table_has_only_native_1920x1080_verified(self):
+    def test_shipped_table_has_no_verified_profile_without_native_frames(self):
+        # Only upstream cropped glyph/combat templates exist in the repository;
+        # no native full-frame 16:9 screenshot has been captured or licensed
+        # yet, so every shipped profile must stay fail-closed.
         cal = load_calibration()
         self.assertEqual(cal.aspect, "16:9")
         verified = {p.name for p in cal.profiles if p.verified}
-        self.assertEqual(verified, {"1920x1080"})
+        self.assertEqual(verified, set())
         self.assertEqual([p.name for p in cal.profiles], ["2304x1296", "1920x1080", "1280x720"])
-        profile = resolve_profile(1920, 1080, cal)
+        profile = cal.profile_for(1920, 1080)
+        self.assertIsNotNone(profile)
         self.assertEqual(profile.actions, ActionBindings())
         self.assertEqual(profile.templates, STREET_TEMPLATES)
         for name in STREET_TEMPLATES.values():
             self.assertTrue((TEMPLATE_ROOT / name).is_file(), name)
+        for p in cal.profiles:
+            with self.assertRaises(HuntExit, msg=p.name) as ctx:
+                resolve_profile(p.width, p.height, cal)
+            self.assertIn("原生 16:9 实机整帧样本", str(ctx.exception))
 
     def test_unverified_and_unknown_or_non_16_9_profiles_fail_closed(self):
-        for w, h in ((2304, 1296), (1280, 720), (1920, 1200), (2304, 1440), (2560, 1440), (800, 600)):
+        for w, h in ((2304, 1296), (1920, 1080), (1280, 720), (1920, 1200), (2304, 1440),
+                     (2560, 1440), (800, 600)):
             with self.assertRaises(HuntExit, msg=f"{w}x{h}"):
                 resolve_profile(w, h, load_calibration())
 

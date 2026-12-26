@@ -1,15 +1,17 @@
 """Real-template and real-recogniser tests for the street hunt adapter.
 
-The glyph composites paste the shipped native 1920x1080 template captures onto
-plain frames, so these tests exercise the real ``_seen`` template matching of
-``street_vision`` (not a synthetic stand-in).  They are NOT real game captures:
-2304x1296 / 1280x720 only check that the adapter re-normalises a 16:9 frame to
-the 1920x1080 reference; those profiles remain unverified for enabling until
-native samples are captured.
+The glyph composites paste the upstream cropped 1920x1080 templates onto plain
+frames, so these tests exercise the real ``_seen`` template matching of
+``street_vision`` (not a synthetic stand-in).  They are NOT native full-frame
+game captures and do not enable any profile: the shipped calibration keeps all
+profiles unverified, and these tests inject an in-memory verified flag only to
+exercise the detection code.  2304x1296 / 1280x720 only check that the adapter
+re-normalises a 16:9 frame to the 1920x1080 reference.
 """
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -51,7 +53,11 @@ def _composite(name: str | None, size=(1920, 1080)) -> np.ndarray:
 class TestStreetHuntRealGlyphs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.profile = resolve_profile(1920, 1080, load_calibration())
+        # Test fixture only: the shipped table has no verified profile (no
+        # native full frames); force the flag on a copy for detection tests.
+        base = load_calibration().profile_for(1920, 1080)
+        assert base is not None
+        cls.profile = replace(base, verified=True)
         cls.vision = StreetVision(cls.profile, task=None)
 
     def test_shipped_templates_are_native_files_for_every_glyph(self):
@@ -120,7 +126,7 @@ class TestStreetHuntRealGlyphs(unittest.TestCase):
 
     def test_unverified_profiles_fail_closed_at_resolve(self):
         cal = load_calibration()
-        for w, h in ((2304, 1296), (1280, 720), (1920, 1200)):
+        for w, h in ((2304, 1296), (1920, 1080), (1280, 720), (1920, 1200)):
             with self.assertRaises(HuntExit, msg=f"{w}x{h}"):
                 resolve_profile(w, h, cal)
 

@@ -1,10 +1,12 @@
 """Resolution/action calibration table for the real street hunt.
 
-The four glyph templates are native 1920x1080 reference captures shipped under
-``assets/street_hunt/templates`` (AGPL-3.0-or-later, see the licence note next
-to the assets).  Only the 1920x1080 profile has those native samples; the
-2304x1296 and 1280x720 profiles stay unverified and fail closed before any
-input.
+The four glyph templates shipped under ``assets/street_hunt/templates``
+(AGPL-3.0-or-later, see the licence note next to the assets) are cropped
+1920x1080 glyph patches, not native full-frame captures.  No profile has a
+native 16:9 full-frame street-hunt sample, so every profile stays unverified
+and fails closed before any input; enabling a profile requires real native
+full-frame evidence for that resolution (rescaled or synthetic composites do
+not count).
 """
 from __future__ import annotations
 
@@ -184,8 +186,8 @@ def resolve_profile(
         )
     if not profile.verified:
         raise HuntExit(
-            f"分辨率档 {profile.name} 的画面标定尚未用真实样本验证，按未验证处理，"
-            "不启动自动刷狼人。"
+            f"分辨率档 {profile.name} 尚未取得原生 16:9 实机整帧样本（裁剪模板与合成画面不算验证），"
+            "按未验证处理，不启动自动刷狼人，也未发送任何输入。"
         )
     missing = profile.missing_template_keys()
     if missing:

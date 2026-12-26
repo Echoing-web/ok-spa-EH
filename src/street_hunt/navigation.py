@@ -3,8 +3,10 @@
 ``StreetSession`` adds only the street-specific input ownership on top of the
 shared :class:`src.foreground_session.ForegroundSession`: UI clicks keep the
 standard hover/re-check/hold/settle timing, key and mouse holds always release
-on stop, focus loss, user takeover or any exception, and camera turns use real
-relative mouse movement while the game window is in the foreground.
+on stop, focus loss, user takeover or any exception, and camera turns go
+through the shared :func:`src.camera_control.turn_view` wrapper (foreground /
+window / cursor-occlusion checks and guard re-checks live there; this module
+never talks to the mouse device directly).
 
 ``StreetNavigator`` walks the real pages with ``street_ui``: Esc back to the
 street, main menu -> 城中动向 -> 万能事务 -> 侦破高危人员 map, drag/select a
@@ -20,6 +22,7 @@ from contextlib import contextmanager
 import numpy as np
 
 from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, click_sequence
+from src.camera_control import turn_view
 from src.combat_input import send_lock_click
 from src.frame_geometry import (
     FrameGeometryError,
@@ -209,35 +212,37 @@ class StreetSession(ForegroundSession):
         self.hold_keys(keys, seconds, guard, release_when=release_when)
 
     def view_turn(self, units, guard, observing=False):
-        """Turn the camera by relative mouse units (right is positive)."""
+        """Turn the camera by reference mouse units (right is positive).
+
+        The transport, foreground/window check, cursor-occlusion check and
+        guard re-checks are owned by the shared ``camera_control.turn_view``
+        wrapper.  This method only splits a request into bounded chunks so a
+        stop or user takeover can interrupt between them.
+        """
         units = int(units)
         if units == 0:
             return
-        guard()
-        task = self.task
-        move_relative = getattr(task, "move_relative", None)
-        if callable(move_relative):
-            move_relative(0.5, 0.5)
-            self.sleep(0.02)
         guard()
         remaining = units
         step = TURN_CHUNK if units > 0 else -TURN_CHUNK
         while remaining != 0:
             chunk = step if abs(remaining) > TURN_CHUNK else remaining
-            self._mouse_move(chunk)
+            direction = "right" if chunk > 0 else "left"
+            try:
+                turn_view(
+                    self.task, self, guard, direction,
+                    feature="自动刷狼人", step=chunk,
+                )
+            except HuntExit:
+                raise
+            except RuntimeError as exc:
+                # Shared wrapper refusals (focus loss, occlusion, cursor out of
+                # bounds, invalid window) stop the hunt with their reason.
+                raise HuntExit(str(exc)) from exc
             remaining -= chunk
-            guard()
             if abs(remaining) > 0:
                 self.sleep(0.016)
-
-    def _mouse_move(self, dx):
-        if getattr(self.task, "_street_fake_mouse", None) is not None:
-            self.task._street_fake_mouse(dx)
-            return
-        import win32api
-        import win32con
-
-        win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, int(dx), 0, 0, 0)
+                guard()
 
     def hotel_turn_step(self, step, guard):
         self.view_turn(int(step), guard)
