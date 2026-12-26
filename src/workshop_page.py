@@ -15,8 +15,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit,
+    QListWidget, QListWidgetItem, QMessageBox, QSizePolicy, QTextBrowser,
+    QVBoxLayout, QWidget,
 )
 
 from ok.ui.qt.kit import Button, Card, Label
@@ -26,7 +27,9 @@ from src.ui_text import tr as _tr
 from src.workshop_client import (
     Client, NotFoundError, PLUGIN_KIND, Work, WorkshopError, parse_share_code,
 )
-from src.workshop_install import WorkshopInstaller, import_local_plugin
+from src.workshop_install import (
+    WorkshopInstaller, github_import_assets, github_import_plugin, import_local_plugin,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,9 +66,10 @@ class WorkshopController:
     """UI-independent workshop state; synchronous and safe to test directly."""
 
     def __init__(self, *, client: Client | None = None, installer: WorkshopInstaller | None = None,
-                 app_version: str | None = None):
+                 app_version: str | None = None, github_session=None):
         self.client = client
         self.installer = installer
+        self.github_session = github_session
         if app_version is None:
             app_version = getattr(client, "app_version", None) or getattr(installer, "app_version", None)
         self.app_version = str(app_version) if app_version else _config_version()
@@ -106,7 +110,7 @@ class WorkshopController:
             self._installed = self.installer.installed_entries()
             self._pending = self.installer.pending_changes()
             works = [work for work in self.items if work.is_plugin and work.status == "published"]
-            self._updates = self.installer.auto_updates(works) if works else {}
+            self._updates = self.installer.update_candidates(works) if works else {}
         except Exception as error:  # a broken import folder must not blank the catalog
             logger.warning("Could not read installed workshop plugins: %s", error)
             self._installed = {}
@@ -155,10 +159,10 @@ class WorkshopController:
         return versions
 
     # -- actions -----------------------------------------------------------
-    def install(self, work: Work) -> dict:
+    def install(self, work: Work, *, auto_update_consent: bool = False) -> dict:
         if self.installer is None or self.client is None:
             raise WorkshopError(_tr("工坊安装功能不可用。", "Workshop installation is unavailable."))
-        result = self.installer.install(self.client, work)
+        result = self.installer.install(self.client, work, auto_update_consent=auto_update_consent)
         self.refresh_installed()
         return result
 
@@ -182,6 +186,48 @@ class WorkshopController:
             self.refresh_installed()
             return result
         return import_local_plugin(path)
+
+    # -- automatic updates -------------------------------------------------
+    def pending_auto_updates(self) -> dict[str, Work]:
+        """Consented automatic updates that could run right now."""
+        if self.installer is None:
+            return {}
+        works = [work for work in self.items if work.is_plugin and work.status == "published"]
+        if not works:
+            return {}
+        try:
+            return self.installer.auto_updates(works)
+        except Exception as error:  # a broken import folder must not break refresh
+            logger.warning("Could not compute automatic updates: %s", error)
+            return {}
+
+    def apply_auto_updates(self) -> list[dict]:
+        """Apply consented automatic updates and refresh the installed state."""
+        if self.installer is None or self.client is None:
+            return []
+        works = [work for work in self.items if work.is_plugin and work.status == "published"]
+        if not works:
+            return []
+        results = self.installer.apply_auto_updates(self.client, works)
+        if results:
+            self.refresh_installed()
+        return list(results)
+
+    # -- GitHub manual import ----------------------------------------------
+    def github_assets(self, repository: str) -> tuple[str, list[dict]]:
+        full, assets = github_import_assets(repository, session=self.github_session)
+        return full, list(assets)
+
+    def import_github(self, asset: dict, *, repository: str | None = None) -> dict:
+        base = self.installer.import_base if self.installer is not None else None
+        result = github_import_plugin(
+            asset, session=self.github_session,
+            import_base=str(base) if base is not None else None,
+            repository=repository,
+        )
+        if self.installer is not None:
+            self.refresh_installed()
+        return result
 
 
 class _JobSignals(QObject):
@@ -216,12 +262,16 @@ class WorkshopPage(CustomTab):
 
     def __init__(
         self, *args, client=None, installer=None, origin: str | None = None,
-        auto_refresh: bool = True, **kwargs,
+        auto_refresh: bool = True, refresh_interval_ms: int = 30 * 60 * 1000,
+        github_session=None, **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self._busy = None
         self._current_work: Work | None = None
         self._config_error = ""
+        self._github_repository = ""
+        self._github_assets: list[dict] = []
+        self._auto_timer: QTimer | None = None
         if client is None and origin is None:
             origin = configured_origin()
         if client is None and origin:
@@ -236,7 +286,7 @@ class WorkshopPage(CustomTab):
             except Exception as error:  # pragma: no cover - config invariant
                 logger.warning("workshop installer unavailable: %s", error)
                 installer = None
-        self.controller = WorkshopController(client=client, installer=installer)
+        self.controller = WorkshopController(client=client, installer=installer, github_session=github_session)
         self._signals = _JobSignals(self)
         self._signals.done.connect(self._on_job_done)
         self.controller.refresh_installed()
@@ -245,6 +295,11 @@ class WorkshopPage(CustomTab):
         self._update_buttons()
         if auto_refresh and self.controller.client is not None:
             QTimer.singleShot(0, self.refresh_catalog)
+        if auto_refresh and self.controller.client is not None and refresh_interval_ms > 0:
+            self._auto_timer = QTimer(self)
+            self._auto_timer.setInterval(int(refresh_interval_ms))
+            self._auto_timer.timeout.connect(self._on_auto_timer)
+            self._auto_timer.start()
 
     @property
     def client(self):
@@ -268,13 +323,15 @@ class WorkshopPage(CustomTab):
             _tr(
                 "这里只浏览工坊服务公开的插件目录：下载后校验大小、SHA-256、插件 ID、版本与入口，"
                 "再经 ok-script 公共插件入口安装、更新或删除，重启后生效。"
-                "自动更新只适用于同一工坊安装、同一分享码的更高版本；手动导入的插件不会被自动更新接管。"
+                "自动更新只在安装时明确勾选同意后，适用于同一工坊安装、同一分享码的已发布兼容更高版本；"
+                "手动导入（本地 ZIP 或 GitHub）的插件不会被自动更新接管。"
                 "本页不登录、不收藏、不上传，也不内置任何服务地址。",
                 "Browse only the public plugin catalog of a configured workshop service: downloads are "
                 "checked for size, SHA-256, plugin id, version and entries, then installed, updated or "
                 "removed through ok-script's public plugin entry points; changes take effect after a "
-                "restart. Automatic updates apply only to higher versions of the same share code "
-                "installed from the same workshop; manually imported plugins are never taken over. "
+                "restart. Automatic updates run only after explicit consent at install time and apply "
+                "only to published compatible higher versions of the same share code installed from the "
+                "same workshop; manually imported plugins (local ZIP or GitHub) are never taken over. "
                 "This page does not log in, like, upload, or bundle any service address.",
             ),
             "secondary", self.content, word_wrap=True,
@@ -407,14 +464,15 @@ class WorkshopPage(CustomTab):
                                           parent=installed_card)
         self.local_import_button.setObjectName("workshopImportLocal")
         self.local_import_button.clicked.connect(self._on_import_clicked)
-        self.github_button = Button(_tr("GitHub 导入说明", "GitHub import info"), variant="subtle", size="small",
+        self.github_button = Button(_tr("从 GitHub 导入…", "Import from GitHub…"), variant="secondary", size="small",
                                     parent=installed_card)
         self.github_button.setObjectName("workshopImportGitHub")
         self.github_button.setToolTip(_tr(
-            "GitHub 插件请使用 ok-script「插件」页的公共 Add from GitHub 入口（同样经过导入风险确认与清单校验）。"
-            "本工坊页不代下载、不绕过校验。",
-            "For GitHub plugins use the public Add from GitHub entry on ok-script's Plugins page "
-            "(with the same import risk confirmation and manifest validation).",
+            "经 ok-script 公共 GitHub 接口读取仓库发布资产，下载后做清单/入口校验并经风险确认再安装；"
+            "按手动导入记录，不会被工坊自动更新接管，也不会替换同名已安装插件。",
+            "Reads repository release assets through ok-script's public GitHub helpers, validates the "
+            "manifest and entries, and installs after a risk confirmation; recorded as a manual import "
+            "that workshop automatic updates never take over and that never replaces an existing plugin.",
         ))
         self.github_button.clicked.connect(self._on_github_clicked)
         import_row.addWidget(self.uninstall_button)
@@ -475,6 +533,11 @@ class WorkshopPage(CustomTab):
             self._set_status(text, error=True)
             return False
         return self._start_job(("refresh",), lambda: self.controller.refresh("all"))
+
+    def _on_auto_timer(self) -> None:
+        """Periodic catalog refresh; applies consented automatic updates."""
+        if self._busy is None:
+            self.refresh_catalog()
 
     def _on_filter_changed(self, *_args) -> None:
         self._refresh_categories()
@@ -724,15 +787,57 @@ class WorkshopPage(CustomTab):
         self._update_buttons()
 
     # -- confirmations -----------------------------------------------------
-    def _confirm_install(self, work: Work) -> bool:
+    def _install_prompt(self, work: Work) -> tuple[QMessageBox, QCheckBox]:
+        """Build the install confirmation box and its consent checkbox.
+
+        The checkbox is unchecked by default so automatic updates are never
+        enabled silently.
+        """
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(_tr("安装工坊插件", "Install workshop plugin"))
+        box.setText(_tr(
+            "将安装「{name}」 v{version}。安装后，助手将信任并可能加载其中的 Python 插件代码，"
+            "请只安装你信任来源的作品。确认安装？",
+            "This will install '{name}' v{version}. Its plugin Python code will then be trusted and may be "
+            "loaded by the app; only install works from sources you trust. Continue?",
+        ).format(name=work.name, version=work.version))
+        checkbox = QCheckBox(_tr(
+            "同意自动更新此插件（仅同一工坊、同一分享码的已发布兼容更高版本）",
+            "Allow automatic updates for this plugin (only published compatible higher versions of the "
+            "same share code from the same workshop)",
+        ), box)
+        checkbox.setObjectName("workshopAutoUpdateConsent")
+        checkbox.setChecked(False)
+        box.setCheckBox(checkbox)
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box, checkbox
+
+    def _confirm_install(self, work: Work) -> tuple[bool, bool]:
+        """Ask for install confirmation and the explicit automatic-update consent.
+
+        Returns ``(approved, auto_update_consent)``.
+        """
+        box, checkbox = self._install_prompt(work)
+        try:
+            approved = box.exec() == QMessageBox.StandardButton.Yes
+            return approved, bool(approved and checkbox.isChecked())
+        finally:
+            box.deleteLater()
+
+    def _confirm_github_import(self, repository: str, asset: dict) -> bool:
         return self._ask(
-            _tr("安装工坊插件", "Install workshop plugin"),
+            _tr("从 GitHub 导入插件", "Import plugin from GitHub"),
             _tr(
-                "将安装「{name}」 v{version}。安装后，助手将信任并可能加载其中的 Python 插件代码，"
-                "请只安装你信任来源的作品。确认安装？",
-                "This will install '{name}' v{version}. Its plugin Python code will then be trusted and may be "
-                "loaded by the app; only install works from sources you trust. Continue?",
-            ).format(name=work.name, version=work.version),
+                "将从 GitHub 仓库 {repository} 下载发布资产「{asset}」并按手动导入安装。"
+                "手动导入不会被工坊自动更新接管，也不会替换同名已安装插件；"
+                "请确认来源可信，安装后助手会加载其中的 Python 代码。确认导入？",
+                "The release asset '{asset}' will be downloaded from GitHub repository {repository} and "
+                "installed as a manual import. Manual imports are never taken over by workshop automatic "
+                "updates and never replace an already installed plugin with the same name; make sure the "
+                "source is trusted, because the app will load its Python code after installation. Continue?",
+            ).format(repository=repository, asset=str(asset.get("name", ""))),
         )
 
     def _confirm_update(self, work: Work, candidate: Work, installed_version: str) -> bool:
@@ -777,15 +882,26 @@ class WorkshopPage(CustomTab):
         return answer == QMessageBox.StandardButton.Yes
 
     # -- user actions ------------------------------------------------------
-    def install_work(self, work: Work, *, confirmed: bool = False) -> bool:
+    def install_work(self, work: Work, *, confirmed: bool = False,
+                     auto_update_consent: bool | None = None) -> bool:
         if self._busy is not None or self.controller.client is None or self.controller.installer is None:
             return False
         state, _label, enabled, _candidate = self._action(work)
         if state != "install" or not enabled:
             return False
-        if not confirmed and not self._confirm_install(work):
-            return False
-        return self._start_job(("install", work.number), lambda: self.controller.install(work))
+        if not confirmed:
+            approved, consent = self._confirm_install(work)
+            if not approved:
+                return False
+            if auto_update_consent is None:
+                auto_update_consent = consent
+        elif auto_update_consent is None:
+            auto_update_consent = False
+        consent_flag = bool(auto_update_consent)
+        return self._start_job(
+            ("install", work.number),
+            lambda: self.controller.install(work, auto_update_consent=consent_flag),
+        )
 
     def update_work(self, work: Work, candidate: Work, *, confirmed: bool = False) -> bool:
         if self._busy is not None or self.controller.client is None or self.controller.installer is None:
@@ -839,13 +955,45 @@ class WorkshopPage(CustomTab):
         if path:
             self.import_local_path(path)
 
+    def _prompt_github_repository(self) -> str | None:
+        text, ok = QInputDialog.getText(
+            self,
+            _tr("从 GitHub 导入插件", "Import plugin from GitHub"),
+            _tr("GitHub 仓库（owner/repository 或 https://github.com/owner/repository）：",
+                "GitHub repository (owner/repository or https://github.com/owner/repository):"),
+        )
+        text = text.strip() if ok else ""
+        return text or None
+
+    def _choose_github_asset(self, repository: str, assets: list[dict]) -> dict | None:
+        """Pick one release asset; a single asset needs no picker."""
+        if not assets:
+            return None
+        if len(assets) == 1:
+            return assets[0]
+        names = [str(asset.get("name", "")) for asset in assets]
+        name, ok = QInputDialog.getItem(
+            self, _tr("选择 GitHub 发布资产", "Choose a GitHub release asset"),
+            _tr("仓库 {repository} 的插件发布资产：", "Plugin release assets of {repository}:").format(
+                repository=repository),
+            names, 0, False,
+        )
+        if not ok or name not in names:
+            return None
+        return assets[names.index(name)]
+
+    def github_import(self, repository: str | None = None) -> bool:
+        """Start the GitHub manual import flow (prompts are patchable in tests)."""
+        if self._busy is not None:
+            return False
+        value = self._prompt_github_repository() if repository is None else repository
+        if not value:
+            self._set_status(_tr("已取消 GitHub 导入。", "GitHub import cancelled."))
+            return False
+        return self._start_job(("github_assets",), lambda: self.controller.github_assets(value))
+
     def _on_github_clicked(self) -> None:
-        self._set_status(_tr(
-            "GitHub 插件请在 ok-script「插件」页使用公共的 Add from GitHub 入口导入（同样需要风险确认与清单校验）；"
-            "本页不代下载、不绕过校验。",
-            "Import GitHub plugins from the public Add from GitHub entry on ok-script's Plugins page "
-            "(same risk confirmation and manifest validation); this page does not download or bypass checks.",
-        ))
+        self.github_import()
 
     # -- job completion ----------------------------------------------------
     def _activate_installed(self, result: dict) -> str:
@@ -892,6 +1040,9 @@ class WorkshopPage(CustomTab):
                 self._refresh_installed_view()
                 count = len(self.controller.items)
                 self._set_status(_tr("已加载 {count} 件公开作品。", "Loaded {count} public works.").format(count=count))
+                if self.controller.pending_auto_updates():
+                    if self._start_job(("auto_update",), self.controller.apply_auto_updates):
+                        return
         elif kind == "lookup":
             if error:
                 self._set_status(_tr("查找失败：{reason}", "Lookup failed: {reason}").format(reason=error), error=True)
@@ -915,7 +1066,24 @@ class WorkshopPage(CustomTab):
                     self._show_detail(work)
                 self._set_status(_tr("已加载全部版本（{count} 个）。", "Loaded all versions ({count}).").format(
                     count=len(result)))
-        elif kind in ("install", "update", "delete", "import"):
+        elif kind == "github_assets":
+            if error:
+                self._set_status(_tr("读取 GitHub 发布资产失败：{reason}",
+                                     "Could not read GitHub release assets: {reason}").format(reason=error),
+                                 error=True)
+            else:
+                repository, assets = result
+                self._github_repository = repository
+                self._github_assets = list(assets)
+                asset = self._choose_github_asset(repository, self._github_assets)
+                if asset is None or not self._confirm_github_import(repository, asset):
+                    self._set_status(_tr("已取消 GitHub 导入。", "GitHub import cancelled."))
+                else:
+                    self._start_job(
+                        ("github_import", str(asset.get("name", ""))),
+                        lambda: self.controller.import_github(asset, repository=repository),
+                    )
+        elif kind in ("install", "update", "delete", "import", "github_import"):
             self._refresh_installed_view()
             self._populate_list()
             self._refresh_installed_view()
@@ -923,6 +1091,7 @@ class WorkshopPage(CustomTab):
                 action = {
                     "install": _tr("安装", "Installation"), "update": _tr("更新", "Update"),
                     "delete": _tr("卸载", "Uninstall"), "import": _tr("导入", "Import"),
+                    "github_import": _tr("GitHub 导入", "GitHub import"),
                 }[kind]
                 self._set_status(_tr("{action}失败：{reason}", "{action} failed: {reason}").format(
                     action=action, reason=error), error=True)
@@ -938,6 +1107,9 @@ class WorkshopPage(CustomTab):
                     text = _tr("本地插件包已排队替换已安装版本，重启后生效；不会被自动更新接管。",
                                "Local package queued to replace the installed version; restart to apply. "
                                "It will not be taken over by automatic updates.")
+                elif kind == "github_import":
+                    text = _tr("GitHub 插件已排队，重启后生效；不会被自动更新接管。",
+                               "GitHub plugin queued; restart to apply. It will not be taken over by automatic updates.")
                 else:
                     text = _tr("更新已排队，重启 ok-spa 后生效。", "Update queued; restart ok-spa to apply.")
                 self._show_restart(text)
@@ -947,6 +1119,11 @@ class WorkshopPage(CustomTab):
                 text = activated or _tr("已导入手动插件，重启后生效；不会被工坊自动更新接管。",
                                         "Manual plugin imported; restart to apply. It is not managed by workshop automatic updates.")
                 self._set_status(text)
+            elif kind == "github_import":
+                activated = self._activate_installed(result)
+                text = _tr("已从 GitHub 导入（手动插件）；不会被工坊自动更新接管。",
+                           "Manual plugin imported from GitHub; it is not managed by workshop automatic updates.")
+                self._set_status(text + activated if activated else text)
             else:
                 activated = self._activate_installed(result)
                 text = activated or _tr("已安装，重启后生效。", "Installed; restart to apply.")
@@ -954,4 +1131,34 @@ class WorkshopPage(CustomTab):
             self._refresh_installed_view()
             self._populate_list()
             self._update_buttons()
+        elif kind == "auto_update":
+            self._refresh_installed_view()
+            self._populate_list()
+            if error:
+                self._set_status(_tr("自动更新失败：{reason}", "Automatic update failed: {reason}").format(reason=error),
+                                 error=True)
+            else:
+                results = result if isinstance(result, list) else []
+                updated = [str(item.get("namespace", "")) for item in results if item.get("ok")]
+                failed = [item for item in results if not item.get("ok")]
+                names = ", ".join(updated)
+                if updated:
+                    self._show_restart(_tr("已自动更新 {names}，重启 ok-spa 后生效。",
+                                           "Auto-updated {names}; restart ok-spa to apply.").format(names=names))
+                if failed:
+                    details = "; ".join(
+                        _tr("{name}：{reason}", "{name}: {reason}").format(
+                            name=item.get("namespace") or "?", reason=item.get("error") or "?")
+                        for item in failed
+                    )
+                    self._set_status(_tr("自动更新失败（{details}）；已保留旧版本。",
+                                         "Automatic update failed ({details}); the old version is kept.").format(
+                        details=details), error=True)
+                elif updated:
+                    self._set_status(_tr("已自动更新 {names}，重启后生效。",
+                                         "Auto-updated {names}; restart to apply.").format(names=names))
+                else:
+                    self._set_status(_tr("没有可自动更新的插件。", "No plugins to auto-update."))
+            self._refresh_installed_view()
+            self._populate_list()
         self._update_buttons()

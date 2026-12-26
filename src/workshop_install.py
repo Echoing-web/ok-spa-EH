@@ -16,10 +16,18 @@ the framework after the user explicitly confirms the risk prompt in the UI.
 from __future__ import annotations
 
 import json
+import hashlib
 import zipfile
 from pathlib import Path
+from urllib.parse import urlparse
 
-from ok.core.plugins import prepare_local_plugin
+from ok.core.plugins import (
+    download_plugin,
+    github_asset_source,
+    github_release_assets,
+    github_repository,
+    prepare_local_plugin,
+)
 from ok.core.plugin_staging import (
     cancel_pending_plugin_change,
     install_or_stage_plugin,
@@ -76,6 +84,9 @@ def read_workshop_record(folder) -> dict | None:
         return None
     if data["plugin"] != Path(folder).name:
         return None
+    if "auto_update" in data and not isinstance(data["auto_update"], bool):
+        return None
+    data.setdefault("auto_update", False)
     return data
 
 
@@ -125,6 +136,7 @@ class WorkshopInstaller:
     def __init__(self, origin: str, *, import_base=None, app_version: str | None = None):
         self.origin = normalize_origin(origin)
         self.import_base = Path(import_base) if import_base is not None else None
+        self._auto_failed: set[tuple] = set()
         if app_version is None:
             from src.config import version
             app_version = version
@@ -176,6 +188,8 @@ class WorkshopInstaller:
             return False
         if record.get("plugin") != work.id:
             return False
+        if record.get("work") != work.number:
+            return False
         try:
             installed_version = str(installed.get("version") or record.get("plugin_version") or "")
             if version_tuple(work.version) <= version_tuple(installed_version):
@@ -186,8 +200,15 @@ class WorkshopInstaller:
             return False
         return True
 
-    def auto_updates(self, works) -> dict[str, Work]:
-        """Pick the highest-version installable update for each managed plugin."""
+    def consents_auto_update(self, installed: dict | None) -> bool:
+        """True when the user explicitly allowed automatic updates for this install."""
+        if not isinstance(installed, dict) or not installed.get("managed"):
+            return False
+        record = installed.get("record")
+        return (isinstance(record, dict) and record.get("workshop") == self.origin
+                and record.get("auto_update") is True)
+
+    def _select_updates(self, works, *, require_consent: bool) -> dict[str, Work]:
         installed = self.installed_entries()
         pending = self.pending_changes()
         updates: dict[str, Work] = {}
@@ -199,12 +220,53 @@ class WorkshopInstaller:
                 continue
             if work.id in pending:
                 continue
+            if require_consent and not self.consents_auto_update(entry):
+                continue
             if not self.can_auto_update(work, entry):
                 continue
             current = updates.get(work.id)
             if current is None or version_tuple(work.version) > version_tuple(current.version):
                 updates[work.id] = work
         return updates
+
+    def update_candidates(self, works) -> dict[str, Work]:
+        """Gate-qualified higher versions offered for a manual update click."""
+        return self._select_updates(works, require_consent=False)
+
+    def auto_updates(self, works) -> dict[str, Work]:
+        """Gate-qualified updates the user explicitly allowed to auto-apply."""
+        return self._select_updates(works, require_consent=True)
+
+    def apply_auto_updates(self, client: Client, works) -> list[dict]:
+        """Apply consented automatic updates, keeping the old version on failure.
+
+        A failed (plugin, share code, revision) is not retried automatically in
+        this installer session; a later, higher revision may try again.
+        """
+        if not isinstance(client, Client) or client.origin != self.origin:
+            return []
+        results: list[dict] = []
+        for namespace, work in sorted(self.auto_updates(works).items()):
+            key = (work.id, work.number, work.revision)
+            if key in self._auto_failed:
+                results.append({
+                    "namespace": namespace, "action": "update", "ok": False,
+                    "restart_required": False, "manual": False, "work": work,
+                    "error": "该版本自动更新失败过，已保留旧版本，请确认后手动更新",
+                })
+                continue
+            try:
+                outcome = self.update(client, work, automatic=True)
+            except Exception as error:  # noqa: BLE001 - any failure keeps the old version
+                self._auto_failed.add(key)
+                results.append({
+                    "namespace": namespace, "action": "update", "ok": False,
+                    "restart_required": False, "manual": False, "work": work,
+                    "error": str(error),
+                })
+                continue
+            results.append({**outcome, "ok": True, "error": "", "work": work})
+        return results
 
     # -- actions through ok-script ----------------------------------------
     def _check_source(self, prepared, work: Work) -> None:
@@ -221,8 +283,13 @@ class WorkshopInstaller:
                 or source.get("sha256") != work.sha256):
             raise WorkshopInstallError("插件包与作品版本信息不一致")
 
-    def install_package(self, prepared, work: Work, *, upgrade: bool = False) -> dict:
+    def install_package(self, prepared, work: Work, *, upgrade: bool = False,
+                        auto_update_consent: bool = False) -> dict:
         """Install a verified workshop package via ok-script's public entry.
+
+        ``auto_update_consent`` is recorded as part of the plugin source so the
+        public installer persists it with the installation; nothing here
+        writes into an installed plugin folder directly.
 
         The prepared package always gets closed, also on refusal.
         """
@@ -247,8 +314,10 @@ class WorkshopInstaller:
                 if installed is not None or target.exists():
                     raise WorkshopInstallError("同名插件已安装；自动更新仅适用于同一工坊、同一分享码的更高版本")
             try:
+                source = dict(prepared.source)
+                source["auto_update"] = bool(auto_update_consent)
                 result = install_or_stage_plugin(
-                    prepared.path, source=dict(prepared.source), import_base=self._base_arg(),
+                    prepared.path, source=source, import_base=self._base_arg(),
                 )
             except (ValueError, OSError, IntegrityError) as error:
                 raise WorkshopInstallError(f"插件安装失败：{error}") from error
@@ -266,7 +335,7 @@ class WorkshopInstaller:
         finally:
             prepared.close()
 
-    def install(self, client: Client, work: Work) -> dict:
+    def install(self, client: Client, work: Work, *, auto_update_consent: bool = False) -> dict:
         """Install a new workshop plugin (no automatic takeover of existing ones)."""
         if not isinstance(client, Client) or not isinstance(work, Work):
             raise WorkshopInstallError("插件包或作品信息无效")
@@ -280,10 +349,12 @@ class WorkshopInstaller:
         if self.installed_entries().get(work.id) is not None or (self._base() / work.id).exists():
             raise WorkshopInstallError("同名插件已安装；自动更新仅适用于同一工坊、同一分享码的更高版本")
         prepared = client.prepare(work)
-        return self.install_package(prepared, work, upgrade=False)
+        return self.install_package(
+            prepared, work, upgrade=False, auto_update_consent=auto_update_consent,
+        )
 
-    def update(self, client: Client, work: Work) -> dict:
-        """Apply an automatic update for a plugin installed from this origin."""
+    def update(self, client: Client, work: Work, *, automatic: bool = False) -> dict:
+        """Apply a confirmed update, or an automatic one only when consented."""
         if not isinstance(client, Client) or not isinstance(work, Work):
             raise WorkshopInstallError("插件包或作品信息无效")
         if not work.is_plugin:
@@ -295,8 +366,13 @@ class WorkshopInstaller:
             raise WorkshopInstallError("插件未安装")
         if not self.can_auto_update(work, installed):
             raise WorkshopInstallError("只有同一工坊、同一分享码的更高版本才会自动更新")
+        if automatic and not self.consents_auto_update(installed):
+            raise WorkshopInstallError("未同意自动更新该插件")
         prepared = client.prepare(work)
-        return self.install_package(prepared, work, upgrade=True)
+        return self.install_package(
+            prepared, work, upgrade=True,
+            auto_update_consent=self.consents_auto_update(installed),
+        )
 
     def delete(self, namespace: str) -> dict:
         """Uninstall a workshop-managed plugin via the public delete staging."""
@@ -372,6 +448,111 @@ def import_local_plugin(path: str, *, import_base=None) -> dict:
             "message": str(result.get("message", "")),
             "action": "update" if result.get("restart_required") else "install",
             "manual": True,
+            "manifest": manifest,
+        }
+    finally:
+        prepared.close()
+
+
+def github_import_assets(repository: str, *, session=None) -> tuple[str, list[dict]]:
+    """Read selectable plugin assets from a GitHub repository release.
+
+    Delegates repository parsing and release asset listing to ok-script's
+    public GitHub helpers; ``session`` is injectable for offline tests.
+    """
+    if not isinstance(repository, str) or not repository.strip():
+        raise WorkshopInstallError("请输入 GitHub 仓库（owner/repository）")
+    try:
+        owner, name = github_repository(repository.strip())
+        full = f"{owner}/{name}"
+        assets = github_release_assets(full, session)
+    except ValueError as error:
+        raise WorkshopInstallError(f"GitHub 仓库或发布资产无效：{error}") from error
+    except Exception as error:  # noqa: BLE001 - transport failures are reported, not raised raw
+        raise WorkshopInstallError(f"无法读取 GitHub 发布资产：{error}") from error
+    if not isinstance(assets, list) or not assets:
+        raise WorkshopInstallError("该 GitHub 仓库没有可导入的插件发布资产")
+    return full, assets
+
+
+def github_import_plugin(asset: dict, *, session=None, import_base=None,
+                         repository: str | None = None) -> dict:
+    """Download one GitHub release plugin via ok-script's public entry.
+
+    This is a manual import: ok-script records the GitHub repository/tag/asset
+    as the plugin source and never a workshop-managed record, so workshop
+    automatic updates never take it over.  An existing plugin with the same
+    namespace is never replaced by a GitHub import.  Nothing is extracted or
+    executed here; ok-script validates the archive and installs/stages it.
+    """
+    if (not isinstance(asset, dict) or not isinstance(asset.get("url"), str)
+            or not isinstance(asset.get("name"), str)):
+        raise WorkshopInstallError("GitHub 发布资产无效")
+    name = asset["name"]
+    if Path(name).name != name or Path(name).suffix.lower() not in (".zip", ".okscript"):
+        raise WorkshopInstallError("GitHub 发布资产必须是 .zip 或 .okscript 插件包")
+    try:
+        source = github_asset_source(asset)
+        expected_repository = source["repository"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise WorkshopInstallError(f"GitHub 发布资产无效：{error}") from error
+    if repository is not None:
+        try:
+            owner, repo_name = github_repository(repository)
+        except ValueError as error:
+            raise WorkshopInstallError(f"GitHub 仓库无效：{error}") from error
+        if f"{owner}/{repo_name}" != expected_repository:
+            raise WorkshopInstallError("GitHub 发布资产与所选仓库不一致")
+    parsed_url = urlparse(asset["url"])
+    url_parts = parsed_url.path.strip("/").split("/")
+    if (parsed_url.scheme != "https" or parsed_url.netloc.lower() != "github.com"
+            or len(url_parts) < 2
+            or f"{url_parts[0]}/{url_parts[1]}".lower() != expected_repository.lower()):
+        raise WorkshopInstallError("GitHub 发布资产地址与仓库不一致")
+    try:
+        prepared = download_plugin(asset, session)
+    except Exception as error:  # noqa: BLE001 - URL/size/archive/transport failures
+        raise WorkshopInstallError(f"GitHub 插件包下载或校验失败：{error}") from error
+    try:
+        if not isinstance(prepared.source, dict) or prepared.source != source:
+            raise WorkshopInstallError("GitHub 插件包来源与所选发布资产不一致")
+        manifest = prepared.manifest
+        if not isinstance(manifest, dict):
+            raise WorkshopInstallError("GitHub 插件包校验失败：清单无效")
+        namespace = manifest.get("file_name")
+        if not isinstance(namespace, str) or not namespace or (
+                manifest.get("tasks") is None and manifest.get("custom_tabs") is None):
+            raise WorkshopInstallError("GitHub 插件清单缺少任务或页签入口")
+        version = manifest.get("version")
+        if not isinstance(version, str) or not version.strip():
+            raise WorkshopInstallError("GitHub 插件清单缺少版本")
+        check_plugin_entries(str(prepared.path), manifest)
+        digest = hashlib.sha256(Path(prepared.path).read_bytes()).hexdigest()
+        if namespace in pending_plugin_changes(import_base):
+            raise WorkshopInstallError("该插件有待处理的变更，请重启后再试")
+        base = Path(import_base) if import_base is not None else Path(get_ok_import_folder())
+        entries = (_scan_import_folders_at(base) if import_base is not None
+                   else scan_import_folders())
+        if (base / namespace).exists() or any(entry.get("file_name") == namespace for entry in entries):
+            raise WorkshopInstallError("同名插件已安装；GitHub 手动导入不会替换现有插件或工坊托管插件")
+        try:
+            result = install_or_stage_plugin(prepared.path, source=source, import_base=import_base)
+        except (ValueError, OSError) as error:
+            raise WorkshopInstallError(f"GitHub 插件导入失败：{error}") from error
+        if not isinstance(result, dict) or "restart_required" not in result:
+            raise WorkshopInstallError("GitHub 插件导入没有返回有效结果")
+        return {
+            "namespace": result.get("namespace", namespace),
+            "folder": result.get("folder"),
+            "restart_required": bool(result.get("restart_required")),
+            "message": str(result.get("message", "")),
+            "action": "update" if result.get("restart_required") else "install",
+            "manual": True,
+            "source_kind": "github",
+            "repository": source["repository"],
+            "tag": source.get("tag", ""),
+            "version": version,
+            "sha256": digest,
             "manifest": manifest,
         }
     finally:
