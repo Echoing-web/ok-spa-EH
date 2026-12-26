@@ -37,6 +37,7 @@ TAG_SIZE = 28
 TAG_DRIFT = 8
 TAG_SEEN = 0.75
 TAG_GONE = 0.60
+DISC = (209, 894, 27)  # 中间圆盘中心与半径（1080p）
 
 # (name, center x, center y, half box, mask bottom-left keycap)
 WHEEL_SLOTS = (
@@ -87,6 +88,7 @@ class TeamReading:
 
     members: tuple[str | None, ...] = ()
     problem: str = ''
+    active: int | None = None  # 当前亮起编号的槽位（1..4）；只有轮盘清晰时才有值
 
 
 def resolve_identified(name):
@@ -165,6 +167,11 @@ def _normalize(frame):
             out = cv2.GaussianBlur(out, (0, 0), sigma)
         return out
     return cv2.resize(img, REFERENCE_SIZE, interpolation=cv2.INTER_CUBIC)
+
+
+def normalize_frame(frame):
+    """Validate a live frame and normalize its 16:9 client area to 1920x1080."""
+    return _normalize(frame)
 
 
 def _tag_score(img, slot, tag, mask):
@@ -257,6 +264,15 @@ def _recognize_slugs(img, banks):
 def read_team(frame):
     """Read the four wheel slots; problems are returned, never raised to callers."""
     try:
+        img = _normalize(frame)
+    except _FrameProblem as error:
+        return TeamReading(problem=str(error))
+    return read_normalized(img)
+
+
+def read_normalized(img):
+    """Read a normalized 1920x1080 battle frame (assets + wheel + four avatars)."""
+    try:
         tags, banks, _ = _load_assets(str(WHEEL_DIR))
     except _AssetsUnavailable as error:
         return TeamReading(problem=(
@@ -265,11 +281,8 @@ def read_team(frame):
         logger.warning('axis team wheel assets could not be loaded', exc_info=True)
         return TeamReading(problem='缺少队伍轮盘识别素材，确认不了游戏里当前的队伍，先别照着按')
     try:
-        img = _normalize(frame)
-    except _FrameProblem as error:
-        return TeamReading(problem=str(error))
-    try:
-        if wheel_active(img, tags) is None:
+        active_slot = wheel_active(img, tags)
+        if active_slot is None:
             return TeamReading(problem=(
                 '战斗画面里看不清队伍轮盘（可能被挡住、不在场或正在切换），'
                 '确认不了游戏里当前的队伍，先别照着按'))
@@ -281,7 +294,22 @@ def read_team(frame):
     if not any(members):
         return TeamReading(members=members, problem=(
             '战斗画面里认出了队伍轮盘，但认不出上面的角色，确认不了游戏里当前的队伍，先别照着按'))
-    return TeamReading(members=members, problem='')
+    return TeamReading(members=members, problem='', active=active_slot)
+
+
+def charged(img):
+    """中间圆盘是否已攒满（金色）；``img`` 须为归一化 1920x1080 画面。
+
+    阈值沿用上游 team_wheel.charged 实测（满 47～117，没满最多 14）。
+    """
+    x, y, r = DISC
+    patch = img[y - r:y + r + 1, x - r:x + r + 1, :3].astype(np.float32)
+    if patch.shape[:2] != (2 * r + 1, 2 * r + 1):
+        return False
+    yy, xx = np.ogrid[-r:r + 1, -r:r + 1]
+    inside = yy * yy + xx * xx <= r * r
+    blue, green, red = (float(patch[..., i][inside].mean()) for i in range(3))
+    return bool(red - blue >= 35 and .6 <= green / max(red, 1.) <= .93)
 
 
 def lineup_problem(axis, reading):
@@ -316,6 +344,6 @@ __all__ = [
     'TeamReading', 'WHEEL_DIR', 'WHEEL_SLOTS', 'TAGS', 'TAG_SIZE', 'TAG_DRIFT',
     'TAG_SEEN', 'TAG_GONE', 'TEMPLATE_SIZES', 'MIN_SCORE', 'MIN_MARGIN',
     'CIRCLE_RADIUS', 'REFERENCE_SIZE', 'MIN_SIZE', 'MAX_SIZE', 'ZH_BY_SLUG',
-    'IDENTIFIED_TEXT', 'resolve_identified', 'read_team', 'lineup_problem',
-    'wheel_active',
+    'IDENTIFIED_TEXT', 'DISC', 'resolve_identified', 'read_team',
+    'read_normalized', 'normalize_frame', 'charged', 'lineup_problem', 'wheel_active',
 ]
