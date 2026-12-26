@@ -5559,6 +5559,386 @@ class TestHotelCombatInputOwnership(unittest.TestCase):
         interaction.move.assert_not_called()
 
 
+class TestHotelMaxRooms(unittest.TestCase):
+    """H2: stop starting new rooms once the configured room quota is cleared,
+    finish the post-battle card selection, and only save-exit from a confirmed
+    safe indoor room state through Esc -> Keep Progress."""
+
+    def _combat(self):
+        combat = Mock()
+        combat.run.return_value = SimpleNamespace(
+            ok=True, message="战斗胜利。", frame=None,
+        )
+        return combat
+
+    def _quota_reader(self, session, total, quota):
+        def reader(frame):
+            keys = [a for a in session.actions if a[0] == "press"]
+            clicks = _clicks(session)
+            if ("press", "esc") in keys:
+                return pause_menu_view() if not clicks else run_menu_view()
+            cleared = sum(1 for a in keys if a == ("press", "f"))
+            if cleared < quota:
+                return room_view(
+                    cleared + 1, total, "I", prompt=False, start=True,
+                )
+            return room_view(cleared + 1, total, "I", prompt=True)
+        return reader
+
+    def test_invalid_max_rooms_is_rejected(self):
+        for value in (2, 5, 8, -1, True, False, "3", 1.5, None):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "旅馆最大房间数设置无效"):
+                    HotelEngine(FakeSession(), max_rooms=value)
+        for value in (0, 1, 3, 6, 12):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    HotelEngine(FakeSession(), max_rooms=value).max_rooms, value,
+                )
+
+    def test_quota_each_enabled_value_ends_right_after_that_many_clears(self):
+        # 12 rooms is the largest option: use a 14-room run so the room after
+        # the 12th clear is still a normal room and not the final (settlement)
+        # room, which intentionally keeps its original reward flow.
+        for max_rooms, total in ((1, 6), (3, 12), (6, 12), (12, 14)):
+            with self.subTest(max_rooms=max_rooms, total=total):
+                session = FakeSession()
+                combat = self._combat()
+                engine = HotelEngine(
+                    session, mode="lowest",
+                    reader=self._quota_reader(session, total, max_rooms),
+                    hit_factory=lambda f: None,
+                    combat_factory=lambda s: combat, max_rooms=max_rooms,
+                )
+                result = engine.run()
+                self.assertTrue(result.ok, f"{result.message} actions={session.actions}")
+                self.assertEqual(combat.run.call_count, max_rooms)
+                self.assertEqual(
+                    result.rooms,
+                    tuple((i, total) for i in range(1, max_rooms + 2)),
+                )
+                self.assertIn(
+                    f"已达最大房间数（{max_rooms} 间，本轮已清 {max_rooms} 间）",
+                    result.message,
+                )
+                self.assertIn("保留进度", result.message)
+                self.assertIn(f"当前停留 {max_rooms + 1}/{total}", result.message)
+                self.assertEqual(
+                    [a for a in session.actions if a[0] in ("press", "click")],
+                    [("press", "f")] * max_rooms + [
+                        ("press", "esc"),
+                        ("click",) + vision.PAUSE_KEEP_PROGRESS_CLICK,
+                    ],
+                )
+                self.assertTrue(engine._quota_exit_active)
+
+    def test_default_off_keeps_playing_after_first_clear(self):
+        session = FakeSession()
+        combat = self._combat()
+
+        def reader(frame):
+            keys = [a for a in session.actions if a[0] == "press"]
+            cleared = sum(1 for a in keys if a == ("press", "f"))
+            if cleared == 0:
+                return room_view(1, 6, "I", prompt=False, start=True)
+            if cleared == 1:
+                return room_view(2, 6, "I", prompt=False, start=True)
+            return StubView()
+
+        engine = HotelEngine(
+            session, mode="lowest", reader=reader, hit_factory=lambda f: None,
+            combat_factory=lambda s: combat,
+        )
+        result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertEqual(combat.run.call_count, 2)
+        self.assertIn("未识别到可执行的旅馆操作", result.message)
+        self.assertEqual(
+            [a for a in session.actions if a[0] in ("press", "click")],
+            [("press", "f"), ("press", "f")],
+        )
+        self.assertFalse(
+            any("最大房间数" in log for log in session.logs), session.logs,
+        )
+
+    def test_quota_waits_for_card_selection_before_saving(self):
+        session = FakeSession()
+        combat = self._combat()
+
+        def reader(frame):
+            keys = [a for a in session.actions if a[0] == "press"]
+            clicks = _clicks(session)
+            if ("press", "esc") in keys:
+                return pause_menu_view() if not clicks else run_menu_view()
+            f_count = sum(1 for a in keys if a == ("press", "f"))
+            if f_count == 0:
+                return room_view(1, 3, "I", prompt=False, start=True)
+            if f_count == 1:
+                if ("press", "2") not in keys:
+                    return card_view("催化剂选择", selected=False)
+                return card_view("催化剂选择", selected=True)
+            return room_view(2, 3, "I", prompt=True)
+
+        engine = HotelEngine(
+            session, mode="lowest", reader=reader, hit_factory=lambda f: None,
+            combat_factory=lambda s: combat, max_rooms=1,
+        )
+        result = engine.run()
+        self.assertTrue(result.ok, f"{result.message} actions={session.actions}")
+        self.assertEqual(result.rooms, ((1, 3), (2, 3)))
+        self.assertEqual(
+            [a for a in session.actions if a[0] in ("press", "click")],
+            [
+                ("press", "f"),
+                ("press", "2"),
+                ("press", "f"),
+                ("press", "esc"),
+                ("click",) + vision.PAUSE_KEEP_PROGRESS_CLICK,
+            ],
+        )
+        combat.run.assert_called_once()
+
+    def test_quota_not_reached_continues_but_reached_holds_another_fight(self):
+        for cleared in (1, 2, 3):
+            with self.subTest(cleared=cleared):
+                session = FakeSession()
+                engine = HotelEngine(
+                    session, mode="lowest", reader=lambda frame: None,
+                    hit_factory=lambda f: None, max_rooms=3, resume=True,
+                )
+                engine.register_sent = True
+                engine.expected_tier = "I"
+                engine._tier_verified = True
+                engine.last_progress = (1, 12)
+                engine.rooms = [(1, 12)]
+                engine._rooms_cleared = cleared
+                view = room_view(2, 12, "I", prompt=True, start=True)
+                with patch.object(
+                    hotel_engine, "find_combat_hud", return_value=None,
+                ):
+                    action = engine._next_action(view, view.frame)
+                if cleared < 3:
+                    self.assertEqual(
+                        (action.kind, action.key, action.label),
+                        ("battle", "f", "开始旅馆简化战斗"),
+                    )
+                    self.assertFalse(engine._quota_exit_active)
+                else:
+                    self.assertIsNone(action)
+                    self.assertTrue(engine._known_wait)
+                    self.assertIsNotNone(engine._quota_wait_since)
+                    self.assertFalse(engine._quota_exit_active)
+                self.assertEqual(session.actions, [])
+
+    def test_quota_reached_on_unknown_page_never_escapes_or_fights(self):
+        session = FakeSession()
+        combat = self._combat()
+
+        def reader(frame):
+            f_count = sum(1 for a in session.actions if a == ("press", "f"))
+            if f_count == 0:
+                return room_view(1, 3, "I", prompt=False, start=True)
+            return StubView()
+
+        engine = HotelEngine(
+            session, mode="lowest", reader=reader, hit_factory=lambda f: None,
+            combat_factory=lambda s: combat, max_rooms=1,
+        )
+        result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertIn("未识别到可执行的旅馆操作", result.message)
+        self.assertNotIn("最大房间数", result.message)
+        self.assertEqual(combat.run.call_count, 1)
+        self.assertEqual(
+            [a for a in session.actions if a[0] in ("press", "click")],
+            [("press", "f")],
+        )
+
+    def test_quota_reached_never_presses_f_for_another_battle(self):
+        session = FakeSession()
+        combat = self._combat()
+
+        def reader(frame):
+            f_count = sum(1 for a in session.actions if a == ("press", "f"))
+            if f_count == 0:
+                return room_view(1, 3, "I", prompt=False, start=True)
+            return room_view(2, 3, "I", start=True)
+
+        engine = HotelEngine(
+            session, mode="lowest", reader=reader, hit_factory=lambda f: None,
+            combat_factory=lambda s: combat, max_rooms=1,
+        )
+        result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertIn("已达最大房间数（1 间）", result.message)
+        self.assertIn("战后选卡结束后", result.message)
+        self.assertIn("未按 Esc 保存", result.message)
+        self.assertEqual(combat.run.call_count, 1)
+        self.assertEqual(
+            [a for a in session.actions if a[0] in ("press", "click")],
+            [("press", "f")],
+        )
+
+    def test_quota_reached_while_combat_hud_still_visible_never_escapes(self):
+        hud_frame = np.full((1080, 1920, 3), 33, dtype=np.uint8)
+        session = FakeSession()
+        session.screen = lambda: hud_frame
+        combat = self._combat()
+
+        def reader(frame):
+            f_count = sum(1 for a in session.actions if a == ("press", "f"))
+            if f_count == 0:
+                return room_view(1, 3, "I", prompt=False, start=True)
+            return room_view(2, 3, "I", prompt=True)
+
+        engine = HotelEngine(
+            session, mode="lowest", reader=reader, hit_factory=lambda f: None,
+            combat_factory=lambda s: combat, max_rooms=1,
+        )
+        with patch.object(
+            hotel_engine, "find_combat_hud",
+            side_effect=lambda frame: object() if frame is hud_frame else None,
+        ):
+            result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertIn("已达最大房间数（1 间）", result.message)
+        self.assertIn("仍显示战斗状态", result.message)
+        self.assertIn("未按 Esc 保存", result.message)
+        self.assertEqual(combat.run.call_count, 1)
+        self.assertEqual(
+            [a for a in session.actions if a[0] in ("press", "click")],
+            [("press", "f")],
+        )
+
+    def test_stuck_after_keep_progress_click_stops_without_repeating_save_exit(self):
+        session = FakeSession()
+        combat = self._combat()
+
+        def reader(frame):
+            keys = [a for a in session.actions if a[0] == "press"]
+            clicks = _clicks(session)
+            if ("press", "esc") not in keys:
+                f_count = sum(1 for a in keys if a == ("press", "f"))
+                if f_count == 0:
+                    return room_view(1, 3, "I", prompt=False, start=True)
+                return room_view(2, 3, "I", prompt=True)
+            if not clicks:
+                return pause_menu_view()
+            return StubView()
+
+        engine = HotelEngine(
+            session, mode="lowest", reader=reader, hit_factory=lambda f: None,
+            combat_factory=lambda s: combat, max_rooms=1,
+        )
+        result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertIn("点击「保留进度」后未能确认已回到难度选择界面", result.message)
+        self.assertEqual(combat.run.call_count, 1)
+        self.assertEqual(
+            [a for a in session.actions if a[0] in ("press", "click")],
+            [
+                ("press", "f"),
+                ("press", "esc"),
+                ("click",) + vision.PAUSE_KEEP_PROGRESS_CLICK,
+            ],
+        )
+
+    def test_final_cleared_room_keeps_original_settlement_flow(self):
+        for max_rooms in (1, 3, 6, 12):
+            with self.subTest(max_rooms=max_rooms):
+                session = FakeSession()
+                engine = HotelEngine(
+                    session, reader=lambda frame: bonus_modal_view(),
+                    hit_factory=lambda f: None, reward="double",
+                    max_rooms=max_rooms,
+                )
+                engine.register_sent = True
+                engine.expected_tier = "I"
+                engine._tier_verified = True
+                engine.last_progress = (1, 1)
+                engine._final_cleared_room = (1, 1)
+                engine._rooms_cleared = 1
+                engine._set_final_stage("reward")
+                result = engine.run()
+                self.assertFalse(result.ok)
+                self.assertIn("住宿激励：点击双倍领取后仍未关闭", result.message)
+                self.assertIn("请确认精力充足", result.message)
+                self.assertEqual(
+                    [c[1:] for c in _clicks(session)],
+                    [(1303, 761)] * 3,
+                )
+                self.assertEqual(
+                    [a for a in session.actions if a == ("press", "esc")], [],
+                )
+                self.assertNotIn(
+                    vision.PAUSE_KEEP_PROGRESS_CLICK,
+                    [c[1:] for c in _clicks(session)],
+                )
+
+    def test_quota_final_room_insufficient_stamina_never_saves_exits_or_refights(self):
+        """Insufficient stamina leaves the configured reward option unlit
+        (unreadable).  With the final room cleared and the quota reached the
+        engine must stop on that page as before: no reward click, no Esc /
+        Keep Progress save-exit and no second battle."""
+        for max_rooms in (1, 3, 6, 12):
+            for reward, view_factory in (
+                ("double", lambda: bonus_modal_view(double=False)),
+                ("single", lambda: bonus_modal_view(single=False)),
+            ):
+                with self.subTest(max_rooms=max_rooms, reward=reward):
+                    session = FakeSession()
+                    combat = self._combat()
+
+                    def reader(frame):
+                        keys = [a for a in session.actions if a[0] == "press"]
+                        if ("press", "f") not in keys:
+                            return room_view(1, 1, "I", prompt=False, start=True)
+                        return view_factory()
+
+                    engine = HotelEngine(
+                        session, mode="lowest", reader=reader,
+                        hit_factory=lambda f: None,
+                        combat_factory=lambda s: combat, reward=reward,
+                        max_rooms=max_rooms,
+                    )
+                    result = engine.run()
+                    self.assertFalse(result.ok)
+                    self.assertIn("未识别到可执行的旅馆操作", result.message)
+                    self.assertEqual(combat.run.call_count, 1)
+                    self.assertEqual(
+                        [a for a in session.actions if a[0] in ("press", "click")],
+                        [("press", "f")],
+                    )
+                    self.assertEqual(_clicks(session), [])
+                    self.assertFalse(engine._quota_exit_active)
+                    self.assertEqual(result.rooms, ((1, 1),))
+
+    def test_final_cleared_target_search_is_not_preempted_by_quota(self):
+        for max_rooms in (1, 3, 6, 12):
+            with self.subTest(max_rooms=max_rooms):
+                session = FakeSession()
+                engine = HotelEngine(
+                    session, reader=lambda frame: final_target_view("reward", x=960),
+                    hit_factory=lambda f: None, max_rooms=max_rooms,
+                )
+                engine.register_sent = True
+                engine.expected_tier = "I"
+                engine._tier_verified = True
+                engine.last_progress = (12, 12)
+                engine._final_cleared_room = (12, 12)
+                engine._rooms_cleared = 12
+                engine._set_final_stage("reward")
+                view = final_target_view("reward", x=960)
+                action = engine._next_action(view, view.frame)
+                self.assertEqual((action.kind, action.key), ("walk_final", "w"))
+                self.assertIn("住宿激励", action.label)
+                prompt = final_target_view("reward", x=960, interaction="领取奖励")
+                action = engine._next_action(prompt, prompt.frame)
+                self.assertEqual((action.kind, action.key), ("press", "f"))
+                self.assertEqual(action.label, vision.SETTLEMENT_REWARD_PRESS)
+                self.assertFalse(engine._quota_exit_active)
+
+
 class TestAutoHotelTask(unittest.TestCase):
     def make_task(self):
         from src.tasks.AutoHotelTask import AutoHotelTask
@@ -5581,6 +5961,7 @@ class TestAutoHotelTask(unittest.TestCase):
             "Team": "Recommended 1",
             "Final Reward": "Double (x120)",
             "Resume Current Run": True,
+            "Max Rooms": "Off (Full Run)",
         })
         self.assertEqual(
             task.config_type["Difficulty"]["options"],
@@ -5606,6 +5987,10 @@ class TestAutoHotelTask(unittest.TestCase):
         self.assertEqual(
             task.config_type["Final Reward"]["options"],
             ["Double (x120)", "Single (x60)", "Decline (Free)"],
+        )
+        self.assertEqual(
+            task.config_type["Max Rooms"]["options"],
+            ["Off (Full Run)", "1 Room", "3 Rooms", "6 Rooms", "12 Rooms"],
         )
         self.assertEqual(task.icon, task_icon("hotel"))
         self.assertTrue(task.icon.endswith("hotel.svg"))
@@ -5640,6 +6025,14 @@ class TestAutoHotelTask(unittest.TestCase):
             self.assertIsNotNone(task.validate_config("Team", value))
         for value in ("Double", "double", 120, None):
             self.assertIsNotNone(task.validate_config("Final Reward", value))
+        for value in (
+            "Off (Full Run)", "1 Room", "3 Rooms", "6 Rooms", "12 Rooms",
+        ):
+            self.assertIsNone(task.validate_config("Max Rooms", value))
+        for value in (
+            "Off", "2 Rooms", "8 Rooms", "1 room", "", 0, 1, 3, True, None,
+        ):
+            self.assertIsNotNone(task.validate_config("Max Rooms", value))
         for value in (True, False):
             self.assertIsNone(task.validate_config("Resume Current Run", value))
         for value in ("True", 1, 0, None):
@@ -5661,7 +6054,7 @@ class TestAutoHotelTask(unittest.TestCase):
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="highest_minus_1", offset=2,
             level="", team=1, hit_factory=make_hit, resume=True,
-            reward="double",
+            reward="double", max_rooms=0,
         )
         session_cls.return_value.close.assert_called_once()
         task.info_set.assert_called_once_with("Task Result", "已到战斗入口，已停止。")
@@ -5744,7 +6137,7 @@ class TestAutoHotelTask(unittest.TestCase):
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="III", offset=1,
             level=HOTEL_LEVELS[1], team=2, hit_factory=make_hit, resume=True,
-            reward="double",
+            reward="double", max_rooms=0,
         )
 
     def test_run_maps_single_final_reward(self):
@@ -5762,9 +6155,41 @@ class TestAutoHotelTask(unittest.TestCase):
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="lowest", offset=1,
             level="", team=1, hit_factory=make_hit, resume=True,
-            reward="single",
+            reward="single", max_rooms=0,
         )
         self.assertEqual(diagnostic.call_args.kwargs["reward"], "single")
+        self.assertEqual(diagnostic.call_args.kwargs["max_rooms"], 0)
+
+    def test_run_maps_max_rooms_choices_to_engine(self):
+        from src.activity_nav import make_hit
+        from src.hotel.engine import HotelResult
+
+        cases = (
+            ("Off (Full Run)", 0),
+            ("1 Room", 1),
+            ("3 Rooms", 3),
+            ("6 Rooms", 6),
+            ("12 Rooms", 12),
+        )
+        for choice, expected in cases:
+            with self.subTest(choice=choice):
+                task = self.make_task()
+                task.config["Max Rooms"] = choice
+                result = HotelResult(
+                    True, "已达最大房间数（测试）。", ((1, 3), (2, 3), (3, 3), (4, 3)), 12,
+                )
+                with patch("src.tasks.AutoHotelTask.HotelSession") as session_cls, \
+                        patch("src.tasks.AutoHotelTask.HotelEngine") as engine_cls, \
+                        patch("src.tasks.AutoHotelTask.record_diagnostic") as diagnostic:
+                    engine_cls.return_value.run.return_value = result
+                    self.assertTrue(task.run())
+                engine_cls.assert_called_once_with(
+                    session_cls.return_value, mode="lowest", offset=1,
+                    level="", team=1, hit_factory=make_hit, resume=True,
+                    reward="double", max_rooms=expected,
+                )
+                self.assertEqual(diagnostic.call_args.kwargs["max_rooms"], expected)
+                self.assertEqual(diagnostic.call_args.kwargs["outcome"], "finished")
 
     def test_invalid_level_or_team_stops_before_constructing_session(self):
         cases = (
@@ -5774,6 +6199,12 @@ class TestAutoHotelTask(unittest.TestCase):
              "Recommended 2, Recommended 3, or Manual."),
             ("Final Reward", "Double", "Final Reward must be Double (x120), "
              "Single (x60), or Decline (Free)."),
+            ("Max Rooms", "8 Rooms", "Max Rooms must be Off (Full Run), 1 Room, "
+             "3 Rooms, 6 Rooms, or 12 Rooms."),
+            ("Max Rooms", "1 room", "Max Rooms must be Off (Full Run), 1 Room, "
+             "3 Rooms, 6 Rooms, or 12 Rooms."),
+            ("Max Rooms", 3, "Max Rooms must be Off (Full Run), 1 Room, "
+             "3 Rooms, 6 Rooms, or 12 Rooms."),
         )
         for key, value, message in cases:
             with self.subTest(key=key):
