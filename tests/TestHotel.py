@@ -825,10 +825,10 @@ class TestHotelVision(unittest.TestCase):
         })
         self.assertIsNone(vision.special_stop(shop))
         self.assertEqual(
-            vision.shop_exit_action(shop),
-            vision.HotelAction("press", "离开商店（不购买）", key="esc"),
+            vision.shop_action(shop),
+            vision.HotelAction("shop", vision.SHOP_PURCHASE_LABEL),
         )
-        self.assertIsNone(vision.shop_exit_action(room_view(1, 3, "I")))
+        self.assertIsNone(vision.shop_action(room_view(1, 3, "I")))
         reshape = StubView(texts={
             vision.ROOM_TITLE: "催化剂重塑",
             vision.CARD_CONFIRM: "确认",
@@ -2882,10 +2882,17 @@ class TestHotelEngine(unittest.TestCase):
 
     def test_leaving_shop_records_the_visited_room_and_new_room_clears_it(self):
         session, engine = self._shop_scan_engine()
-        engine._execute(
-            vision.HotelAction("press", "离开商店（不购买）", key="esc"),
-        )
-        self.assertEqual(session.actions, [("press", "esc")])
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        shop_view = StubView(frame=frame, texts={vision.ROOM_TITLE: "商店"})
+        engine._shop_entry_frame = frame
+        engine._execute(vision.shop_action(shop_view))
+        from src.hotel import shop
+        expected_clicks = []
+        for slot in shop.COURTESY_SLOTS:
+            expected_clicks.extend([("click", *slot), ("click", *shop.BUY_BUTTON)])
+        expected_clicks.extend([("click", *slot) for slot in shop.CATALYST_SLOTS])
+        self.assertEqual(_clicks(session), expected_clicks)
+        self.assertEqual(session.actions[-1], ("press", "esc"))
         self.assertEqual(engine._shop_visited_room, (1, 3))
         self.assertIsNotNone(engine._shop_visited_at)
         self.assertTrue(engine._observe_room((2, 3)))
@@ -3854,7 +3861,7 @@ class TestHotelEngine(unittest.TestCase):
         self.assertEqual(session.actions, [("down", "w"), ("up", "w")])
         self.assertEqual(session.saved, ["stop"])
 
-    def test_shop_page_is_left_with_escape_without_buying(self):
+    def test_shop_page_runs_maa_purchase_before_escape(self):
         session = FakeSession()
 
         def reader(frame):
@@ -3872,11 +3879,12 @@ class TestHotelEngine(unittest.TestCase):
         result = engine.run()
         self.assertFalse(result.ok)
         self.assertIn("客房寻珍", result.message)
-        self.assertEqual(
-            [a for a in session.actions if a[0] == "press"],
-            [("press", "esc")],
-        )
-        self.assertEqual(_clicks(session), [])
+        from src.hotel import shop
+        expected = []
+        for slot in shop.COURTESY_SLOTS:
+            expected.extend([("click", *slot), ("click", *shop.BUY_BUTTON)])
+        expected.extend(("click", *slot) for slot in shop.CATALYST_SLOTS)
+        self.assertEqual(session.actions, [*expected, ("press", "esc")])
 
     def test_shop_page_escape_retries_are_bounded(self):
         session = FakeSession()
@@ -3889,12 +3897,15 @@ class TestHotelEngine(unittest.TestCase):
         )
         result = engine.run()
         self.assertFalse(result.ok)
-        self.assertIn("商店页面按 Esc 后仍未离开", result.message)
+        self.assertIn("商店购买流程结束并按 Esc 后仍未离开", result.message)
         self.assertEqual(
             [a for a in session.actions if a[0] == "press"],
             [("press", "esc")] * hotel_engine.MAX_SHOP_EXITS,
         )
-        self.assertEqual(_clicks(session), [])
+        # Only the initial purchase iteration may select or buy.  A shop that
+        # persists after Esc gets only the bounded Escape retries: never a
+        # second pass over the seven purchase clicks.
+        self.assertEqual(len(_clicks(session)), 7)
 
     def test_full_free_run_selects_cards_declines_bonus_and_exits(self):
         session = FakeSession()
