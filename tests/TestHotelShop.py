@@ -1,12 +1,13 @@
 """Offline tests for the MAA shop purchase port (no real input or OCR)."""
 from __future__ import annotations
 
-import base64
-import io
+import hashlib
+import inspect
 from pathlib import Path
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch
-import zipfile
 
 import cv2
 import numpy as np
@@ -249,7 +250,42 @@ class TestShopScoring(unittest.TestCase):
 
 
 class TestAvatarCarry(unittest.TestCase):
-    def test_embedded_templates_are_the_19_upstream_pngs(self):
+    def test_real_png_assets_match_manifest_and_load_without_embedded_bytes(self):
+        assets_dir = shop.AVATAR_DIR
+        self.assertEqual(
+            assets_dir,
+            Path(shop.__file__).resolve().parents[2] / "assets" / "hotel" / "avatars",
+        )
+        files = sorted(
+            path.relative_to(assets_dir).as_posix()
+            for path in assets_dir.glob("*/*.png")
+        )
+        self.assertEqual(files, sorted(shop.AVATAR_MANIFEST))
+        self.assertEqual(len(files), 19)
+        self.assertEqual(shop.avatar_manifest(), shop.AVATAR_MANIFEST)
+        for relative, expected_sha in shop.AVATAR_MANIFEST.items():
+            data = (assets_dir / relative).read_bytes()
+            with self.subTest(template=relative):
+                self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+                self.assertEqual(hashlib.sha256(data).hexdigest(), expected_sha)
+        self.assertEqual(
+            {name: shop.AVATAR_MANIFEST[name] for name in (
+                "alf/default.png",
+                "ashley/skin_magical_night.png",
+                "rex/default.png",
+            )},
+            {
+                "alf/default.png": "b003a1a1670d6e7707ea496567a185cb018a3d583e57af8f27fc76057b9723d0",
+                "ashley/skin_magical_night.png": "2c35db552649ec71c4cc0d17d4e6c6268dd5535030065423e6ac51450f6e734b",
+                "rex/default.png": "07ab16b1ee45bb5238c47d7b0302879fb1f8297e694495b64ed4481bce3b48a0",
+            },
+        )
+        self.assertFalse(hasattr(shop, "_AVATAR_BUNDLE_B85"))
+        source = inspect.getsource(shop)
+        self.assertNotIn("_AVATAR_BUNDLE", source)
+        self.assertNotIn("b85decode", source)
+        self.assertNotIn("zipfile", source)
+
         templates = shop.load_avatar_matcher()
         self.assertEqual(len(templates), 19)
         self.assertEqual(
@@ -262,6 +298,48 @@ class TestAvatarCarry(unittest.TestCase):
         # Normalized vectors are unit length within float32 tolerance.
         self.assertAlmostEqual(float(np.linalg.norm(templates[0].gray)), 1.0, places=5)
         self.assertAlmostEqual(float(np.linalg.norm(templates[0].hsv)), 1.0, places=5)
+
+    def test_missing_asset_root_raises_and_resolves_to_slot_one_ignis(self):
+        blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "avatars-missing"
+            with self.assertRaises(FileNotFoundError):
+                shop.load_avatar_matcher(missing)
+            self.assertEqual(
+                shop.resolve_carry(
+                    blank, loader=lambda: shop.load_avatar_matcher(missing),
+                ),
+                (1, shop.FALLBACK_SYNERGY),
+            )
+
+    def test_corrupt_pngs_skip_like_maa_and_empty_dir_falls_back(self):
+        blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            broken = root / "broken"
+            broken.mkdir()
+            (broken / "default.png").write_bytes(b"not a PNG")
+            with self.assertRaises(ValueError):
+                shop.load_avatar_matcher(root)
+            self.assertEqual(
+                shop.resolve_carry(
+                    blank, loader=lambda: shop.load_avatar_matcher(root),
+                ),
+                (1, shop.FALLBACK_SYNERGY),
+            )
+
+            rex = root / "rex"
+            rex.mkdir()
+            shutil.copyfile(
+                shop.AVATAR_DIR / "rex" / "default.png", rex / "default.png",
+            )
+            # A bad PNG is skipped; remaining usable templates still load, as
+            # in upstream LoadAvatarMatcher (it only errors when none remain).
+            templates = shop.load_avatar_matcher(root)
+            self.assertEqual(
+                [(template.char_id, template.variant) for template in templates],
+                [("rex", "default")],
+            )
 
     def test_matcher_failure_has_upstream_slot_one_ignis_fallback(self):
         def broken_loader():
@@ -293,19 +371,20 @@ class TestAvatarCarry(unittest.TestCase):
 
     def test_real_matcher_reads_synthetic_radial_portraits(self):
         canvas = np.zeros((1080, 1920, 3), dtype=np.uint8)
-        raw = base64.b85decode(shop._AVATAR_BUNDLE_B85.encode("ascii"))
-        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            for name, (cx, cy, radius) in {
-                "feys/default.png": (195, 800, 38),      # active, slot 1
-                "rex/default.png": (122, 912, 32),       # main DPS, slot 2
-                "ashley/default.png": (227, 986, 32),    # slot 3
-                "bentham/default.png": (297, 888, 32),   # slot 4
-            }.items():
-                source = cv2.imdecode(
-                    np.frombuffer(archive.read(name), dtype=np.uint8), cv2.IMREAD_COLOR,
-                )
-                portrait = cv2.resize(source, (2 * radius, 2 * radius))
-                canvas[cy - radius:cy + radius, cx - radius:cx + radius] = portrait
+        for name, (cx, cy, radius) in {
+            "feys/default.png": (195, 800, 38),      # active, slot 1
+            "rex/default.png": (122, 912, 32),       # main DPS, slot 2
+            "ashley/default.png": (227, 986, 32),    # slot 3
+            "bentham/default.png": (297, 888, 32),   # slot 4
+        }.items():
+            source = cv2.imdecode(
+                np.frombuffer(
+                    (shop.AVATAR_DIR / name).read_bytes(), dtype=np.uint8,
+                ),
+                cv2.IMREAD_COLOR,
+            )
+            portrait = cv2.resize(source, (2 * radius, 2 * radius))
+            canvas[cy - radius:cy + radius, cx - radius:cx + radius] = portrait
         templates = shop.load_avatar_matcher()
         matches = shop.scan_squad_wheel(canvas, templates)
         self.assertEqual(
@@ -407,18 +486,19 @@ class TestShopFlow(unittest.TestCase):
 
     def test_real_carry_detection_from_entry_frame_reaches_purchase_decision(self):
         canvas = np.zeros((1080, 1920, 3), dtype=np.uint8)
-        raw = base64.b85decode(shop._AVATAR_BUNDLE_B85.encode("ascii"))
-        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            # Active feys (gravitas) overrides higher-priority main DPS rex.
-            for name, (cx, cy, radius) in {
-                "feys/default.png": (195, 800, 38),
-                "rex/default.png": (122, 912, 32),
-            }.items():
-                source = cv2.imdecode(
-                    np.frombuffer(archive.read(name), dtype=np.uint8), cv2.IMREAD_COLOR,
-                )
-                portrait = cv2.resize(source, (2 * radius, 2 * radius))
-                canvas[cy - radius:cy + radius, cx - radius:cx + radius] = portrait
+        # Active feys (gravitas) overrides higher-priority main DPS rex.
+        for name, (cx, cy, radius) in {
+            "feys/default.png": (195, 800, 38),
+            "rex/default.png": (122, 912, 32),
+        }.items():
+            source = cv2.imdecode(
+                np.frombuffer(
+                    (shop.AVATAR_DIR / name).read_bytes(), dtype=np.uint8,
+                ),
+                cv2.IMREAD_COLOR,
+            )
+            portrait = cv2.resize(source, (2 * radius, 2 * radius))
+            canvas[cy - radius:cy + radius, cx - radius:cx + radius] = portrait
         session = ShopSession(["重力", "攻击力", "攻击力"], entry_frame=canvas)
         boxes = []
         recapture = {id(frame): description for frame, description in session.recapture}
