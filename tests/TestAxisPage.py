@@ -1,0 +1,220 @@
+"""Offscreen Qt test of the Axis page: real widgets, no display, no clipboard."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+import unittest
+
+
+SCRIPT = r'''
+import tempfile
+from pathlib import Path
+from PySide6.QtWidgets import QApplication
+from src.axis import model
+from src.axis.page import AxisPage
+from src.axis.model import Store
+
+app = QApplication.instance() or QApplication([])
+tmp = tempfile.TemporaryDirectory()
+store = Store(Path(tmp.name) / 'axes')
+page = AxisPage(store)
+page.resize(1200, 800)
+page.show()
+app.processEvents()
+
+def settle():
+    app.processEvents()
+
+# --- empty state -----------------------------------------------------------
+assert page.axis is None
+assert not page.editor.isVisible()
+assert page.empty_label.isVisible()
+assert not page.open_button.isEnabled()
+assert page.new_button.isEnabled()
+assert page.pick.count() == 0
+
+# New through the real button -> starts blank and explains what is missing.
+page.new_button.click()
+settle()
+assert page.current == '新的轴', page.current
+assert page.axis is not None and page.axis.name == '新的轴'
+assert page.editor.isVisible() and not page.empty_label.isVisible()
+assert '还不能用' in page.status_label.text()
+assert any('还没选队伍' in p for p in page.problems), page.problems
+assert page.export_text(copy=False) == ''
+assert '还不能导出' in page.message
+assert store.names() == ['新的轴']
+assert page.pick.currentText() == '新的轴'
+
+# Duplicate through the button, then delete the copy without confirmation.
+page.copy_button.click()
+settle()
+assert page.current == '新的轴 副本', page.current
+assert set(store.names()) == {'新的轴', '新的轴 副本'}
+assert page.delete_current(ask=False) is True
+assert set(store.names()) == {'新的轴'}
+assert page.current == '新的轴'
+assert page.axis is not None
+
+# Rename, including collisions and rejected names.
+assert page.rename('周本') is True
+assert page.current == '周本' and page.axis.name == '周本'
+assert '已改名' in page.message
+assert store.names() == ['周本']
+before = store.load('周本', draft=True)
+for bad in ('bad\x00', '名' * 31, '', ' 前后 '):
+    assert page.rename(bad) is False, repr(bad)
+    assert page.current == '周本' and page.axis == before
+    assert page.title_edit.text() == '周本'
+    assert '名称没改' in page.message
+assert store.names() == ['周本']
+
+# Team editing and validation.
+assert page.set_team(['甲', '乙']) is True
+assert page.axis.team == ('甲', '乙')
+assert page.set_team(['甲' * 21]) is False
+assert page.axis.team == ('甲', '乙')
+assert store.load('周本', draft=True).team == ('甲', '乙')
+assert page.problems == ['循环里还没有步骤'], page.problems
+assert '还不能用' in page.status_label.text()
+
+# Build a valid axis: switch first, then a timed attack.
+assert page.add_step('loop', 'switch', slot=1) is True
+assert page.add_step('loop', 'attack', seconds=2.0) is True
+assert page.problems == [], page.problems
+assert page.axis.loop[0].kind == 'switch' and page.axis.loop[1].kind == 'attack'
+assert page.lists['loop'].count() == 2
+assert '可以用' in page.status_label.text()
+assert page.add_step('loop', 'dance') is False
+assert '没有添加' in page.message
+assert store.load('周本') == page.axis
+assert page.tips == list(__import__('src.axis.advice', fromlist=['tips']).tips(page.axis))
+
+# Row selection + toolbar buttons: join, optional (ignored for non-lit), move.
+page.lists['loop'].setCurrentRow(1)
+settle()
+assert page._target == 'loop'
+page.join_button.click()
+settle()
+assert page.axis.loop[1].joined is True
+page.join_button.click()
+settle()
+assert page.axis.loop[1].joined is False
+page.optional_button.click()
+settle()
+assert page.axis.loop[1].optional is False
+assert page.set_seconds('loop', 1, 3.0) is True
+assert page.axis.loop[1].seconds == 3.0
+assert page.axis.loop[1].seconds <= 90.0
+page.up_button.click()
+settle()
+assert [s.kind for s in page.axis.loop] == ['attack', 'switch']
+assert any('第一步要先选谁上场' in p for p in page.problems), page.problems
+page.lists['loop'].setCurrentRow(0)
+settle()
+page.down_button.click()
+settle()
+assert [s.kind for s in page.axis.loop] == ['switch', 'attack']
+assert page.problems == [], page.problems
+
+# Export round-trips to the same axis.
+exported = page.export_text(copy=False)
+assert exported == model.dump(page.axis)
+assert model.parse(exported) == page.axis
+assert store.load('周本') == page.axis
+
+# Import a new axis, then the same name again: suffix, never overwrite.
+new_text = '名称: 新来的\n队伍: 甲\n[循环]\n甲 普攻 1秒\n'
+assert page.import_text(new_text) is True
+assert page.current == '新来的' and page.axis.name == '新来的'
+first = store.load('新来的')
+assert first.name == '新来的'
+assert page.import_text(new_text) is True
+assert page.current == '新来的 2', page.current
+assert '没有覆盖' in page.message
+assert store.load('新来的') == first
+assert store.load('新来的 2').name == '新来的 2'
+
+# Switch axes through the combo box (real signal -> open).
+index = page.pick.findText('周本')
+assert index >= 0
+page.pick.setCurrentIndex(index)
+settle()
+assert page.current == '周本'
+assert page.title_edit.text() == '周本'
+assert page.lists['loop'].count() == 2
+assert store.using() == '周本'
+
+# A bad import keeps the previous axis, the selection, and every file.
+snapshot = {name: store.load(name) for name in store.names()}
+for bad in ('名称: 坏\n队伍: 甲\n[循环]\n甲 跳舞\n',
+            'garbage',
+            '名称: x\n队伍: 甲\n[循环]\n甲 普攻 1秒\x07\n',
+            'a' * (model.TEXT_LIMIT + 1)):
+    assert page.import_text(bad) is False
+    assert page.current == '周本' and page.axis == snapshot['周本']
+    assert '导入失败' in page.message
+    assert {name: store.load(name) for name in store.names()} == snapshot
+
+# Renaming to an existing name keeps the original file intact.
+page.create()
+settle()
+assert page.current == '新的轴', page.current
+assert page.rename('周本') is True
+assert page.current == '周本 2', page.current
+assert store.load('周本') == snapshot['周本']
+assert store.load('周本 2', draft=True).name == '周本 2'
+
+# A corrupt file explains itself and disables the editor; a valid file reopens.
+folder = Path(tmp.name) / 'axes'
+(folder / '坏的.axis').write_text('名称: 坏的\n[循环]\n乱写\n', 'utf-8')
+page.reload(prefer='坏的')
+settle()
+assert page.axis is None
+assert not page.editor.isVisible()
+assert '打不开这套轴' in page.empty_label.text()
+assert not page.open_button.isEnabled()
+page.reload(prefer='周本')
+settle()
+assert page.axis is not None and page.axis.name == '周本'
+assert page.editor.isVisible()
+assert page.status_label.text()
+
+# Delete the active axis: the page falls back to another saved axis.
+page.delete_current(ask=False)
+assert set(store.names()) == {'新来的', '新来的 2', '周本 2', '坏的'}
+assert page.axis is not None
+assert page.current in store.names()
+
+page.close()
+settle()
+print('AXIS_PAGE_OK')
+'''
+
+
+class TestAxisPageOffscreen(unittest.TestCase):
+    def test_offscreen_page_workflow(self):
+        env = os.environ.copy()
+        env['QT_QPA_PLATFORM'] = 'offscreen'
+        env['PYTHONIOENCODING'] = 'utf-8'
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        result = subprocess.run(
+            [sys.executable, '-c', SCRIPT],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=120,
+        )
+        output = (result.stdout or '') + (result.stderr or '')
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn('AXIS_PAGE_OK', output)
+        self.assertNotIn('Traceback', output)
+
+
+if __name__ == '__main__':
+    unittest.main()
