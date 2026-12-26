@@ -231,6 +231,20 @@ def settlement_page_view():
     })
 
 
+def abort_confirm_view(*, title="客房寻珍", button="确认"):
+    texts = {vision.MODAL_TITLE: title}
+    if button is not None:
+        texts[vision.ABORT_CONFIRM_BUTTON] = button
+    return StubView(texts=texts)
+
+
+def abort_settlement_view(*, title="住宿中止", exit_text="退出"):
+    texts = {vision.SETTLEMENT_TITLE: title}
+    if exit_text is not None:
+        texts[vision.SETTLEMENT_EXIT] = exit_text
+    return StubView(texts=texts)
+
+
 def home_view():
     return StubView(texts={vision.HOME_TRANSITION: "重归白银城"})
 
@@ -809,14 +823,17 @@ class TestHotelVision(unittest.TestCase):
         self.assertIsNone(vision.entry_action(StubView()))
 
     def test_special_pages_stop_without_proposing_input(self):
-        # 战斗失败 now clicks 「终止并结算」 and retries in the engine instead
-        # of stopping here; the vision layer only reports pages it owns.
+        # 战斗失败 now clicks 「终止并结算」 and retries; 住宿中止/客房寻珍 are
+        # handled by the engine's bounded whitelist chain (确认/退出 only), so
+        # the hard-stop helper no longer owns any of these pages.
         self.assertIsNone(vision.special_stop(StubView(texts={
             vision.FAILURE_TITLE: "战斗失败",
         })))
-        self.assertIn("住宿中止", vision.special_stop(StubView(texts={
+        self.assertIsNone(vision.special_stop(StubView(texts={
             vision.SUMMARY_TITLE: "住宿中止",
         })))
+        self.assertIsNone(vision.special_stop(abort_confirm_view()))
+        self.assertIsNone(vision.special_stop(abort_settlement_view()))
         self.assertIsNone(vision.special_stop(StubView(texts={
             vision.ROOM_TITLE: "纪念品选择",
         })))
@@ -842,6 +859,56 @@ class TestHotelVision(unittest.TestCase):
             vision.ROOM_TITLE: "催化剂重塑",
         })))
         self.assertFalse(vision.reshape_page(card_view()))
+
+    def test_abort_confirm_action_only_clicks_ocr_confirmed_confirm_button(self):
+        action = vision.abort_confirm_action(abort_confirm_view())
+        self.assertEqual(
+            (action.kind, action.label, action.point),
+            ("click", vision.ABORT_CONFIRM_LABEL, vision.ABORT_CONFIRM_POINT),
+        )
+        # 按钮缺失、只有取消、或文本混入重新挑战时绝不点击。
+        for button in (None, "取消", "确认 取消", "重新挑战", "确认 重新挑战", ""):
+            with self.subTest(button=button):
+                self.assertIsNone(
+                    vision.abort_confirm_action(abort_confirm_view(button=button))
+                )
+        # 非收尾页面即使出现「确认」按钮也不属于该动作。
+        self.assertIsNone(vision.abort_confirm_action(
+            abort_confirm_view(title="其他弹窗", button="确认")
+        ))
+        self.assertFalse(vision.abort_confirm_page(abort_confirm_view(title="其他弹窗")))
+
+    def test_abort_settlement_action_only_clicks_whitelisted_exit(self):
+        for title in vision.ABORT_SETTLEMENT_TITLES:
+            with self.subTest(title=title):
+                view = abort_settlement_view(title=title)
+                self.assertEqual(vision.abort_settlement_title(view), title)
+                action = vision.abort_settlement_action(view)
+                self.assertEqual(
+                    (action.kind, action.label, action.point),
+                    ("click", vision.ABORT_EXIT_LABEL, vision.ABORT_EXIT_POINT),
+                )
+        # 重新挑战/取消/退房离店文本、缺失按钮、未知标题均不产生动作。
+        for text in (
+            None, "重新挑战", "取消", "重新挑战 退出", "退出 重新挑战",
+            "退房离店", "退出 取消", "",
+        ):
+            with self.subTest(exit_text=text):
+                self.assertIsNone(vision.abort_settlement_action(
+                    abort_settlement_view(exit_text=text)
+                ))
+        self.assertIsNone(vision.abort_settlement_title(
+            abort_settlement_view(title="未知结算")
+        ))
+        self.assertIsNone(vision.abort_settlement_action(
+            abort_settlement_view(title="未知结算")
+        ))
+        # 正常的退房离店结算页仍由原 settlement_exit_action 处理，不混入
+        # H3 中止白名单。
+        normal = settlement_page_view()
+        self.assertIsNone(vision.abort_settlement_title(normal))
+        self.assertIsNone(vision.abort_settlement_action(normal))
+        self.assertIsNotNone(vision.settlement_exit_action(normal))
         self.assertIsNone(vision.reshape_action(card_view()))
         self.assertIsNone(vision.special_stop(bonus_modal_view()))
         self.assertIsNone(vision.special_stop(card_view()))
@@ -4862,6 +4929,195 @@ class TestHotelEngine(unittest.TestCase):
             [a for a in session.actions if a[0] == "press"], [("press", "f")],
         )
         combat.run.assert_called_once()
+
+
+class TestHotelAbortRecovery(unittest.TestCase):
+    """H3: 住宿中止/客房寻珍 only click 确认/退出, never 重新挑战."""
+
+    ABORTED_MESSAGE = (
+        "识别到住宿中止页面，未视为通关；将仅按白名单处理「确认」/「退出」收尾按钮。"
+    )
+
+    def fake_turn(self, task, session, guard, direction, feature="旅馆", step=None):
+        guard()
+        session.actions.append(("turn", direction))
+
+    def _aborted_outcome(self):
+        return SimpleNamespace(
+            ok=False, message=self.ABORTED_MESSAGE, result="aborted",
+            frame=np.zeros((1080, 1920, 3), dtype=np.uint8),
+        )
+
+    def _run(self, reader):
+        session = FakeSession()
+        combat = Mock()
+        combat.run.return_value = self._aborted_outcome()
+        engine = HotelEngine(
+            session, mode="lowest", reader=lambda frame: reader(session),
+            hit_factory=lambda f: None,
+            combat_factory=lambda s: combat, reward="decline", max_rooms=3,
+        )
+        with patch.object(hotel_engine, "turn_view", side_effect=self.fake_turn):
+            result = engine.run()
+        return session, engine, combat, result
+
+    def test_aborted_battle_clicks_confirm_then_exit_and_stops_without_retry(self):
+        def reader(session):
+            if not any(a == ("press", "f") for a in session.actions):
+                return room_view(1, 3, "I", prompt=False, start=True)
+            clicks = _clicks(session)
+            if len(clicks) == 0:
+                return abort_confirm_view()
+            if len(clicks) == 1:
+                return abort_settlement_view(title="住宿中止")
+            return home_view()
+
+        session, engine, combat, result = self._run(reader)
+        self.assertFalse(result.ok)
+        self.assertIn("客房寻珍确认页", result.message)
+        self.assertIn("结算页「住宿中止」", result.message)
+        self.assertIn("仅按白名单点击「确认、退出」", result.message)
+        self.assertIn("未点击「重新挑战」", result.message)
+        self.assertIn("本局以收尾页结束，已停止。", result.message)
+        self.assertEqual(
+            [c[1:] for c in _clicks(session)],
+            [vision.ABORT_CONFIRM_POINT, vision.ABORT_EXIT_POINT],
+        )
+        self.assertEqual(
+            [a for a in session.actions if a[0] == "press"], [("press", "f")],
+        )
+        # 中止收尾的「退出」不触发正常结算页的成功退出锁存。
+        self.assertIsNone(engine._exit_clicked_at)
+        # 住宿中止不计入通关房间数（已走进 1/3 间，但未打赢）。
+        self.assertEqual(engine._rooms_cleared, 0)
+        self.assertIsNone(engine._final_cleared_room)
+        self.assertFalse(engine._quota_exit_active)
+        combat.run.assert_called_once()
+
+    def test_confirm_then_lobby_registration_page_completes_without_exit(self):
+        def reader(session):
+            if not any(a == ("press", "f") for a in session.actions):
+                return room_view(1, 3, "I", prompt=False, start=True)
+            if len(_clicks(session)) == 0:
+                return abort_confirm_view()
+            return registration_view()
+
+        session, engine, combat, result = self._run(reader)
+        self.assertFalse(result.ok)
+        self.assertIn("客房寻珍确认页", result.message)
+        self.assertIn("仅按白名单点击「确认」", result.message)
+        self.assertIn("已确认返回大世界/旅馆大厅", result.message)
+        self.assertEqual([c[1:] for c in _clicks(session)], [vision.ABORT_CONFIRM_POINT])
+        self.assertIsNone(engine._exit_clicked_at)
+
+    def test_missing_or_ambiguous_buttons_stop_with_zero_clicks(self):
+        cases = [
+            (abort_settlement_view(exit_text="重新挑战"),
+             "未识别到白名单「退出」按钮"),
+            (abort_settlement_view(exit_text="退出 重新挑战"),
+             "未识别到白名单「退出」按钮"),
+            (abort_confirm_view(button="重新挑战"),
+             "未识别到白名单「确认」按钮"),
+            (abort_confirm_view(button=None),
+             "未识别到白名单「确认」按钮"),
+        ]
+        for page, expected in cases:
+            with self.subTest(expected=expected, page=page.texts):
+                def reader(session, page=page):
+                    if not any(a == ("press", "f") for a in session.actions):
+                        return room_view(1, 3, "I", prompt=False, start=True)
+                    return page
+
+                session, engine, combat, result = self._run(reader)
+                self.assertFalse(result.ok)
+                self.assertIn(expected, result.message)
+                self.assertIn("已停止并保留当前画面", result.message)
+                self.assertIn("未点", result.message)
+                self.assertIn("重新挑战", result.message)
+                self.assertEqual(_clicks(session), [])
+                self.assertEqual(engine._rooms_cleared, 0)
+                combat.run.assert_called_once()
+
+    def test_exit_retries_only_exit_three_times_then_stops(self):
+        def reader(session):
+            if not any(a == ("press", "f") for a in session.actions):
+                return room_view(1, 3, "I", prompt=False, start=True)
+            return abort_settlement_view(title="住宿中止")
+
+        session, engine, combat, result = self._run(reader)
+        self.assertFalse(result.ok)
+        self.assertIn("点击「退出」3 次后仍未离开", result.message)
+        self.assertIn("未点击「重新挑战」", result.message)
+        clicks = [c[1:] for c in _clicks(session)]
+        self.assertEqual(clicks, [vision.ABORT_EXIT_POINT] * 3)
+        self.assertEqual(engine._abort_exit_clicks, 3)
+
+    def test_confirm_click_without_settlement_or_lobby_times_out_with_one_click(self):
+        def reader(session):
+            if not any(a == ("press", "f") for a in session.actions):
+                return room_view(1, 3, "I", prompt=False, start=True)
+            if len(_clicks(session)) == 0:
+                return abort_confirm_view()
+            return StubView()  # 过渡画面：未确认进入结算页或返回大厅
+
+        session, engine, combat, result = self._run(reader)
+        self.assertFalse(result.ok)
+        self.assertIn("点击「确认」后未能确认进入结算页或返回大世界", result.message)
+        self.assertIn("未点击「重新挑战」或其他按钮", result.message)
+        self.assertEqual([c[1:] for c in _clicks(session)], [vision.ABORT_CONFIRM_POINT])
+
+    def test_aborted_without_closeout_page_times_out_with_zero_clicks(self):
+        def reader(session):
+            if not any(a == ("press", "f") for a in session.actions):
+                return room_view(1, 3, "I", prompt=False, start=True)
+            return StubView()  # 中止后未识别到确认页/结算页
+
+        session, engine, combat, result = self._run(reader)
+        self.assertFalse(result.ok)
+        self.assertIn(
+            "未识别到「客房寻珍」确认页的白名单「确认」按钮或结算页的白名单「退出」按钮",
+            result.message,
+        )
+        self.assertIn("未点击任何按钮，未点重新挑战", result.message)
+        self.assertEqual(_clicks(session), [])
+        self.assertEqual(engine._rooms_cleared, 0)
+
+    def test_completed_closeout_hands_back_to_retry_or_quota_but_stops_recovery(self):
+        session = FakeSession()
+        engine = HotelEngine(
+            session, reader=lambda frame: None, hit_factory=lambda f: None,
+        )
+
+        def arm(stage="settlement"):
+            engine._abort_pending_at = 0.0
+            engine._abort_stage = stage
+            engine._abort_stage_at = 0.0
+            engine._abort_saw_settlement = stage == "settlement"
+            engine._abort_saw_confirm = stage == "confirm"
+            engine._abort_settlement_title = "住宿中止"
+
+        engine._retry_pending = True
+        arm()
+        self.assertIsNone(engine._complete_abort_chain(home_view(), 30.0))
+        self.assertIsNone(engine._abort_stage)
+        self.assertIsNone(engine._abort_pending_at)
+        self.assertTrue(engine._retry_pending)  # 交回失败重试流程
+
+        engine._retry_pending = False
+        engine._quota_exit_active = True
+        arm("confirm")
+        self.assertIsNone(engine._complete_abort_chain(home_view(), 30.0))
+        self.assertIsNone(engine._abort_stage)
+        self.assertIsNone(engine._abort_pending_at)
+        self.assertTrue(engine._quota_exit_active)  # 交回配额保存退出流程
+
+        engine._quota_exit_active = False
+        engine._recovery_active = True
+        arm()
+        action = engine._complete_abort_chain(home_view(), 30.0)
+        self.assertEqual(action.kind, "stop")
+        self.assertIn("未点击「重新挑战」", action.label)
+        self.assertIn("寻路恢复因收尾页面中断，已停止并保留当前画面。", action.label)
 
 
 class TestHotelRecovery(unittest.TestCase):

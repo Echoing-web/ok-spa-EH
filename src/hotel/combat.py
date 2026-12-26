@@ -168,7 +168,9 @@ class HotelCombat:
                 )
             if result == "aborted":
                 return CombatOutcome(
-                    False, "识别到住宿中止页面，未视为通关，已停止。", frame, "aborted",
+                    False,
+                    "识别到住宿中止页面，未视为通关；将仅按白名单处理「确认」/「退出」收尾按钮。",
+                    frame, "aborted",
                 )
             if now - missing_since >= RESULT_TIMEOUT_SECONDS:
                 return CombatOutcome(

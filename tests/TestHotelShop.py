@@ -64,12 +64,17 @@ class ShopSession:
         self.actions = []
         self.sleeps = []
         self.logs = []
+        # H3: 「客房寻珍」 is now a bounded wait for a whitelisted 「确认」
+        # button (15s) instead of an instant stop; the clock must advance so
+        # the zero-input diagnostic stop can fire without real sleeping.
+        self.time = 0.0
 
     def now(self):
-        return 0.0
+        return self.time
 
     def sleep(self, seconds):
         self.sleeps.append(float(seconds))
+        self.time += float(seconds)
 
     def log(self, message):
         self.logs.append(message)
@@ -422,10 +427,11 @@ class TestShopFlow(unittest.TestCase):
         # Only modal detection and description OCR occurred; no price/balance/
         # budget/ticket/receipt ROI was ever read before any purchase.
         # Other reads are frame classification only (special-stop/roster/page
-        # guards) on the same shop-open frame, never input to a purchase.
+        # guards on the same shop-open frame, plus H3's whitelist 「确认」 text
+        # on the terminal 「客房寻珍」 page), never input to a purchase.
         self.assertEqual(set(boxes), {
             vision.ROOM_TITLE, vision.MODAL_TITLE, vision.SUMMARY_TITLE,
-            (80, 20, 360, 110), shop.SHOP_DESC_BOX,
+            (80, 20, 360, 110), vision.ABORT_CONFIRM_BUTTON, shop.SHOP_DESC_BOX,
         })
         self.assertEqual(boxes.count(shop.SHOP_DESC_BOX), 3)
         # No read overlaps the local buy/payment area or MAA's scaled price ROI.
