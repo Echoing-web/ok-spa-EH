@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QSizePolicy, QTextBrowser,
     QVBoxLayout, QWidget,
 )
@@ -24,12 +24,14 @@ from ok.ui.qt.kit import Button, Card, Label
 from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src.ui_text import tr as _tr
+from src.axis import model as axis_model
 from src.workshop_client import (
     Client, NotFoundError, PLUGIN_KIND, Work, WorkshopError, parse_share_code,
 )
 from src.workshop_install import (
     WorkshopInstaller, github_import_assets, github_import_plugin, import_local_plugin,
 )
+from src.workshop_axis import KIND as AXIS_KIND, SCHEMA as AXIS_SCHEMA, save as save_axis_payload
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,14 @@ def _status_label(status: str) -> str:
     }.get(status, status)
 
 
+def _kind_label(kind: str, schema: int) -> str:
+    if (kind, schema) == (PLUGIN_KIND, 1):
+        return _tr("插件", "Plugin")
+    if (kind, schema) == (AXIS_KIND, AXIS_SCHEMA):
+        return _tr("战斗轴（只读数据）", "Battle axis (read-only data)")
+    return f"{kind}/{schema}"
+
+
 def _config_version() -> str:
     try:
         from src.config import version
@@ -66,10 +76,11 @@ class WorkshopController:
     """UI-independent workshop state; synchronous and safe to test directly."""
 
     def __init__(self, *, client: Client | None = None, installer: WorkshopInstaller | None = None,
-                 app_version: str | None = None, github_session=None):
+                 app_version: str | None = None, github_session=None, axis_store=None):
         self.client = client
         self.installer = installer
         self.github_session = github_session
+        self.axis_store = axis_store
         if app_version is None:
             app_version = getattr(client, "app_version", None) or getattr(installer, "app_version", None)
         self.app_version = str(app_version) if app_version else _config_version()
@@ -157,6 +168,18 @@ class WorkshopController:
         versions = client.detail(number)
         self.detail_versions[int(number) if isinstance(number, int) else int(str(number))] = versions
         return versions
+
+    # -- axis data works (read-only preview / save-as) ---------------------
+    def preview(self, work: Work) -> str:
+        """Download and render the read-only preview of a data work."""
+        client = self._require_client()
+        return client.preview(work)
+
+    def save_axis(self, work: Work) -> str:
+        """Download again, re-validate and save the axis as a new entry."""
+        client = self._require_client()
+        payload = client.data(work)
+        return save_axis_payload(payload, store=self.axis_store)
 
     # -- actions -----------------------------------------------------------
     def install(self, work: Work, *, auto_update_consent: bool = False) -> dict:
@@ -263,7 +286,7 @@ class WorkshopPage(CustomTab):
     def __init__(
         self, *args, client=None, installer=None, origin: str | None = None,
         auto_refresh: bool = True, refresh_interval_ms: int = 30 * 60 * 1000,
-        github_session=None, **kwargs,
+        github_session=None, axis_store=None, **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self._busy = None
@@ -286,7 +309,12 @@ class WorkshopPage(CustomTab):
             except Exception as error:  # pragma: no cover - config invariant
                 logger.warning("workshop installer unavailable: %s", error)
                 installer = None
-        self.controller = WorkshopController(client=client, installer=installer, github_session=github_session)
+        if axis_store is None:
+            axis_store = axis_model.Store()
+        self.axis_store = axis_store
+        self.controller = WorkshopController(
+            client=client, installer=installer, github_session=github_session, axis_store=axis_store,
+        )
         self._signals = _JobSignals(self)
         self._signals.done.connect(self._on_job_done)
         self.controller.refresh_installed()
@@ -325,6 +353,8 @@ class WorkshopPage(CustomTab):
                 "再经 ok-script 公共插件入口安装、更新或删除，重启后生效。"
                 "自动更新只在安装时明确勾选同意后，适用于同一工坊安装、同一分享码的已发布兼容更高版本；"
                 "手动导入（本地 ZIP 或 GitHub）的插件不会被自动更新接管。"
+                "战斗轴数据（kind=axis）只做只读预览，确认后另存到「打轴」为新条目："
+                "不会执行、不会覆盖同名轴、不会改动正在使用的轴，也不会发送键鼠；数据作品不会作为插件安装。"
                 "本页不登录、不收藏、不上传，也不内置任何服务地址。",
                 "Browse only the public plugin catalog of a configured workshop service: downloads are "
                 "checked for size, SHA-256, plugin id, version and entries, then installed, updated or "
@@ -332,6 +362,10 @@ class WorkshopPage(CustomTab):
                 "restart. Automatic updates run only after explicit consent at install time and apply "
                 "only to published compatible higher versions of the same share code installed from the "
                 "same workshop; manually imported plugins (local ZIP or GitHub) are never taken over. "
+                "Battle axis data (kind=axis) is only shown in a read-only preview and, after "
+                "confirmation, saved as a new Axis entry: nothing is executed, existing axes are never "
+                "overwritten, the active axis is not changed and no input is sent; data works are never "
+                "installed as plugins. "
                 "This page does not log in, like, upload, or bundle any service address.",
             ),
             "secondary", self.content, word_wrap=True,
@@ -435,6 +469,16 @@ class WorkshopPage(CustomTab):
         self.install_button = Button(_tr("安装", "Install"), variant="primary", size="small", parent=right)
         self.install_button.setObjectName("workshopInstall")
         self.install_button.clicked.connect(self._on_install_clicked)
+        self.preview_button = Button(_tr("只读预览", "Preview (read-only)"), variant="secondary", size="small",
+                                     parent=right)
+        self.preview_button.setObjectName("workshopPreview")
+        self.preview_button.setToolTip(_tr(
+            "仅对支持的数据作品（战斗轴 kind=axis）可用：先下载校验，再显示只读预览；不执行、不发送键鼠。",
+            "Available for supported data works (battle axis kind=axis): downloads and verifies, then shows a "
+            "read-only preview; nothing runs and no input is sent.",
+        ))
+        self.preview_button.clicked.connect(self._on_preview_clicked)
+        actions.addWidget(self.preview_button)
         actions.addWidget(self.detail_button)
         actions.addWidget(self.install_button)
         right_layout.addLayout(actions)
@@ -591,7 +635,10 @@ class WorkshopPage(CustomTab):
                 else:
                     suffix = _tr("  ·  已安装", "  ·  installed")
             elif not work.is_plugin:
-                suffix = _tr("  ·  暂不支持", "  ·  unsupported")
+                if self._supports_preview(work):
+                    suffix = _tr("  ·  战斗轴数据", "  ·  axis data")
+                else:
+                    suffix = _tr("  ·  暂不支持", "  ·  unsupported")
             label = f"{work.name}  ·  v{work.version}  ·  @{work.author}{suffix}"
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, work)
@@ -647,6 +694,7 @@ class WorkshopPage(CustomTab):
     def _detail_text(self, work: Work, versions=None) -> str:
         lines = [
             f"{work.name}  ({work.id})",
+            _tr("类型：{kind}", "Type: {kind}").format(kind=_kind_label(work.kind, work.schema)),
             _tr("分享码：{code}    作者：@{author}", "Share code: {code}    Author: @{author}").format(
                 code=work.code, author=work.author),
             _tr("版本：v{version}    大小：{size} 字节    下载：{downloads}",
@@ -702,6 +750,20 @@ class WorkshopPage(CustomTab):
         return self._start_job(("lookup", number), lambda: self.controller.lookup_work(number))
 
     # -- action state ------------------------------------------------------
+    def _supports_preview(self, work: Work) -> bool:
+        """Whether the client knows this data kind/schema (preview handler exists)."""
+        client = self.controller.client
+        supports = getattr(client, "supports_preview", None)
+        return isinstance(work, Work) and callable(supports) and bool(supports(work))
+
+    def _can_preview(self, work: Work) -> bool:
+        """Whether the work can be previewed and saved right now."""
+        return (
+            self._supports_preview(work)
+            and work.status == "published"
+            and work.is_compatible(self.controller.app_version)
+        )
+
     def _action(self, work: Work | None):
         """Return (state, button_label, enabled, update_candidate)."""
         if work is None:
@@ -719,6 +781,15 @@ class WorkshopPage(CustomTab):
                         _tr("已安装 v{v}", "Installed v{v}").format(v=entry.get("version") or "?"), False, None)
             return ("foreign", _tr("已安装（不由本工坊管理）", "Installed (not managed here)"), False, None)
         if not work.is_plugin:
+            if self._supports_preview(work):
+                if work.status != "published":
+                    return ("unavailable", _status_label(work.status), False, None)
+                if not work.is_compatible(self.controller.app_version):
+                    return ("needs_update",
+                            _tr("需要助手 v{minimum} 或更高", "Requires app v{minimum} or newer").format(
+                                minimum=work.minimum),
+                            False, None)
+                return ("preview", _tr("另存到打轴…", "Save to Axis…"), True, None)
             return ("unsupported", _tr("暂不支持该作品类型", "Unsupported work type"), False, None)
         if work.status != "published":
             return ("unavailable", _status_label(work.status), False, None)
@@ -740,6 +811,7 @@ class WorkshopPage(CustomTab):
         _state, label, enabled, _candidate = self._action(work)
         self.install_button.setText(label)
         self.install_button.setEnabled(enabled and self._busy is None)
+        self.preview_button.setEnabled(self._can_preview(work) and self._busy is None)
         self.detail_button.setEnabled(work is not None and self.controller.client is not None and self._busy is None)
         namespace = self._selected_installed_namespace()
         entry = self.controller.installed_entry(namespace)
@@ -930,6 +1002,99 @@ class WorkshopPage(CustomTab):
             return False
         return self._start_job(("import", str(path)), lambda: self.controller.import_local(path))
 
+    # -- axis data works (read-only preview / save-as) ---------------------
+    def preview_work(self, work: Work) -> bool:
+        if self._busy is not None or work is None or not self._can_preview(work):
+            return False
+        return self._start_job(("preview", work.number, work.revision),
+                               lambda: self.controller.preview(work))
+
+    def _on_preview_clicked(self) -> None:
+        work = self._current_work
+        if work is not None:
+            self.preview_work(work)
+
+    def _preview_document(self, work: Work, text: str) -> str:
+        return (
+            self._detail_text(work).rstrip() + "\n\n"
+            + _tr("—— 只读预览（不会执行、不会发送键鼠）——",
+                  "— Read-only preview (nothing runs, no input is sent) —")
+            + "\n" + text
+        )
+
+    def _show_preview_dialog(self, work: Work, text: str) -> bool:
+        """Show the read-only preview; True only when the user chose to save."""
+        dialog = QDialog(self)
+        dialog.setWindowTitle(_tr("只读预览：{name}", "Read-only preview: {name}").format(name=work.name))
+        dialog.resize(680, 520)
+        layout = QVBoxLayout(dialog)
+        browser = QTextBrowser(dialog)
+        browser.setObjectName("workshopPreviewText")
+        browser.setPlainText(text)
+        browser.setReadOnly(True)
+        browser.setOpenLinks(False)
+        browser.setOpenExternalLinks(False)
+        layout.addWidget(browser, 1)
+        buttons = QDialogButtonBox(dialog)
+        save_button = buttons.addButton(_tr("另存到打轴…", "Save to Axis…"),
+                                        QDialogButtonBox.ButtonRole.AcceptRole)
+        save_button.setObjectName("workshopPreviewSave")
+        save_button.setEnabled(self._can_preview(work))
+        close_button = buttons.addButton(_tr("关闭", "Close"), QDialogButtonBox.ButtonRole.RejectRole)
+        close_button.setObjectName("workshopPreviewClose")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            can_save = save_button.isEnabled()
+        finally:
+            dialog.deleteLater()
+        return bool(accepted and can_save)
+
+    def _confirm_save_axis(self, work: Work) -> bool:
+        return self._ask(
+            _tr("另存战斗轴", "Save battle axis"),
+            _tr(
+                "将把「{name}」的战斗轴另存到「打轴」为新条目。若已有同名轴会自动改名，不会覆盖；"
+                "不会改动正在使用的轴，也不会开始战斗或发送键鼠。确认另存？",
+                "The battle axis '{name}' will be saved as a new entry in Axis. An existing axis with the "
+                "same name is kept (the new one is renamed); the active axis is not changed and no battle "
+                "or input starts. Continue?",
+            ).format(name=work.name),
+        )
+
+    def save_axis_work(self, work: Work, *, confirmed: bool = False) -> bool:
+        if self._busy is not None or work is None or not self._can_preview(work):
+            return False
+        if not confirmed and not self._confirm_save_axis(work):
+            self._set_status(_tr("已取消另存；没有改动任何轴。", "Save cancelled; no axis was changed."))
+            return False
+        return self._start_job(("save_axis", work.number, work.revision),
+                               lambda: self.controller.save_axis(work))
+
+    def _refresh_axis_pages(self) -> int:
+        """Reload open Axis pages that show the same axis folder, if any."""
+        from PySide6.QtWidgets import QApplication
+        try:
+            from src.axis.page import AxisPage
+        except Exception as error:  # pragma: no cover - Axis page is optional
+            logger.warning("Axis page is unavailable for refresh: %s", error)
+            return 0
+        folder = Path(self.axis_store.folder)
+        refreshed = 0
+        for widget in QApplication.allWidgets():
+            if not isinstance(widget, AxisPage):
+                continue
+            try:
+                if Path(widget.store.folder) != folder:
+                    continue
+                widget.reload()
+                refreshed += 1
+            except Exception as error:  # a broken page must not hide the save result
+                logger.warning("Could not refresh the Axis page: %s", error)
+        return refreshed
+
     def _on_install_clicked(self) -> None:
         work = self._current_work
         if work is None:
@@ -941,6 +1106,8 @@ class WorkshopPage(CustomTab):
             self.update_work(work, candidate)
         elif state == "install":
             self.install_work(work)
+        elif state == "preview":
+            self.save_axis_work(work)
 
     def _on_uninstall_clicked(self) -> None:
         namespace = self._selected_installed_namespace()
@@ -1083,6 +1250,31 @@ class WorkshopPage(CustomTab):
                         ("github_import", str(asset.get("name", ""))),
                         lambda: self.controller.import_github(asset, repository=repository),
                     )
+        elif kind == "preview":
+            number = tag[1] if len(tag) > 1 else None
+            work = next((item for item in self.controller.items if item.number == number), None)
+            if error:
+                self._set_status(_tr("预览失败：{reason}", "Preview failed: {reason}").format(reason=error), error=True)
+            elif work is None:
+                self._set_status(_tr("该作品已不在当前目录中，未显示预览。",
+                                     "This work is no longer in the catalog; no preview was shown."), error=True)
+            else:
+                document = self._preview_document(work, str(result))
+                if self._show_preview_dialog(work, document):
+                    self.save_axis_work(work)
+                else:
+                    self._set_status(_tr("已显示只读预览；未保存任何轴。", "Read-only preview shown; no axis was saved."))
+        elif kind == "save_axis":
+            if error:
+                self._set_status(_tr("另存失败：{reason}；已有的轴没有改动。",
+                                     "Save failed: {reason}; existing axes were not changed.").format(reason=error),
+                                 error=True)
+            else:
+                name = str(result or "")
+                self._refresh_axis_pages()
+                self._set_status(_tr("已另存为「{name}」，到「打轴」里选用。正在使用的轴没有改动。",
+                                     "Saved as '{name}'; pick it in Axis. The active axis was not changed.").format(
+                    name=name))
         elif kind in ("install", "update", "delete", "import", "github_import"):
             self._refresh_installed_view()
             self._populate_list()
