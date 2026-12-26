@@ -170,7 +170,7 @@ def card_view(title="催化剂选择", *, selected=False, tooltip=False):
     )
 
 
-def bonus_modal_view(*, single=True, double=True, abandon=True):
+def bonus_modal_view(*, single=True, double=True, abandon=True, stamina=None):
     texts = {vision.MODAL_TITLE: "住宿激励"}
     if abandon:
         texts[vision.MODAL_ABANDON] = "放弃"
@@ -178,6 +178,8 @@ def bonus_modal_view(*, single=True, double=True, abandon=True):
         texts[vision.MODAL_SINGLE] = "单倍领取"
     if double:
         texts[vision.MODAL_DOUBLE] = "双倍领取"
+    if stamina is not None:
+        texts[vision.LODGING_STAMINA_BOX] = stamina
     return StubView(texts=texts)
 
 
@@ -4063,7 +4065,7 @@ class TestHotelEngine(unittest.TestCase):
                     "reward", x=960, interaction="领取奖励", current=1, total=1,
                 )
             if press_f == 2 and clicks == 0:
-                return bonus_modal_view()
+                return bonus_modal_view(stamina="200/240")
             if clicks == 1 and press_f == 2:
                 if turns == 1:
                     return final_target_view("exit", x=809, current=1, total=1)
@@ -4542,7 +4544,7 @@ class TestHotelEngine(unittest.TestCase):
         self.assertIn("未消耗精力", result.message)
         self.assertEqual([c[1:] for c in _clicks(session)], [(615, 755)] * 3)
 
-    def test_double_and_single_reward_click_retries_are_bounded(self):
+    def test_paid_reward_clicks_once_and_stops_when_modal_stays_open(self):
         for reward, point, label in (
             ("double", (1303, 761), "双倍领取"),
             ("single", (960, 761), "单倍领取"),
@@ -4551,18 +4553,21 @@ class TestHotelEngine(unittest.TestCase):
                 session = FakeSession()
                 engine = HotelEngine(
                     session, mode="lowest",
-                    reader=lambda frame: bonus_modal_view(),
+                    reader=lambda frame: bonus_modal_view(stamina="240/240"),
                     hit_factory=lambda f: None, reward=reward,
                 )
                 result = engine.run()
                 self.assertFalse(result.ok)
                 self.assertIn(
-                    f"住宿激励：点击{label}后仍未关闭", result.message,
+                    f"住宿激励：已发送一次{label}点击但弹窗仍未关闭",
+                    result.message,
                 )
-                self.assertIn("请确认精力充足", result.message)
+                self.assertIn("不会重复点击", result.message)
+                self.assertIn("结果未知", result.message)
                 self.assertEqual(
-                    [c[1:] for c in _clicks(session)], [point] * 3,
+                    [c[1:] for c in _clicks(session)], [point],
                 )
+                self.assertEqual(engine._bonus_clicks, 1)
 
     def test_reward_card_screen_closes_with_blank_click_and_continues(self):
         # 日志 2026-12-24 11:38:47：确认「纪念品选择」后出现「获得礼宾卡」
@@ -5815,6 +5820,168 @@ class TestHotelCombatInputOwnership(unittest.TestCase):
         interaction.move.assert_not_called()
 
 
+class TestHotelPaidReward(unittest.TestCase):
+    """H4: paid lodging rewards are explicit opt-in and prechecked on stamina."""
+
+    def test_lodging_stamina_parser_accepts_only_exact_cap_readings(self):
+        for raw, expected in (
+            ("0/240", 0), ("60/240", 60), ("120/240", 120), ("240/240", 240),
+            (" 120 / 240 ", 120), ("120／240", 120), ("120/240+", 120),
+        ):
+            with self.subTest(raw=raw):
+                view = StubView(texts={vision.LODGING_STAMINA_BOX: raw})
+                self.assertEqual(vision.lodging_stamina(view), expected)
+        for raw in (
+            "", "??/240", "120/300", "241/240", "120/24", "120/240/1",
+            "1O/240", "-1/240", "120/2400",
+        ):
+            with self.subTest(raw=raw):
+                view = StubView(texts={vision.LODGING_STAMINA_BOX: raw})
+                self.assertIsNone(vision.lodging_stamina(view))
+        self.assertIsNone(vision.lodging_stamina(bonus_modal_view()))
+
+    def test_paid_reward_stamina_boundaries_click_once_only_when_covered(self):
+        cases = (
+            ("double", "120/240", True, 120, (1303, 761), "双倍领取"),
+            ("double", "121/240", True, 120, (1303, 761), "双倍领取"),
+            ("double", "240/240", True, 120, (1303, 761), "双倍领取"),
+            ("double", "119/240", False, 120, (1303, 761), "双倍领取"),
+            ("double", "0/240", False, 120, (1303, 761), "双倍领取"),
+            ("single", "60/240", True, 60, (960, 761), "单倍领取"),
+            ("single", "240/240", True, 60, (960, 761), "单倍领取"),
+            ("single", "59/240", False, 60, (960, 761), "单倍领取"),
+            ("single", "0/240", False, 60, (960, 761), "单倍领取"),
+        )
+        for reward, stamina, enough, cost, point, label in cases:
+            with self.subTest(reward=reward, stamina=stamina):
+                session = FakeSession()
+                engine = HotelEngine(
+                    session, mode="lowest",
+                    reader=lambda frame, value=stamina: bonus_modal_view(
+                        stamina=value,
+                    ),
+                    hit_factory=lambda f: None, reward=reward,
+                )
+                result = engine.run()
+                self.assertFalse(result.ok)
+                if enough:
+                    self.assertEqual(
+                        [c[1:] for c in _clicks(session)], [point],
+                    )
+                    self.assertEqual(engine._bonus_clicks, 1)
+                    self.assertIn(
+                        f"住宿激励：已发送一次{label}点击但弹窗仍未关闭",
+                        result.message,
+                    )
+                    self.assertIn("不会重复点击", result.message)
+                else:
+                    self.assertEqual(_clicks(session), [])
+                    self.assertEqual(engine._bonus_clicks, 0)
+                    self.assertIn(
+                        f"住宿激励：当前精力 {stamina} 不足以领取{label}"
+                        f"（需要 {cost}）",
+                        result.message,
+                    )
+                    self.assertIn("未点击、未改选其他选项、未消耗精力", result.message)
+
+    def test_unreadable_stamina_stops_without_any_click(self):
+        for reward, cost in (("double", 120), ("single", 60)):
+            for stamina in (None, "??/240", "120/300"):
+                with self.subTest(reward=reward, stamina=stamina):
+                    session = FakeSession()
+                    engine = HotelEngine(
+                        session, mode="lowest",
+                        reader=lambda frame, value=stamina: bonus_modal_view(
+                            stamina=value,
+                        ),
+                        hit_factory=lambda f: None, reward=reward,
+                    )
+                    result = engine.run()
+                    self.assertFalse(result.ok)
+                    self.assertEqual(_clicks(session), [])
+                    self.assertEqual(engine._bonus_clicks, 0)
+                    self.assertIn("住宿激励：无法确认当前精力余额", result.message)
+                    self.assertIn(f"需要 {cost} 精力", result.message)
+                    self.assertIn("未领取、未点击", result.message)
+
+    def test_paid_reward_balance_insufficient_stops_immediately_without_click(self):
+        session = FakeSession()
+        started = session.now()
+        engine = HotelEngine(
+            session, mode="lowest",
+            reader=lambda frame: bonus_modal_view(stamina="119/240"),
+            hit_factory=lambda f: None, reward="double",
+        )
+        result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertEqual(_clicks(session), [])
+        self.assertEqual(engine._bonus_clicks, 0)
+        self.assertIn("住宿激励：当前精力 119/240 不足以领取双倍领取（需要 120）",
+                      result.message)
+        self.assertLess(session.now() - started, 1.0)
+
+    def test_paid_reward_balance_must_be_stable_across_two_frames(self):
+        readings = ["121/240", "122/240", "123/240"]
+        calls = {"n": 0}
+
+        def reader(frame):
+            value = readings[calls["n"] % len(readings)]
+            calls["n"] += 1
+            return bonus_modal_view(stamina=value)
+
+        session = FakeSession()
+        engine = HotelEngine(
+            session, mode="lowest", reader=reader,
+            hit_factory=lambda f: None, reward="double",
+        )
+        result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertEqual(_clicks(session), [])
+        self.assertEqual(engine._bonus_clicks, 0)
+        self.assertIn("住宿激励：精力余额读数未能连续两次确认", result.message)
+        self.assertIn("未领取、未点击双倍领取", result.message)
+
+    def test_paid_reward_balance_change_resets_stability_then_clicks_once(self):
+        readings = ["121/240", "120/240"]
+        calls = {"n": 0}
+
+        def reader(frame):
+            index = calls["n"]
+            calls["n"] += 1
+            value = readings[index] if index < len(readings) else readings[-1]
+            return bonus_modal_view(stamina=value)
+
+        session = FakeSession()
+        engine = HotelEngine(
+            session, mode="lowest", reader=reader,
+            hit_factory=lambda f: None, reward="double",
+        )
+        result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertEqual(
+            [c[1:] for c in _clicks(session)], [(1303, 761)],
+        )
+        self.assertEqual(engine._bonus_clicks, 1)
+        self.assertIn("已发送一次双倍领取点击但弹窗仍未关闭", result.message)
+
+    def test_previously_clicked_paid_reward_is_never_clicked_again(self):
+        session = FakeSession()
+        engine = HotelEngine(
+            session, mode="lowest",
+            reader=lambda frame: bonus_modal_view(stamina="240/240"),
+            hit_factory=lambda f: None, reward="double",
+        )
+        engine._bonus_clicks = 1
+        engine._bonus_clicked_at = 0.0
+        session.sleep(9.0)
+        result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertEqual(_clicks(session), [])
+        self.assertEqual(engine._bonus_clicks, 1)
+        self.assertIn("住宿激励：已发送一次双倍领取点击但弹窗仍未关闭", result.message)
+        self.assertIn("不会重复点击双倍领取", result.message)
+
+
 class TestHotelMaxRooms(unittest.TestCase):
     """H2: stop starting new rooms once the configured room quota is cleared,
     finish the post-battle card selection, and only save-exit from a confirmed
@@ -6104,7 +6271,8 @@ class TestHotelMaxRooms(unittest.TestCase):
             with self.subTest(max_rooms=max_rooms):
                 session = FakeSession()
                 engine = HotelEngine(
-                    session, reader=lambda frame: bonus_modal_view(),
+                    session,
+                    reader=lambda frame: bonus_modal_view(stamina="240/240"),
                     hit_factory=lambda f: None, reward="double",
                     max_rooms=max_rooms,
                 )
@@ -6117,12 +6285,16 @@ class TestHotelMaxRooms(unittest.TestCase):
                 engine._set_final_stage("reward")
                 result = engine.run()
                 self.assertFalse(result.ok)
-                self.assertIn("住宿激励：点击双倍领取后仍未关闭", result.message)
-                self.assertIn("请确认精力充足", result.message)
+                self.assertIn(
+                    "住宿激励：已发送一次双倍领取点击但弹窗仍未关闭",
+                    result.message,
+                )
+                self.assertIn("不会重复点击", result.message)
                 self.assertEqual(
                     [c[1:] for c in _clicks(session)],
-                    [(1303, 761)] * 3,
+                    [(1303, 761)],
                 )
+                self.assertEqual(engine._bonus_clicks, 1)
                 self.assertEqual(
                     [a for a in session.actions if a == ("press", "esc")], [],
                 )
@@ -6215,9 +6387,10 @@ class TestAutoHotelTask(unittest.TestCase):
             "Tier Offset": 1,
             "Level": "Current Level",
             "Team": "Recommended 1",
-            "Final Reward": "Double (x120)",
+            "Final Reward": "Decline (Free)",
             "Resume Current Run": True,
             "Max Rooms": "Off (Full Run)",
+            "_RewardOptInVersion": 2,
         })
         self.assertEqual(
             task.config_type["Difficulty"]["options"],
@@ -6269,6 +6442,9 @@ class TestAutoHotelTask(unittest.TestCase):
             self.assertIsNone(task.validate_config("Team", value))
         for value in ("Double (x120)", "Single (x60)", "Decline (Free)"):
             self.assertIsNone(task.validate_config("Final Reward", value))
+        self.assertIsNone(task.validate_config("_RewardOptInVersion", 2))
+        for value in (0, 1, 3, True, "2", None):
+            self.assertIsNotNone(task.validate_config("_RewardOptInVersion", value))
         for value in ("lowest", "Turbo", None):
             self.assertIsNotNone(task.validate_config("Difficulty", value))
         for value in (0, 5, -1, True, "2", 1.5):
@@ -6310,7 +6486,7 @@ class TestAutoHotelTask(unittest.TestCase):
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="highest_minus_1", offset=2,
             level="", team=1, hit_factory=make_hit, resume=True,
-            reward="double", max_rooms=0,
+            reward="decline", max_rooms=0,
         )
         session_cls.return_value.close.assert_called_once()
         task.info_set.assert_called_once_with("Task Result", "已到战斗入口，已停止。")
@@ -6355,6 +6531,84 @@ class TestAutoHotelTask(unittest.TestCase):
                 finally:
                     os.chdir(old_cwd)
 
+    def test_saved_legacy_paid_reward_migrates_to_free_until_opt_in(self):
+        import json
+        import os
+        from tempfile import TemporaryDirectory
+
+        version_key = "_RewardOptInVersion"
+        cases = (
+            ({"Final Reward": "Double (x120)"}, "Decline (Free)"),
+            ({"Final Reward": "Single (x60)"}, "Decline (Free)"),
+            (
+                {"Final Reward": "Double (x120)", "Team": "Custom"},
+                "Decline (Free)",
+            ),
+            ({"Final Reward": "Decline (Free)"}, "Decline (Free)"),
+            (
+                {"Final Reward": "Single (x60)", version_key: 2},
+                "Single (x60)",
+            ),
+            (
+                {"Final Reward": "Double (x120)", version_key: 2},
+                "Double (x120)",
+            ),
+            (
+                {"Final Reward": "Double (x120)", version_key: 1},
+                "Decline (Free)",
+            ),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw), TemporaryDirectory() as folder:
+                old_cwd = os.getcwd()
+                os.chdir(folder)
+                try:
+                    Path("configs").mkdir()
+                    config_file = Path("configs/AutoHotelTask.json")
+                    config_file.write_text(json.dumps(raw), encoding="utf-8")
+                    task = self.make_task()
+                    task.load_config()
+                    saved = json.loads(config_file.read_text(encoding="utf-8"))
+                    self.assertEqual(task.config["Final Reward"], expected)
+                    self.assertEqual(saved["Final Reward"], expected)
+                    self.assertEqual(saved[version_key], 2)
+                    self.assertEqual(task.config[version_key], 2)
+                    if "Team" in raw and raw["Team"] == "Custom":
+                        self.assertEqual(saved["Team"], "Manual")
+                finally:
+                    os.chdir(old_cwd)
+
+    def test_fresh_config_defaults_to_free_and_explicit_opt_in_persists(self):
+        import json
+        import os
+        from tempfile import TemporaryDirectory
+
+        version_key = "_RewardOptInVersion"
+        with TemporaryDirectory() as folder:
+            old_cwd = os.getcwd()
+            os.chdir(folder)
+            try:
+                task = self.make_task()
+                task.load_config()
+                config_file = Path("configs/AutoHotelTask.json")
+                saved = json.loads(config_file.read_text(encoding="utf-8"))
+                self.assertEqual(task.config["Final Reward"], "Decline (Free)")
+                self.assertEqual(saved["Final Reward"], "Decline (Free)")
+                self.assertEqual(saved[version_key], 2)
+                self.assertEqual(task.config[version_key], 2)
+                # 玩家在新版本设置面板里显式选择付费领取：面板只写
+                # Final Reward 键，内部版本标记保持 2，下次加载必须保留选择。
+                task.config["Final Reward"] = "Double (x120)"
+                saved = json.loads(config_file.read_text(encoding="utf-8"))
+                self.assertEqual(saved["Final Reward"], "Double (x120)")
+                self.assertEqual(saved[version_key], 2)
+                again = self.make_task()
+                again.load_config()
+                self.assertEqual(again.config["Final Reward"], "Double (x120)")
+                self.assertEqual(again.config[version_key], 2)
+            finally:
+                os.chdir(old_cwd)
+
     def test_unrequested_party_roster_page_stops_without_clicking(self):
         texts = {
             (80, 20, 360, 110): "选择角色",
@@ -6393,7 +6647,7 @@ class TestAutoHotelTask(unittest.TestCase):
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="III", offset=1,
             level=HOTEL_LEVELS[1], team=2, hit_factory=make_hit, resume=True,
-            reward="double", max_rooms=0,
+            reward="decline", max_rooms=0,
         )
 
     def test_run_maps_single_final_reward(self):
@@ -6442,7 +6696,7 @@ class TestAutoHotelTask(unittest.TestCase):
                 engine_cls.assert_called_once_with(
                     session_cls.return_value, mode="lowest", offset=1,
                     level="", team=1, hit_factory=make_hit, resume=True,
-                    reward="double", max_rooms=expected,
+                    reward="decline", max_rooms=expected,
                 )
                 self.assertEqual(diagnostic.call_args.kwargs["max_rooms"], expected)
                 self.assertEqual(diagnostic.call_args.kwargs["outcome"], "finished")
@@ -6461,6 +6715,8 @@ class TestAutoHotelTask(unittest.TestCase):
              "3 Rooms, 6 Rooms, or 12 Rooms."),
             ("Max Rooms", 3, "Max Rooms must be Off (Full Run), 1 Room, "
              "3 Rooms, 6 Rooms, or 12 Rooms."),
+            ("_RewardOptInVersion", 1,
+             "Reward opt-in version must be the integer 2."),
         )
         for key, value, message in cases:
             with self.subTest(key=key):
