@@ -184,7 +184,7 @@ def search(cards, st, need, base, actions, stats):
             else:
                 disc -= 1
             end = offset + len(picked)
-            hand = tuple(sorted([c for c in hand if c not in picked] + deck[offset:end], key=order))
+            hand = tuple(sorted(without(hand, picked) + list(deck[offset:end]), key=order))
             offset = end
             (points, used, boost), combo = max(
                 ((score(x, plays == 1, disc, pairs, fives), x) for x in proposals(hand, owned)),
@@ -196,7 +196,7 @@ def search(cards, st, need, base, actions, stats):
                 _, suits = groups(hand, '同盟' in owned)
                 suit = max(suits.values(), key=len)
                 keep = suit if len(suit) == 4 and len(used) < 4 else used
-                picked = tuple(c for c in reversed(hand) if c not in keep)[:5]
+                picked = tuple(reversed(without(hand, keep)))[:5]
             else:
                 kind, picked = 'play', combo  # non-scoring cards leave too
 
