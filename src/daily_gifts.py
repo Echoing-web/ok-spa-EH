@@ -23,6 +23,17 @@ _BLOCK_TEXT = {
 }
 
 
+def _received_today(counts):
+    """Ordinary gifts the partner already received today.
+
+    The reader's ``Counts.left`` already excludes any temporary ``(+n)``
+    bonus shown on the bag row. Only the ordinary daily allowance may be
+    treated as received, sent, or still needed; bonus chances are never
+    offered as gifts by this runner.
+    """
+    return max(0, min(gift_rules.DAILY_LIMIT, gift_rules.DAILY_LIMIT - counts.left))
+
+
 class GiftRunner(DailyRewardsRunner):
     PROFILE_TIMEOUT = 20
     SEEK_DELAY = .15
@@ -339,7 +350,7 @@ class GiftRunner(DailyRewardsRunner):
             recipients.append(gift_rules.Recipient(
                 name=name,
                 level=bag.level,
-                received_today=max(0, gift_rules.DAILY_LIMIT - bag.counts.left),
+                received_today=_received_today(bag.counts),
                 liked_owned=any(tile.usable and tile.liked for tile in bag.tiles),
                 other_owned=any(tile.usable and not tile.liked for tile in bag.tiles),
             ))
@@ -422,9 +433,11 @@ class GiftRunner(DailyRewardsRunner):
                         break
         if picked == 0:
             return bag, 0
+        # Both counters are actual remaining values (bonus already excluded).
+        # A receipt only counts once each has dropped by the ordinary gifts picked.
         expected = type(bag.counts)(bag.counts.left - picked, bag.counts.shared - picked)
         detail = {"task": "AutoDailyTask", "gift": page.item, "partner": bag.name,
-                  "count": picked, "received_today": gift_rules.DAILY_LIMIT - bag.counts.left,
+                  "count": picked, "received_today": _received_today(bag.counts),
                   "remaining_after": expected.left, "shared_after": expected.shared}
         receipt = self._dispatch("partner_gift", page, detail, lambda: self._gift_receipt(bag, expected))
         self.sent += picked
@@ -550,7 +563,7 @@ class GiftRunner(DailyRewardsRunner):
             self.shared_left = bag.counts.shared
         if bag.counts.shared != self.shared_left:
             raise RewardsError("结算前共享赠礼次数与核对结果不一致，已停止。")
-        received = max(0, gift_rules.DAILY_LIMIT - bag.counts.left)
+        received = _received_today(bag.counts)
         if received != recipient.received_today:
             raise RewardsError("结算前同谋今日已收次数与核对结果不一致，已停止。")
         want = min(decision.want, gift_rules.service_need(value, recipient), bag.counts.left, bag.counts.shared)
@@ -564,7 +577,7 @@ class GiftRunner(DailyRewardsRunner):
             bag, want, allow_unliked=gift_rules.allow_unliked_gifts(value, buying=buying_open),
             liked_names=liked_names)
         if picked:
-            self._note(f"{name} · 已核实赠送 {picked} 份，今日累计已赠 {gift_rules.DAILY_LIMIT - bag.counts.left} 份。")
+            self._note(f"{name} · 已核实赠送 {picked} 份，今日累计已赠 {_received_today(bag.counts)} 份。")
         want -= picked
         after_first = bag
         fallback_done = False

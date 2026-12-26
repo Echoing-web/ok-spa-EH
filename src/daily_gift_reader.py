@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from src.daily_rewards_reader import RewardsReader
-from src.gift_rules import alike
+from src.gift_rules import DAILY_LIMIT, DAILY_SHARED_LIMIT, alike
 
 
 @dataclass(frozen=True)
@@ -26,10 +26,46 @@ class Tile:
 
 @dataclass(frozen=True)
 class Counts:
-    """Remaining gifts for this partner and for every partner today."""
+    """Actual remaining gifts for this partner and for every partner today.
+
+    ``left`` is the ordinary allowance still usable, with any temporary
+    ``(+n)`` bonus already removed from the displayed row.
+    """
 
     left: int
     shared: int
+
+
+# The live bag row shows ordinary remaining plus temporary bonus, for example
+# ``3/3(+0)``, ``1/3(+1)`` or the full-width ``1/3（+1）``. An absent bracket
+# means no bonus. Anything else is not a row this reader is willing to guess.
+_GIFT_ROW = r"\s*([0-9])/([0-9])\s*(?:[(（]\+([0-9])[)）])?\s*"
+
+
+def parse_counts(row, shared):
+    """Turn the bag's OCR texts into actual remaining :class:`Counts`.
+
+    ``row`` is the partner's gift allowance line and ``shared`` is the text
+    matched after ``今日可赠送:``. The bracketed bonus in the row is already
+    included in the displayed numerator; it is subtracted here so ``left`` is
+    only what may be spent as an ordinary gift. Unreadable rows, a wrong
+    denominator, out-of-range values or an impossible bonus return ``None``
+    rather than a misleading zero.
+    """
+    if not isinstance(row, str) or not isinstance(shared, str):
+        return None
+    match = re.fullmatch(_GIFT_ROW, row)
+    if match is None or re.fullmatch(r"[0-9]|1[0-2]", shared) is None:
+        return None
+    shown, limit, bonus = match.groups()
+    shown, limit, bonus = int(shown), int(limit), int(bonus or 0)
+    if limit != DAILY_LIMIT or shown > limit:
+        return None
+    left = shown - bonus
+    shared_left = int(shared)
+    if not 0 <= left <= DAILY_LIMIT or not 0 <= shared_left <= DAILY_SHARED_LIMIT:
+        return None
+    return Counts(left, shared_left)
 
 
 # The partner row on the 侧写 page: eight round avatars, one per partner.
@@ -274,11 +310,13 @@ class GiftReader(RewardsReader):
                    for half in np.vsplit(gold, 2) for quadrant in np.hsplit(half, 2))
 
     def _bag(self, frame, words, name, level):
-        left = words.match(r"([0-3])/3(?:\(\+0\))?", 1200, 507, 60, 13)
+        row = words.match(r"(" + _GIFT_ROW + r")", 1200, 507, 60, 13)
         shared = words.match(r"今日可赠送:([0-9]|1[0-2])", 1190, 537, 65, 13)
-        if left is None or shared is None or not self._exit_visible(frame):
+        if row is None or shared is None or not self._exit_visible(frame):
             return None
-        counts = Counts(int(left), int(shared))
+        counts = parse_counts(row, shared)
+        if counts is None:
+            return None
         found = tiles(frame)
         if not counts.left or not counts.shared:
             return Page("bag", name, level, counts)
