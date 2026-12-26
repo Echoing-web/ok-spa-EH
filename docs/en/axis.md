@@ -1,6 +1,6 @@
-# Axis Reminder (manual mode)
+# Axis (manual reminder / automatic driving)
 
-An **axis** is a prepared sequence of key presses. While you fight, the reminder strip at the top of the game shows the step to perform now and the next few steps. This delivery covers **manual mode only**: the strip watches the screen and the keys *you* press and **never sends keyboard or mouse input**. Letting the program press keys for you is the later N2b task, not part of this page.
+An **axis** is a prepared sequence of key presses. In manual mode the reminder strip at the top of the game shows the step to perform now and the next few steps and **never sends any input**. A separate trigger task, **Axis Auto**, is off by default; when enabled it sends the selected axis' keys only after the team and skill state can be confirmed, and releases every held control on any unsafe or unknown condition. Use only one of the two modes at a time.
 
 ## Scope and limits
 
@@ -58,15 +58,24 @@ Switch steps expect `1`–`4`; 技能/长按技能 expect `E`; 绝技 expects `Q
 - Missing, corrupt or invalid axis: the strip hides and explains whether it could not be found, read or which validation failed; it never shows steps from a broken axis.
 - The strip is click-through and never takes focus, and is shown only while the game window is in the foreground at a supported 16:9 size; geometry and painting live in `src/axis/overlay.py`.
 
+## Automatic driving (N2b)
+
+**Axis Auto** is a trigger task (`AxisAutoTask`) that is off by default. It reads the axis selected on the Axis page, requires confirmed simplified-combat HUD evidence, and turns `src/axis/play.py` decisions into input: attacks/charge hold the left mouse button, hold-skill holds `E`, and switches/skills/ultimates/dodge tap through the task's public `send_key`. Every press and release uses the task's public input helpers and the shared `held_inputs` ledger. Any failed guard, unreadable frame/state, judgement error or unconfirmed release releases held controls first and stops; it never keeps driving blind.
+
+- Enabling it disables conflicting automatic combat (Auto Battle already includes Auto Resolve/Auto Dodge locally). While another task exclusively owns training/daily combat input (`combat_input.can_drive`), Axis Auto does not compete and stops.
+- Pause, stop, losing the foreground, keyboard/mouse activity by the user, focus loss or an exception in a guard check releases held controls; `executor_paused` and the held-inputs release event also clear the session. On foreground loss it releases before touching the frame source, so a stalled capture cannot keep a button held.
+- In this delivery the production probes are deliberately neutral: local code has no trusted roster or lit/dark skill vision yet, so default `_read_team` / `_read_seen` return `None` and the real task stops with an explanation instead of pressing blindly. Tests inject state through those hooks; when a calibrated probe is wired later, `Play` handles normal/optional/joined/loop steps, skips optional skills after sustained dark plus recovery, and skips an unlit required skill after a bounded wait with a note.
+- No new scheduling or input framework: it remains `GameTriggerTask` + `FreshFrameMixin` (only acts after confirmed combat HUD), and reuses `ForegroundGuard` / `InputGuard`, `combat_input` and `held_inputs` forced release. It does not read/write game memory or touch low-level devices.
+
 ## Integration still owned by I1
 
 This branch does not touch shared registration files. I1 completes:
 
-- registering `['src.axis.task', 'AxisReminderTask']` in `src/config.py` `trigger_tasks` (off by default; when enabled it only reminds);
+- registering `['src.axis.task', 'AxisReminderTask']` and `['src.axis.auto', 'AxisAutoTask']` in `src/config.py` `trigger_tasks` (both off by default; reminder only observes, auto drives the selected axis and stops when state cannot be confirmed);
 - adding `src.axis.page.AxisPage` to the left side of the main window;
 - calling `src.axis.overlay.install()` once on the Qt main thread after the main window is shown; the trigger task drives `overlay.show(reminder)` / `overlay.hide()`;
-- the Chinese task name/description entries (e.g. `Axis Reminder`) and the mkdocs navigation entry for this page.
+- the Chinese task name/description entries (e.g. `Axis Reminder`, `Axis Auto`) and the mkdocs navigation entry for this page.
 
 ## Verification scope
 
-Unit tests cover storage, naming/collisions, import/export, illegal/oversized/control-character input, unknown actions and states, team mismatch, manual following and stop rules, plus an offscreen Qt page workflow. Task tests confirm that manual mode never calls any executor input method. Not verified in the real game: HUD recognition on live frames, strip position/readability/click-through, real key probing, actual lineups and avatars. Synthetic and offscreen tests are not live-game evidence.
+Unit tests cover storage, naming/collisions, import/export, illegal/oversized/control-character input, unknown actions and states, team mismatch, manual following and stop rules, plus an offscreen Qt page workflow. Task tests confirm that manual mode never calls any executor input method. Auto mode adds decision and trigger-safety tests: taps, holds and ledger releases, no re-press on repeated attack, hold-skill, optional/required/joined/loop steps, release on pause/stop/foreground loss/user keyboard or mouse/exceptions/conflicting tasks, release-failure ledger kept with forced-release fallback, exclusive training/daily input ownership, and fail-closed default vision hooks. Not verified in the real game: HUD recognition on live frames, strip position/readability/click-through, real key probing, actual lineups and avatars, the auto mode's real roster/lit-skill recognition and actual key delivery. Synthetic tests, offscreen tests and auto-mode tests with injected state are not live-game delivery or operation evidence.
