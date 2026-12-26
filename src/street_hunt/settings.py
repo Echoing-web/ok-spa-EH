@@ -28,20 +28,25 @@ CONFIG_KEYS = {
     "poll_seconds": "Street Hunt Poll Interval (seconds)",
 }
 
-# Defaults intended for the task's config_description (i18n snippets in report).
+# Help text rendered by config_description (i18n snippets are in the report).
 CONFIG_DESCRIPTION = {
-    "Hunts Per Run": "本轮最多揭发的目标数量，达到后任务停止。",
+    "Hunts Per Run": "本轮最多揭发的目标数量（0 表示不限），达到后停止。",
     "Patrol Points": "要巡查的巡逻点（1-16，可多选）；不选择时巡查全部 16 个点。",
-    "Claim Rewards": "是否在战斗结算后点击领取奖励；默认关闭（只抓不领）。",
-    "Claim Limit": "本轮最多领奖次数（0-99）；仅勾选领奖时生效，次数用完即停止。",
-    "Search Window (seconds)": "到达巡逻点后等待目标出现的观察时间（秒）。",
-    "Expose Timeout (seconds)": "点击目标后等待揭发提示或进入战斗的时间（秒）。",
+    "Claim Rewards": "战斗后是否领取掉落的奖励；默认关闭（只抓不领）。",
+    "Claim Limit": "本轮最多领奖次数（0-99）；仅勾选领奖时生效，每次消耗 10 或 20 点空闲行程，次数用完即停止。",
+    "Search Window (seconds)": "到达巡逻点或外圈变红后，在目标附近寻找/等待的最长时间（秒）。",
+    "Expose Timeout (seconds)": "按住右键扫描并等待「揭发」提示的最长时间（秒）。",
     "Combat Timeout (seconds)": "交接自动战斗后的最长战斗时间（秒）。",
-    "Settlement Timeout (seconds)": "战斗结束后等待结算、领奖回执与关闭结算界面的时间（秒）。",
+    "Settlement Timeout (seconds)": "战斗与领奖结束后等待回到大世界并核验到账的最长时间（秒）。",
     "Street Hunt Poll Interval (seconds)": "画面观察与状态轮询间隔（秒），不会低于 0.05 秒。",
 }
 
 MIN_POLL_SECONDS = 0.05
+MAX_SEARCH_SECONDS = 300.0
+MAX_EXPOSE_SECONDS = 30.0
+MAX_COMBAT_SECONDS = 900.0
+MAX_SETTLE_SECONDS = 60.0
+MAX_POLL_SECONDS = 2.0
 
 # Options offered by the task's Patrol Points multi-selection editor; an empty
 # selection means "all 16 points".
@@ -58,11 +63,11 @@ class HuntSettings:
     patrol_points: Tuple[int, ...] = ALL_PATROL_POINTS
     claim_rewards: bool = False
     claim_limit: int = DEFAULT_CLAIM_LIMIT
-    search_seconds: float = 20.0
-    expose_seconds: float = 8.0
-    combat_timeout: float = 180.0
+    search_seconds: float = 25.0
+    expose_seconds: float = 9.0
+    combat_timeout: float = 600.0
     settle_seconds: float = 25.0
-    poll_seconds: float = 0.25
+    poll_seconds: float = 0.1
 
     @property
     def resolved_patrol_points(self) -> Tuple[int, ...]:
@@ -73,6 +78,13 @@ class HuntSettings:
     def effective_claim_limit(self) -> int:
         """Claims allowed this run; zero whenever claiming is disabled."""
         return self.claim_limit if self.claim_rewards else 0
+
+    @property
+    def resolved_spots(self):
+        """The selected ``street_ui.Spot`` entries in map order."""
+        from .street_ui import SPOTS
+
+        return tuple(SPOTS[p - 1] for p in self.resolved_patrol_points)
 
 
 DEFAULT_SETTINGS = HuntSettings()
@@ -96,20 +108,31 @@ def _bounded_int(name: str, value: Any, low: int, high: int) -> int:
     return int(value)
 
 
-def _seconds(name: str, value: Any, *, minimum: float = 0.05) -> float:
+def _seconds(name: str, value: Any, *, minimum: float = 0.05, maximum: float = 3600.0) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"配置项 {name} 必须是数字（秒）。")
     seconds = float(value)
-    if not math.isfinite(seconds) or seconds < minimum:
-        raise ValueError(f"配置项 {name} 必须是不小于 {minimum} 秒的有限数字，当前值：{value!r}。")
+    if not math.isfinite(seconds) or seconds < minimum or seconds > maximum:
+        raise ValueError(
+            f"配置项 {name} 必须在 {minimum}-{maximum} 秒之间，当前值：{value!r}。"
+        )
     return seconds
+
+
+def _spot_number(text: str) -> Optional[int]:
+    from .street_ui import SPOTS
+
+    for index, spot in enumerate(SPOTS, start=1):
+        if text == str(spot):
+            return index
+    return None
 
 
 def parse_patrol_points(value: Any) -> Tuple[int, ...]:
     """Accept a multiselect value (list, tuple, set or mapping keys).
 
-    An empty selection means "all 16 patrol points" and resolves to every
-    point here, so callers never have to special-case it.
+    Items may be ``Patrol Point N`` / ``巡逻点 N`` / ``N`` or a spot name such
+    as ``福荣区的狼人``.  An empty selection means "all 16 patrol points".
     """
     if value is None or value == "":
         return ALL_PATROL_POINTS
@@ -121,23 +144,19 @@ def parse_patrol_points(value: Any) -> Tuple[int, ...]:
         raise ValueError(f"配置项 Patrol Points 必须是巡逻点编号的集合，当前值：{value!r}。")
     points = set()
     for item in raw:
+        number: Optional[int] = None
         if isinstance(item, str):
             text = item.strip()
-            match = _PATROL_TEXT_RE.match(text)
-            if match is None:
-                raise ValueError(
-                    f"巡逻点编号必须是 1-{PATROL_POINT_COUNT} 的整数，当前值：{item!r}。"
-                )
-            number = int(match.group(1))
+            number = _spot_number(text)
+            if number is None:
+                match = _PATROL_TEXT_RE.match(text)
+                if match is not None:
+                    number = int(match.group(1))
         elif _is_int(item):
             number = int(item)
-        else:
+        if number is None or number < 1 or number > PATROL_POINT_COUNT:
             raise ValueError(
-                f"巡逻点编号必须是 1-{PATROL_POINT_COUNT} 的整数，当前值：{item!r}。"
-            )
-        if number < 1 or number > PATROL_POINT_COUNT:
-            raise ValueError(
-                f"巡逻点编号必须在 1-{PATROL_POINT_COUNT} 之间，当前值：{number}。"
+                f"巡逻点编号必须在 1-{PATROL_POINT_COUNT} 之间，当前值：{item!r}。"
             )
         points.add(number)
     if not points:
@@ -163,7 +182,7 @@ def parse_hunt_settings(
         if field_name in config and config[field_name] is not None:
             values[field_name] = config[field_name]
 
-    hunt_limit = _bounded_int("Hunts Per Run", values["hunt_limit"], 1, MAX_HUNT_LIMIT)
+    hunt_limit = _bounded_int("Hunts Per Run", values["hunt_limit"], 0, MAX_HUNT_LIMIT)
     claim_limit = _bounded_int("Claim Limit", values["claim_limit"], 0, MAX_CLAIM_LIMIT)
     claim_rewards = parse_bool("Claim Rewards", values["claim_rewards"])
     if claim_rewards and claim_limit < 1:
@@ -172,12 +191,21 @@ def parse_hunt_settings(
         # 默认只抓不领：即使配置里残留了次数也不生效。
         claim_limit = 0
     patrol_points = parse_patrol_points(values["patrol_points"])
-    search_seconds = _seconds("Search Window (seconds)", values["search_seconds"], minimum=0.1)
-    expose_seconds = _seconds("Expose Timeout (seconds)", values["expose_seconds"], minimum=0.1)
-    combat_timeout = _seconds("Combat Timeout (seconds)", values["combat_timeout"], minimum=1.0)
-    settle_seconds = _seconds("Settlement Timeout (seconds)", values["settle_seconds"], minimum=0.1)
+    search_seconds = _seconds(
+        "Search Window (seconds)", values["search_seconds"], minimum=1.0, maximum=MAX_SEARCH_SECONDS,
+    )
+    expose_seconds = _seconds(
+        "Expose Timeout (seconds)", values["expose_seconds"], minimum=3.0, maximum=MAX_EXPOSE_SECONDS,
+    )
+    combat_timeout = _seconds(
+        "Combat Timeout (seconds)", values["combat_timeout"], minimum=10.0, maximum=MAX_COMBAT_SECONDS,
+    )
+    settle_seconds = _seconds(
+        "Settlement Timeout (seconds)", values["settle_seconds"], minimum=5.0, maximum=MAX_SETTLE_SECONDS,
+    )
     poll_seconds = _seconds(
-        "Street Hunt Poll Interval (seconds)", values["poll_seconds"], minimum=MIN_POLL_SECONDS,
+        "Street Hunt Poll Interval (seconds)", values["poll_seconds"],
+        minimum=MIN_POLL_SECONDS, maximum=MAX_POLL_SECONDS,
     )
     return HuntSettings(
         hunt_limit=hunt_limit,

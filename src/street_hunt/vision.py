@@ -1,235 +1,138 @@
-"""Template + OCR vision for the street werewolf hunt.
+"""Real-frame recognition adapter for the street hunt.
 
-``StreetVision.observe`` turns one captured frame into an ``Observation``.
-All coordinates it returns are in the 1920x1080 16:9 logical space the
-session maps onto the real client area; the frame itself is only resized to
-that reference for matching (never stretched from another aspect ratio --
-the session rejects non-16:9 frames before vision sees them).
+The 1920x1080 recognisers in ``street_ui``, ``street_vision``,
+``marker_vision`` and ``fight_icon`` are the calibrated port; this adapter
+normalises every captured frame to the 1920x1080 reference through the shared
+frame geometry rules and exposes one small read-only surface to the flow.
+Nothing here sends input.
 """
 from __future__ import annotations
 
-import math
-import re
-from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
+from typing import List, Optional, Tuple
 
-import cv2
 import numpy as np
 
-from src.frame_geometry import resize_reference
-from src.template_vision import best_template_match
+from src.frame_geometry import FrameGeometryError, client_area, resize_reference
 
-from .calibration import (
-    BUTTON_CLAIM_TEMPLATE,
-    PATROL_TEMPLATES,
-    PROMPT_EXPOSE_TEMPLATE,
-    SCREEN_TEMPLATES,
-    TARGET_TEMPLATES,
-    ProfileSpec,
-    patrol_template,
-)
-from .model import (
-    ButtonSignal,
-    Observation,
-    PatrolPin,
-    REFERENCE_HEIGHT,
-    REFERENCE_WIDTH,
-    SCREEN_CLAIM_OFFER,
-    SCREEN_UNKNOWN,
-    SCREEN_WORLD,
-    TargetSignal,
-)
-
-DEFAULT_THRESHOLD = 0.86
-# Two screen templates closer than this are treated as ambiguous -> unknown.
-SCREEN_MARGIN = 0.03
-
-_COST_RE = re.compile(r"(\d{1,3})\s*空闲行程")
-_IDLE_RE = re.compile(r"(\d{1,3})\s*[/／]\s*300")
-
-
-def _load_template(path: Path) -> np.ndarray:
-    try:
-        raw = np.fromfile(path, dtype=np.uint8)
-        image = cv2.imdecode(raw, cv2.IMREAD_COLOR) if raw.size else None
-    except Exception as exc:  # pragma: no cover - unreadable asset
-        raise FileNotFoundError(f"无法读取街巷狼人模板 {path}：{exc}") from exc
-    if image is None or image.size == 0:
-        raise FileNotFoundError(f"无法解码街巷狼人模板 {path}")
-    return image
-
-
-def _unique_number(pattern: re.Pattern, texts: Iterable[str]) -> Optional[int]:
-    values = set()
-    for text in texts:
-        for match in pattern.finditer(text or ""):
-            values.add(int(match.group(1)))
-    if len(values) != 1:
-        return None
-    return values.pop()
+from . import fight_icon, marker_vision, street_ui, street_vision
+from .calibration import ProfileSpec
+from .model import PAGE_UNKNOWN, PAGE_WORLD, REFERENCE_HEIGHT, REFERENCE_WIDTH
+from .ocr import find as _find
+from .ocr import read as _read
 
 
 class StreetVision:
-    """Recognise the street hunt screens and the signals each one offers."""
+    """Read-only recognition on real frames, in the 1920x1080 reference space."""
 
-    def __init__(
-        self,
-        profile: ProfileSpec,
-        *,
-        task: Any = None,
-        ocr: Optional[Callable[..., Iterable[Any]]] = None,
-        threshold: float = DEFAULT_THRESHOLD,
-        directory: Optional[Path] = None,
-    ):
+    def __init__(self, profile: ProfileSpec, task=None):
         self.profile = profile
         self.task = task
-        self._ocr = ocr
-        self.threshold = float(threshold)
-        self.directory = Path(directory) if directory is not None else profile.template_dir
-        self._templates: Dict[str, np.ndarray] = {}
-        for key, filename in profile.templates.items():
-            self._templates[key] = _load_template(self.directory / filename)
-
-    # ---- matching helpers -------------------------------------------------
-    def _best(self, key: str, image: np.ndarray):
-        template = self._templates.get(key)
-        if template is None:
-            return None
-        match = best_template_match(image, template, threshold=self.threshold)
-        if match is None or not math.isfinite(match.score) or match.score < self.threshold:
-            return None
-        return match
 
     @staticmethod
-    def _center(match) -> Tuple[int, int]:
-        x = int(match.x + match.width / 2.0)
-        y = int(match.y + match.height / 2.0)
-        x = max(0, min(REFERENCE_WIDTH - 1, x))
-        y = max(0, min(REFERENCE_HEIGHT - 1, y))
-        return x, y
-
-    def _screen(self, image: np.ndarray) -> str:
-        scores: Dict[str, float] = {}
-        for screen, key in SCREEN_TEMPLATES.items():
-            match = self._best(key, image)
-            if match is not None:
-                scores[screen] = float(match.score)
-        if not scores:
-            return SCREEN_UNKNOWN
-        best_screen, best_score = max(scores.items(), key=lambda item: item[1])
-        for screen, score in scores.items():
-            if screen != best_screen and best_score - score < SCREEN_MARGIN:
-                return SCREEN_UNKNOWN
-        return best_screen
-
-    # ---- public recognition ----------------------------------------------
-    def find_patrol(self, frame: Any, points: Iterable[int]) -> Tuple[PatrolPin, ...]:
-        """Locate the patrol pins for the wanted point numbers on a map frame."""
-        image = self._reference(frame)
-        if image is None:
-            return ()
-        pins = []
-        for point in points:
-            key = patrol_template(point)
-            if key not in PATROL_TEMPLATES or key not in self._templates:
-                continue
-            match = self._best(key, image)
-            if match is None:
-                continue
-            x, y = self._center(match)
-            pins.append(PatrolPin(point=int(point), x=x, y=y, score=float(match.score)))
-        return tuple(pins)
-
-    def _reference(self, frame: Any) -> Optional[np.ndarray]:
-        if frame is None:
+    def reference(frame):
+        """Return the 1920x1080 16:9 reference frame, or ``None`` if unusable."""
+        if frame is None or not hasattr(frame, "shape"):
             return None
         try:
-            array = np.asarray(frame)
-        except Exception:
+            # Validate the real client geometry first: a 16:10 frame is never
+            # stretched into 16:9; windowed captures with a title bar are cropped.
+            client = client_area(frame)
+            ref = resize_reference(client)
+        except FrameGeometryError:
             return None
-        if array.ndim not in (2, 3) or array.size == 0:
+        if ref is None or getattr(ref, "shape", ())[:2] != (REFERENCE_HEIGHT, REFERENCE_WIDTH):
             return None
-        try:
-            # Template matching needs uint8 BGR on both sides: a grayscale or
-            # BGRA capture would otherwise crash OpenCV instead of being
-            # treated as an unknown frame.
-            if array.ndim == 2:
-                array = cv2.cvtColor(np.ascontiguousarray(array), cv2.COLOR_GRAY2BGR)
-            elif array.shape[2] == 1:
-                array = cv2.cvtColor(np.ascontiguousarray(array[:, :, 0]), cv2.COLOR_GRAY2BGR)
-            elif array.shape[2] == 4:
-                array = cv2.cvtColor(np.ascontiguousarray(array), cv2.COLOR_BGRA2BGR)
-            elif array.shape[2] != 3:
-                return None
-            if array.dtype != np.uint8:
-                array = np.clip(array, 0, 255).astype(np.uint8)
-            return resize_reference(array)
-        except Exception:
+        return ref
+
+    def page(self, frame) -> Optional[str]:
+        ref = self.reference(frame)
+        if ref is None:
             return None
+        if street_vision.read_ring(ref) is not None:
+            return PAGE_WORLD
+        return street_ui.page(ref, self.task)
 
-    def _read_texts(self, image: np.ndarray) -> Tuple[str, ...]:
-        if self._ocr is not None:
-            boxes = self._ocr(image)
-        elif self.task is not None:
-            from src.compat.ok_script.onnx_ocr import read_onnx_ocr_boxes
+    def ring(self, frame):
+        ref = self.reference(frame)
+        return street_vision.read_ring(ref) if ref is not None else None
 
-            rgb = image[:, :, :3] if image.ndim == 3 else image
-            boxes = read_onnx_ocr_boxes(self.task, rgb)
-            if boxes is None:
-                boxes = self.task.ocr(frame=rgb, threshold=0.8, log=False, screenshot=False)
-        else:
-            return ()
-        texts = []
-        for box in boxes or ():
-            text = getattr(box, "name", None)
-            if text is None:
-                text = getattr(box, "text", None)
-            if text is None and isinstance(box, Mapping):
-                text = box.get("name", box.get("text"))
-            if isinstance(text, str) and text.strip():
-                texts.append(text)
-        return tuple(texts)
+    def alarmed(self, frame) -> bool:
+        ring = self.ring(frame)
+        return bool(ring is not None and ring.color == street_vision.RED)
 
-    def observe(self, frame: Any) -> Observation:
-        image = self._reference(frame)
-        if image is None:
-            return Observation()
-        screen = self._screen(image)
-        if screen == SCREEN_UNKNOWN:
-            return Observation()
-        if screen == SCREEN_WORLD:
-            return self._observe_world(image)
-        if screen == SCREEN_CLAIM_OFFER:
-            return self._observe_claim_offer(image)
-        return Observation(screen=screen)
+    def golden(self, frame) -> bool:
+        ring = self.ring(frame)
+        return bool(ring is not None and ring.color == street_vision.GOLD)
 
-    def _observe_world(self, image: np.ndarray) -> Observation:
-        best = None
-        best_kind = "werewolf"
-        for kind, key in TARGET_TEMPLATES.items():
-            match = self._best(key, image)
-            if match is None:
-                continue
-            if best is None or match.score > best.score:
-                best = match
-                best_kind = kind
-        target = None
-        if best is not None:
-            x, y = self._center(best)
-            target = TargetSignal(x=x, y=y, kind=best_kind, score=float(best.score))
-        prompt = self._best(PROMPT_EXPOSE_TEMPLATE, image)
-        return Observation(screen=SCREEN_WORLD, target=target, expose_prompt=prompt is not None)
+    def watching(self, frame) -> Optional[str]:
+        ref = self.reference(frame)
+        return street_vision.watching(ref) if ref is not None else None
 
-    def _observe_claim_offer(self, image: np.ndarray) -> Observation:
-        button = self._best(BUTTON_CLAIM_TEMPLATE, image)
-        signal = None
-        if button is not None:
-            x, y = self._center(button)
-            signal = ButtonSignal(x=x, y=y, score=float(button.score))
-        texts = self._read_texts(image)
-        return Observation(
-            screen=SCREEN_CLAIM_OFFER,
-            claim_button=signal,
-            claim_cost=_unique_number(_COST_RE, texts),
-            idle_remaining=_unique_number(_IDLE_RE, texts),
-        )
+    def can_expose(self, frame) -> bool:
+        ref = self.reference(frame)
+        return bool(street_vision.can_expose(ref)) if ref is not None else False
+
+    def targeted(self, frame) -> bool:
+        ref = self.reference(frame)
+        return bool(street_vision.targeted(ref)) if ref is not None else False
+
+    def fight_visible(self, frame) -> bool:
+        ref = self.reference(frame)
+        return bool(fight_icon.visible(ref)) if ref is not None else False
+
+    def marker(self, frame):
+        ref = self.reference(frame)
+        if ref is None:
+            return None
+        return marker_vision.find_marker(ref, self.task, kind=marker_vision.PATROL)
+
+    def spot(self, frame):
+        ref = self.reference(frame)
+        return street_ui.spot(ref, self.task) if ref is not None else None
+
+    def ready(self, frame, shown) -> bool:
+        ref = self.reference(frame)
+        return bool(street_ui.ready(ref, self.task, shown)) if ref is not None else False
+
+    def tracked(self, frame) -> Optional[bool]:
+        ref = self.reference(frame)
+        return street_ui.tracked(ref, self.task) if ref is not None else None
+
+    def kind(self, frame) -> Optional[str]:
+        ref = self.reference(frame)
+        return street_ui.kind(ref, self.task) if ref is not None else None
+
+    def balance(self, frame, area=street_ui.BALANCE_AREA) -> Optional[int]:
+        ref = self.reference(frame)
+        return street_ui.balance(ref, self.task, area) if ref is not None else None
+
+    def loot(self, frame) -> bool:
+        ref = self.reference(frame)
+        return bool(street_ui.loot(ref, self.task)) if ref is not None else False
+
+    def offer(self, frame):
+        ref = self.reference(frame)
+        return street_ui.offer(ref, self.task) if ref is not None else None
+
+    def give_up(self, frame):
+        ref = self.reference(frame)
+        return street_ui.give_up(ref, self.task) if ref is not None else None
+
+    def receipt(self, frame, coins: int) -> bool:
+        ref = self.reference(frame)
+        return bool(street_ui.receipt(ref, self.task, coins)) if ref is not None else False
+
+    def onward(self, frame, here):
+        ref = self.reference(frame)
+        return street_ui.onward(ref, self.task, here) if ref is not None else None
+
+    def find(self, frame, area, name) -> Optional[Tuple[int, int]]:
+        ref = self.reference(frame)
+        return _find(ref, self.task, area, name) if ref is not None else None
+
+    def words(self, frame, area) -> List[Tuple[str, Tuple[int, int]]]:
+        ref = self.reference(frame)
+        return _read(ref, self.task, area) if ref is not None else []
+
+
+__all__ = ["StreetVision", "PAGE_UNKNOWN", "PAGE_WORLD"]

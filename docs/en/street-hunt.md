@@ -1,78 +1,88 @@
 # Auto Street Hunt
 
-**Auto Street Hunt** (`Auto Street Hunt`) is a manually started, foreground-only one-time task: it opens the map, travels to patrol points, looks for disguised werewolves, wax corpses or banshees, approaches and reveals a target, and then hands the fight to the repository's existing automatic combat input. By default it only hunts and never claims; only when claiming is explicitly enabled does it claim a fight reward under a count limit and idle-stamina billing boundary.
+**Auto Street Hunt** (`Auto Street Hunt`) is a manually started, foreground-only one-time task: it opens the dangerous-person map, picks and travels to patrol points, watches the street world for disguised werewolves, wax corpses or banshees using the ring and HUD cues, approaches and reveals a target, and hands the fight to the repository's shared automatic combat input. By default it only hunts and never claims; claiming happens only when explicitly enabled in the settings, within a bounded count and the idle-stamina billing boundary.
 
 > [!WARNING]
-> **No real resolution has been calibrated yet; the task treats every profile as unverified and refuses to start.** Neither this repository nor the read-only upstream reference contains usable real 16:9 street, patrol, reveal, settlement or claim screenshots, so only the three 16:9 calibration profiles (template slot names and action keys) are registered, no template images are shipped, and none has been verified against real frames. All three profiles (2304×1296, 1920×1080, 1280×720) have `verified: false` in `assets/street_hunt/calibration.json`; starting the task ends with "the calibration of this resolution profile has not been verified with real samples" without sending any input. See "Resolution and verification status" below.
+> **Resolution verification scope**: only **1920×1080** has real upstream assets and algorithm evidence (`verified: true`); **2304×1296 (preferred) and 1280×720 have no native samples, are marked unverified and are refused at start**. The 1920×1080 enablement is based on upstream real-device calibrated 1920×1080 frame templates and coordinates; **no local real-device/MCP re-verification has been run**. Offline tests only verify matching thresholds on the real template PNGs and 16:9 composites built from those templates. 16:10 is always rejected and never stretched. See "Resolution and verification status" below.
 
 ## Requirements
 
-- Simplified Chinese game UI and a visible, foreground 16:9 game window (2304×1296 preferred; 1920×1080 and 1280×720 registered). 16:10 and other non-16:9 frames are rejected rather than stretched.
-- Default foreground keyboard/mouse input (`Pynput` → `PyDirect`). Keep the game in the foreground, unobstructed, and do not compete for keyboard/mouse while the task runs.
-- Task registration in `src/config.py`, i18n catalogues and documentation navigation are merged by the integration step (I1); until then the task does not appear in the task list.
+- Simplified Chinese game UI and a visible, foreground 16:9 game window; the currently enabled profile is 1920×1080 (see the table for the other profiles).
+- Default foreground keyboard/mouse input (`Pynput` → `PyDirect`). Keep the game in the foreground, unobstructed, and do not compete for keyboard/mouse while the task runs. Child sessions are not supported.
+- Shared repository capabilities: the `ForegroundSession` foreground session and input ownership, the `click_sequence` standard UI click timing (0.03s hover → recheck → 0.08s hold → 0.06s settle), `src.bounty.combat.BountyCombatSession` simplified auto combat, the `src.combat_input` mutual-exclusion coordinator and the `ClaimBudget` reward ledger.
+- Task registration (`src/config.py`), i18n catalogues and documentation navigation are merged by the integration step (I1); until then the task does not appear in the task list.
 
 ## How it runs
 
-1. **Confirm the scene.** Each round starts by reading the frame. The map key is pressed only in the positively recognised street world screen; blank, unknown or wrong-aspect frames never cause blind input.
-2. **Pick a patrol point and travel.** In the configured patrol order it opens the map, locates and clicks the matching patrol pin, recognises the "Fast Travel / Go" button (and a confirmation button when present), then waits to return to the street world. If the pin or a button cannot be recognised it stops instead of guessing coordinates.
-3. **Search.** At a patrol point it watches for the three target kinds (werewolf / wax corpse / banshee). If the search window finds nothing it moves to the next selected patrol point; when a full round over the selected points finds nothing, the task stops.
-4. **Approach and reveal.** It clicks the target position and waits for the reveal prompt (default `F`) or a direct combat screen. When the prompt appears it sends the reveal key, at most 3 presses. Combat is handed over only after the battle screen is recognised.
-5. **Combat handoff.** It reuses the repository's existing `src.bounty.combat.BountyCombatSession`: one middle-click target lock, hold left click for basic attacks, answer resolve prompts with `Space` and dodge prompts with `Shift` through the shared `src.combat_input` coordinator (mutually exclusive with bound auto-battle/prompt tasks), and release the left button once the combat HUD disappears. No second combat loop and no child sessions.
-6. **Settlement.** A recognised settlement/claim screen counts the hunt (+1); the task closes it, returns to the street and continues with the next patrol point. Missing settlement, a settlement that does not return to the street, or a defeat screen stops the task with a reason and no reward is claimed.
-7. **Optional claim.** Only with "Claim Rewards" enabled and a recognised claim offer does the claim boundary below apply.
-8. **Stop conditions.** Reaching the hunt count, exhausting the claim count, an empty patrol round, or any unconfirmed screen/timeout stops the task with a logged reason.
+1. **Startup validation.** Settings are parsed and validated; one frame is read only to determine the resolution profile (no input is sent). Unverified profiles or non-16:9 frames are refused.
+2. **Optional claim preflight.** Only with "Claim Rewards" enabled does it register this run's claim quota and ledger and read the idle stamina. Pending unverified records or an unreadable/abnormal balance stop the task before any map input.
+3. **Home and into the city.** It backs out to the open world (`back` action; unknown pages are only waited on, no keys pressed), then walks the real pages: main menu → city affairs → universal affairs → dangerous-person map, reading the current patrol-point description.
+4. **Pick a patrol point.** Selected points are visited in configured order (empty = all 16 points in data order). On the map it drags by the real positional offset, clicks the target patrol icon and reads the right-hand description back to confirm the selected point; a wrong point stops immediately with no further click. A unique "Fast Travel / Go" button is clicked and the task waits for the world page. No drag/click is needed when the current spot already equals the target.
+5. **Search.** At a patrol point it watches for targets during the search window: four HUD state glyphs (AIM / LOCK / EXPOSE / MARK), red/gold rings (colour + tip angle), the enemy kind in the side description (werewolf / wax corpse / banshee), the expose prompt and the "tracked" state. A red ring or expose prompt triggers approach: only when "tracked" is readable, the real `marker_walk` strategy (`W` forward, `A/D` strafe, `S` back, with cooldown, timeout and stop guards) closes in along the ring tip direction, and right-button camera turns bring the target to the screen centre; in LOCK state it only aims without approaching.
+6. **Reveal.** When the expose prompt or the gold ring appears it presses the reveal key once (default `F`) through the shared input path and waits for combat; the four real templates map to the four state glyphs.
+7. **Combat handoff and settlement wait.** Combat is delegated to the shared `BountyCombatSession` (middle-click lock, hold left click for basic attacks, resolve/dodge prompts through the `src.combat_input` coordinator, mutually exclusive with bound tasks) while stop/focus-loss/user-occupation are checked. After combat it waits to return to the world (closing a settlement page with the shared key at most 3 times with cooldown); timeout or an unconfirmed page stops the task. Each finished fight counts as one hunt.
+8. **Optional claim.** Only when the settlement page shows a claim offer, claiming is enabled and quota remains does the billing boundary below apply; when claiming is off it clicks the decline button and returns to the world, never the claim button. Default is hunt-only.
+9. **Stop conditions.** Reaching the hunt count, exhausting the claim quota, finishing the selected patrol round, task stop, focus loss or user occupation all release held mouse buttons/keys and record the reason.
 
 ## Settings
 
 | Setting (config key) | Default | Meaning |
 | --- | --- | --- |
 | `Hunts Per Run` | 3 | Maximum targets revealed and fought this run (1–99) |
-| `Patrol Points` | empty (all 16) | Multi-select; empty (or none selected) visits all 16 patrol points in order |
-| `Claim Rewards` | off | Hunt only by default. When off the claim button is never clicked, even on a claim screen |
-| `Claim Limit` | 0 | Maximum confirmed claims per run (0–99); only effective with claiming enabled, and then at least 1 |
-| `Search Window (seconds)` | 20 | Seconds to watch for a disguised target after arriving at a patrol point |
-| `Expose Timeout (seconds)` | 8 | Seconds to wait for the reveal prompt or combat screen after clicking a target |
-| `Combat Timeout (seconds)` | 180 | Maximum seconds per fight; the mouse is released and the task stops on timeout |
-| `Settlement Timeout (seconds)` | 25 | Seconds to wait for the result/claim screen, the claim receipt and leaving settlement |
-| `Street Hunt Poll Interval (seconds)` | 0.25 | Observation interval; minimum 0.05 |
+| `Patrol Points` | empty (all 16) | Multi-select (`Patrol Point 1`…`Patrol Point 16` in map data order for the 16 real patrol points); empty (or none selected) = all 16 points in order |
+| `Claim Rewards` | off | Hunt only by default; when off the claim count is always 0, "Claim Limit" is ignored and the claim button is never clicked |
+| `Claim Limit` | 0 | Maximum confirmed claims per run (0–99); only effective with "Claim Rewards" enabled, where it must be at least 1 |
+| `Search Window (seconds)` | 20 | Time to look for a target after arriving at a patrol point (1–120) |
+| `Expose Timeout (seconds)` | 8 | Maximum wait to enter combat after revealing |
+| `Combat Timeout (seconds)` | 180 | Maximum seconds for one fight; releasing the mouse and stopping on timeout |
+| `Settlement Timeout (seconds)` | 25 | Time to leave the settlement page, read the receipt and return to the world |
+| `Street Hunt Poll Interval (seconds)` | 0.25 | Observation interval, minimum 0.05 |
 
 ## Claim billing boundary
 
-- **No claiming by default.** With `Claim Rewards` off, the claim count stays 0, claim-screen text is not parsed and the claim button is never clicked.
-- **Per-claim ledger record.** Each claim first begins a street-hunt reward record in the local pending ledger, marks it dispatched, and only then clicks the claim button. The claim is counted as confirmed and the record settled only after a claim receipt is recognised.
-- **Only 10 or 20 idle-stamina.** The cost read from the claim screen must be the integer 10 or 20 (anything else, unknown or fractional is never claimed), and the readable remaining idle-stamina must cover it. Insufficient, unreadable or out-of-range balance stops without claiming.
-- **No stamina purchases.** The task never buys idle-stamina or any refill.
-- **Count boundary.** A claim consumes its count when dispatched (before the click); once the limit is used up the task stops with "claim limit reached" before starting another patrol. Restarting does not restore counts.
-- **Unknown outcome stops.** If no receipt arrives after clicking, or saving the state/clicking fails, the task stops with "check pending record …"; while an unsettled record exists the next start refuses to begin new claiming until it is checked. If beginning the record fails or no click is sent, the count is not consumed.
+- **No claiming by default**: with `Claim Rewards` off, `Claim Limit` must be 0 and the claim count is always 0; the flow never clicks the claim button and only clicks "Decline / Skip" to leave the claim page.
+- **Only 10 / 20 idle stamina accepted**: the offer's cost must read as the integer 10 or 20 (anything else, unknown or unreadable is not recognised) and the idle stamina read from the top-right of the claim page must cover it; insufficient, abnormal or non-unique offers are refused and the task stops without clicking claim.
+- **Record before clicking**: each claim registers a local pending record (`ClaimBudget`), marks it dispatched, then clicks claim; it polls for the stamina deduction and the receipt; only a read deduction (balance drop) plus a receipt confirms the claim and settles the record.
+- **Stop when the result is unknown**: no deduction/receipt, a failed state save or a click error stops with "pending record …"; pending unverified records make the next run refuse new claiming until manually checked — no retry, no clearing, no directory workaround.
+- **Quota boundary**: the quota is charged when dispatched; once exhausted the task does not start the next patrol and ends with "claim quota used up"; restarts do not refill it (the persistent ledger is authoritative).
+- **Never buys stamina**: the task never purchases idle stamina or any refill item.
 
-## Stop, focus loss and user takeover
+## Stop, focus loss and user occupation
 
-- On stop, pause, foreground loss or user takeover no new clicks/keys are sent and any held mouse button is released immediately; every key has bounded retries/cooldowns and never auto-repeats indefinitely.
-- Claim clicks, map clicks, reveal keys and the combat lock/left/prompt keys all pass the foreground session's input-ownership checks; the reveal prompt is pressed at most 3 times, and settlement is closed at most 3 times with a 1 s cooldown.
-- Claim clicks use the standard UI click timing: move → hover 0.03 s → re-check → hold 0.08 s → settle 0.06 s.
+- On task stop, pause, game focus loss or user taking over the keyboard/mouse (`_input_guard_check` denies), no new click/key/drag is sent and any held mouse buttons and walking keys are released immediately; long presses/walks have timeouts and cooldowns and never repeat forever.
+- Every key, click, drag, camera turn and walk passes the same `StreetSession(ForegroundSession)` input ownership check; UI clicks (claim, decline, map pick, drag start) use the standard timing: move → hover 0.03s → recheck → hold 0.08s → settle 0.06s.
+- After focus returns, keys held across the focus loss are released; unknown, blank or geometry-abnormal frames never send input.
 
 ## Resolution and verification status
 
-| Profile | Status | Note |
+| Profile | Status | Notes |
 | --- | --- | --- |
-| 2304×1296 (preferred) | **Not verified** | Profile registered, real samples missing, `verified: false`, task refuses to start |
-| 1920×1080 | **Not verified** | Same |
-| 1280×720 | **Not verified** | Same |
-| 16:10 and other non-16:9 | Unsupported | Rejected before any input; never stretched |
+| 1920×1080 (currently enabled) | **Calibrated from upstream real-device assets; not re-verified locally on a real device/MCP** | Four real street HUD templates (AIM/LOCK/EXPOSE/MARK), four combat templates, the stamina/ring/tip-angle algorithms and the patrol-point/map/text OCR coordinates all live in the 1920×1080 reference space; the profile is accepted at start and normalised to 1920×1080 |
+| 2304×1296 (preferred) | **Unverified** | No native sample; `verified: false`, refused at start; 1920×1080 coordinates are not migrated to pretend support |
+| 1280×720 | **Unverified** | No native sample; `verified: false`, refused at start |
+| 16:10 and other aspects | Unsupported | Refused before running, never stretched |
 
-The only verification so far is on **synthetic offline images** (16:9 canvases with drawn UI) for recognition, the state machine, billing, release and combat handoff; synthetic frames do not replace real game screenshots. Enabling a profile requires real 16:9 captures at that resolution for: the street world, all 16 patrol pins, the patrol detail panel's "Fast Travel / Go" button, the travel confirmation button, the three disguised target kinds, the reveal prompt, the combat HUD, victory settlement, defeat settlement, the claim offer (button and "cost N / remaining M idle-stamina" text) and the claim receipt — ideally in day and night scenes — followed by updating the assets and the profile's `verified` flag in `calibration.json`. Until then the profile stays unverified and the task does not start.
+**Known verification limits**: offline tests verify that the real template PNGs load, their matching thresholds, and red/gold ring and tip-angle decisions on synthetic 16:9 canvases (real templates pasted at their real pixel positions into 1920×1080 composites, then rescaled to 2304×1296 / 1280×720 and normalised to show no crash) — not native real full frames. The task flow, map drag/pick, claiming and stop/focus-loss/user-occupation paths are covered by scripted fake sessions. This machine has no project MCP real-device access, so **the task has not yet been run in the real game**: real OCR, real walking/camera turning, real combat and claim receipts remain to be verified on device.
+
+Enabling 2304×1296 or 1280×720 requires native real 16:9 captures (day and night, unobstructed window): the street world with red/gold rings, the patrol map with its 16 icons and side description, the "Fast Travel / Go" button, the three disguise kinds, the expose prompt, the combat HUD, the claim page and receipt; then complete the templates and coordinates and set that profile's `verified` to true in `assets/street_hunt/calibration.json`.
+
+## Assets and provenance
+
+- The 8 PNGs under `assets/street_hunt/templates/` (4 street `sp_auto_street_{aim,lock,expose,mark}_1920x1080_*.png` and 4 combat `sp_auto_fight_*.png`) are 1920×1080 real-device calibrated templates, included byte-for-byte from upstream `ef105d9`; upstream and this repository are both AGPL-3.0-or-later, the licence text is in `assets/street_hunt/LICENSE` and provenance/use are in `assets/street_hunt/README.md`.
+- The algorithms (`street_ui.py`, `street_vision.py`, `marker_vision.py`, `marker_walk.py`, `fight_icon.py`, `turn_rate.py`, `ocr.py`) are ported from the upstream real 1920×1080 logic and adapted to this repository's shared abstractions (`ForegroundSession`, `click_sequence`, `combat_input`, `FrameGeometry`, `ClaimBudget`); no upstream author/repository comment declarations are retained.
 
 ## Known boundaries
 
-- Only the project MCP may be used for real-device verification; this delivery did not run any real-device/MCP verification (no real frames or permissions available), so behaviour is verified by offline tests only.
-- Receipt, victory/defeat and settlement detection depend on Simplified Chinese OCR and template matching; a different UI language or quality preset may fail recognition, in which case the task stops rather than guessing.
-- Combat handoff relies on the shared simplified-combat session and in-game simplified combat / offensive assistance settings; without those in-game options the task cannot guarantee combat behaviour.
+- Only project MCP is allowed for real-device verification; this delivery did no real-device/MCP verification (no real frames or permission), all behaviour is backed by offline tests.
+- Claim receipts, fight results and settlement/combat recognition depend on Simplified Chinese OCR and 1920×1080 templates; different UI language, quality or HUD scale may fail recognition and stop by "stop when unconfirmed".
+- Combat handoff depends on the shared bounty simplified-combat session and auto-battle settings; without in-game simplified combat the task cannot guarantee combat behaviour.
+- Walking, camera turns and coordinate reads depend on actual game movement speed and camera sensitivity; offline tests only cover the logic and key whitelist — on-device sampling is needed.
 
 ## Registration and integration (merged by I1)
 
-This task does not edit shared files directly. Integration must add:
+This task does not edit shared files; the integration step adds:
 
-- `src/config.py` `onetime_tasks`: `['src.tasks.AutoStreetHuntTask', 'AutoStreetHuntTask'],  # one-time task: automatic street werewolf hunt (foreground input)`
-- i18n (`i18n/zh_CN`, `i18n/en_US` `ok.po`/`ok.mo`): task name, description, the 9 config keys and help texts, the 16 patrol-point option labels, config validation messages and log texts.
-- `mkdocs.yml` navigation: `- 自动刷狼人: street-hunt.md` (Chinese) and `- Auto Street Hunt: en/street-hunt.md` (English).
-- Optional README / task overview entries are handled by the integration step.
+- `src/config.py` `onetime_tasks`: `['src.tasks.AutoStreetHuntTask', 'AutoStreetHuntTask'],  # one-time task: automatic street hunt (foreground input)`
+- i18n (`i18n/zh_CN`, `i18n/en_US` `ok.po`/`ok.mo`): task name, description, 9 config keys and help texts, the 16 patrol multi-select option names, config validation errors and log messages.
+- Documentation navigation `mkdocs.yml`: `- 自动刷狼人: street-hunt.md` (Chinese), `- Auto Street Hunt: en/street-hunt.md` (English).
+- Optional task overview / README introduction handled together by the integration step.

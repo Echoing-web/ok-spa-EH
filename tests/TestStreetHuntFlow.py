@@ -1,535 +1,395 @@
-"""State-machine, combat-handoff and default-no-claim tests for N1."""
+"""State-machine tests for the real street hunt flow with scripted fake sessions.
+
+The vision/navigator/combat doubles replace only the screen-reading and input
+boundaries; the flow itself, the claim ledger (ClaimBudget), settings and
+result accounting are the production classes.
+"""
 from __future__ import annotations
 
 import unittest
-from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
 
-import numpy as np
-
-from src.street_hunt.calibration import load_calibration
+from src.pending_charges import PendingChargeError
+from src.street_hunt import street_vision as sv
 from src.street_hunt.claim import StreetClaim
-from src.street_hunt.combat import StreetCombat
-from src.street_hunt.flow import StreetHuntFlow
-from src.street_hunt.model import (
-    ButtonSignal,
-    HuntExit,
-    HuntResult,
-    Observation,
-    REASON_CLAIM_LIMIT,
-    REASON_HUNT_LIMIT,
-    SCREEN_BATTLE,
-    SCREEN_CLAIM_OFFER,
-    SCREEN_CLAIM_RECEIPT,
-    SCREEN_DEFEAT,
-    SCREEN_RESULTS,
-    SCREEN_WORLD,
-    TargetSignal,
-)
-from src.street_hunt.settings import HuntSettings
+from src.street_hunt.flow import EXHAUSTED_REASON, StreetHuntFlow
+from src.street_hunt.model import HuntExit, HuntResult
+from src.street_hunt.settings import parse_hunt_settings
+from src.street_hunt.street_ui import SPOTS
 
-ACTIONS = load_calibration().profile_for(1920, 1080).actions
+WORLD_TOKENS = ("world_plain", "alarmed", "prompt", "battle", "targeted")
+RED_RING = sv.Ring(sv.RED, sv.NEAR, 0.0)
 
 
 class FlowClock:
     def __init__(self):
-        self.value = 0.0
+        self.now = 0.0
 
-    def now(self):
-        return self.value
-
-
-class FlowSession:
-    def __init__(self, clock, frames):
-        self.clock = clock
-        self.frames = list(frames)
-        self.last = self.frames[-1]
-        self.clicks = []
-        self.presses = []
-        self.logs = []
-        self.ensure_calls = 0
-        self.stop_at = None
-        self.raise_click_at = None
-
-    def ensure_running(self):
-        self.ensure_calls += 1
-        if self.stop_at is not None and self.ensure_calls >= self.stop_at:
-            raise HuntExit("任务已停止")
-
-    def screen(self):
-        if self.frames:
-            self.last = self.frames.pop(0)
-        return self.last
-
-    def click(self, x, y):
-        self.logs.append(("click", x, y))
-        if self.raise_click_at == (x, y):
-            raise RuntimeError("input backend failed")
-        self.clicks.append((x, y))
-
-    def press_key(self, name):
-        self.presses.append(name)
-        self.logs.append(("press", name))
-
-    def sleep(self, seconds):
-        self.clock.value += float(seconds)
-
-    def now(self):
-        return self.clock.value
-
-    def log(self, message):
-        self.logs.append(message)
-
-
-class FakeFlowVision:
-    def __init__(self, observations):
-        self.observations = observations
-
-    def observe(self, token):
-        return self.observations.get(token, Observation())
-
-
-class FakeNavigator:
-    def __init__(self):
-        self.points = []
-        self.error = None
-
-    def travel_to(self, point, **kwargs):
-        self.points.append(point)
-        if self.error is not None:
-            raise self.error
-
-
-class FakeCombat:
-    def __init__(self, error=None):
-        self.error = error
-        self.calls = []
-
-    def fight(self, timeout):
-        self.calls.append(timeout)
-        if self.error is not None:
-            raise self.error
+    def __call__(self):
+        return self.now
 
 
 class FlowLedger:
-    def __init__(self, blocked=False):
-        self.blocked_flag = blocked
-        self.events = []
+    def __init__(self):
+        self.blocked = False
         self.records = {}
-        self.next_id = 0
+        self.mark_result = True
+        self.settle_result = True
+        self.n = 0
 
     def snapshot(self):
-        return SimpleNamespace(
-            blocked=self.blocked_flag,
-            blocked_for=lambda group: self.blocked_flag,
-        )
+        return SimpleNamespace(blocked=self.blocked, blocked_for=lambda group: self.blocked)
 
     def begin(self, kind, *, task="", detail=None, group=None):
-        self.events.append(("begin", kind))
-        self.next_id += 1
-        record_id = f"r{self.next_id}"
-        self.records[record_id] = "prepared"
-        return {"id": record_id}
+        self.n += 1
+        rid = f"r{self.n}"
+        self.records[rid] = "prepared"
+        return {"id": rid}
 
-    def mark_dispatched(self, record_id, *, now=None):
-        self.events.append(("mark_dispatched", record_id))
-        self.records[record_id] = "dispatched"
+    def mark_dispatched(self, rid, *, now=None):
+        if self.mark_result:
+            self.records[rid] = "dispatched"
+        return self.mark_result
+
+    def settle(self, rid, *, now=None):
+        if self.settle_result:
+            self.records[rid] = "settled"
+        return self.settle_result
+
+    def withdraw(self, rid, *, now=None):
+        self.records.pop(rid, None)
         return True
 
-    def settle(self, record_id, *, now=None):
-        self.events.append(("settle", record_id))
-        self.records[record_id] = "settled"
+
+class FlowSession:
+    """Scripted screen + input journal.
+
+    ``world_plain`` (sweep) -> ``alarmed`` -> activity_keys -> ``prompt`` ->
+    click_mouse(expose) -> ``battle`` -> combat -> ``results`` -> ``world``.
+    When a claim offer is shown, clicking the claim/give-up points switches to
+    ``claim_clicked`` / ``world``.
+    """
+
+    def __init__(self, clock, *, start="world_plain", apperance=True, stop_after=None):
+        self.clock = clock
+        self.mode = start
+        self.events = []
+        self.screens = 0
+        self.guards = 0
+        self.stop_after = stop_after
+        self.result_calls = 0
+        self.claim_point = (1000, 700)
+        self.give_up_point = (1100, 700)
+
+    def now(self):
+        return self.clock.now
+
+    def sleep(self, seconds):
+        self.clock.now += float(seconds)
+        self.events.append(("sleep", round(float(seconds), 3)))
+
+    def check_input(self):
+        self.guards += 1
+        if self.stop_after is not None and self.guards > self.stop_after:
+            raise HuntExit("任务已停止")
+
+    def screen(self):
+        self.screens += 1
+        mode = self.mode
+        if mode == "claim_clicked":
+            self.mode = "world"
+            return "claim_receipt"
+        if mode == "results":
+            self.result_calls += 1
+            if self.result_calls >= 2:
+                self.mode = "world"
+                return "world"
+            return "results"
+        return mode
+
+    def view_turn(self, units, guard, observing=False):
+        guard()
+        self.events.append(("view_turn", units, observing))
+        if self.mode == "world_plain":
+            self.mode = "alarmed"
+
+    def activity_keys(self, keys, seconds, guard):
+        guard()
+        self.events.append(("activity_keys", tuple(keys), seconds))
+        if self.mode == "alarmed":
+            self.mode = "prompt"
+
+    def click_mouse(self, key, guard, seconds=0.08):
+        guard()
+        self.events.append(("click_mouse", key))
+        if key == "left" and self.mode == "prompt":
+            self.mode = "battle"
+
+    def click(self, x, y):
+        self.events.append(("click", x, y))
+        if (x, y) == self.claim_point:
+            self.mode = "claim_clicked"
+        elif (x, y) == self.give_up_point:
+            self.mode = "world"
+
+    def mouse_held(self, key, guard):
+        session = self
+        class _Ctx:
+            def __enter__(self_inner):
+                guard()
+                session.events.append(("held", key))
+            def __exit__(self_inner, *exc):
+                return False
+        return _Ctx()
+
+
+class FakeVision:
+    def __init__(self):
+        self.task = None
+        self.purse = 50
+
+    def page(self, frame):
+        if frame in WORLD_TOKENS:
+            return "world"
+        return None if frame == "unknown" else frame
+
+    def alarmed(self, frame):
+        return frame in ("alarmed", "prompt")
+
+    def ring(self, frame):
+        return RED_RING if frame in ("alarmed", "prompt") else None
+
+    def watching(self, frame):
+        return None
+
+    def can_expose(self, frame):
+        return frame == "prompt"
+
+    def targeted(self, frame):
+        return frame == "targeted"
+
+    def fight_visible(self, frame):
+        return frame == "battle"
+
+    def marker(self, frame):
+        return None
+
+    def reference(self, frame):
+        return frame
+
+    def offer(self, frame):
+        return (20, (1000, 700)) if frame == "claim" else None
+
+    def give_up(self, frame):
+        return (1100, 700) if frame == "claim" else None
+
+    def balance(self, frame, area=None):
+        return self.purse if frame in ("claim", "claim_unknown") else None
+
+    def receipt(self, frame, coins):
+        return frame == "claim_receipt" and int(coins) == 20000
+
+
+class FakeNavigator:
+    def __init__(self, session, balance=50):
+        self.session = session
+        self.balance = balance
+        self.events = []
+
+    def ensure_balance(self):
+        self.events.append("ensure_balance")
+        return self.balance
+
+    def open_map(self):
+        self.session.check_input()
+        self.events.append("open_map")
+        return (SPOTS[0], self.balance)
+
+    def select(self, here, goal):
+        self.session.check_input()
+        self.events.append(("select", str(goal)))
+
+    def depart(self, goal):
+        self.session.check_input()
+        self.events.append(("depart", str(goal)))
+
+    def home(self):
+        self.session.check_input()
+        self.events.append("home")
+
+
+class FakeCombat:
+    def __init__(self, session, next_mode="results"):
+        self.session = session
+        self.next_mode = next_mode
+        self.calls = 0
+
+    def fight(self, timeout):
+        self.calls += 1
+        self.session.events.append(("fight", timeout))
+        self.session.mode = self.next_mode
         return True
 
-    def withdraw(self, record_id, *, now=None):
-        self.events.append(("withdraw", record_id))
-        self.records.pop(record_id, None)
-        return True
 
-
-OBSERVATIONS = {
-    "world": Observation(screen=SCREEN_WORLD),
-    "target_world": Observation(
-        screen=SCREEN_WORLD,
-        target=TargetSignal(960, 540, "werewolf", 0.97),
-    ),
-    "banshee_world": Observation(
-        screen=SCREEN_WORLD,
-        target=TargetSignal(800, 400, "banshee", 0.91),
-    ),
-    "prompt": Observation(screen=SCREEN_WORLD, expose_prompt=True),
-    "battle": Observation(screen=SCREEN_BATTLE),
-    "results": Observation(screen=SCREEN_RESULTS),
-    "defeat": Observation(screen=SCREEN_DEFEAT),
-    "receipt": Observation(screen=SCREEN_CLAIM_RECEIPT),
-    "claim20": Observation(
-        screen=SCREEN_CLAIM_OFFER,
-        claim_button=ButtonSignal(1100, 800, 0.99),
-        claim_cost=20,
-        idle_remaining=45,
-    ),
-    "claim10_exact": Observation(
-        screen=SCREEN_CLAIM_OFFER,
-        claim_button=ButtonSignal(1100, 800),
-        claim_cost=10,
-        idle_remaining=10,
-    ),
-    "claim30": Observation(
-        screen=SCREEN_CLAIM_OFFER,
-        claim_button=ButtonSignal(1100, 800),
-        claim_cost=30,
-        idle_remaining=100,
-    ),
-    "claim10_none": Observation(
-        screen=SCREEN_CLAIM_OFFER,
-        claim_button=ButtonSignal(1100, 800),
-        claim_cost=10,
-        idle_remaining=None,
-    ),
-    "claim20_low": Observation(
-        screen=SCREEN_CLAIM_OFFER,
-        claim_button=ButtonSignal(1100, 800),
-        claim_cost=20,
-        idle_remaining=10,
-    ),
-    "claim20_nobutton": Observation(
-        screen=SCREEN_CLAIM_OFFER,
-        claim_button=None,
-        claim_cost=20,
-        idle_remaining=45,
-    ),
-}
-
-
-class FlowHarness:
-    def __init__(self, frames, *, settings=None, claim_limit=0, claim_rewards=False,
-                 ledger=None, combat_error=None):
-        self.clock = FlowClock()
-        self.session = FlowSession(self.clock, frames)
-        self.vision = FakeFlowVision(OBSERVATIONS)
-        self.nav = FakeNavigator()
-        self.combat = FakeCombat(combat_error)
-        self.ledger = ledger
-        self.settings = settings or HuntSettings(
-            hunt_limit=1,
-            patrol_points=(3,),
-            claim_rewards=claim_rewards,
-            claim_limit=claim_limit,
-            search_seconds=1.0,
-            expose_seconds=0.5,
-            combat_timeout=30.0,
-            settle_seconds=1.0,
-            poll_seconds=0.25,
-        )
-        self.claim = None
-        if claim_rewards:
-            self.claim = StreetClaim(
-                SimpleNamespace(name="AutoStreetHuntTask"), claim_limit,
-                ledger=ledger if ledger is not None else FlowLedger(),
-            )
-        self.flow = StreetHuntFlow(
-            self.session, self.vision, self.nav, self.combat, self.claim,
-            self.settings, ACTIONS, clock=self.clock.now,
-        )
+def make_settings(**overrides):
+    base = {
+        "Hunts Per Run": 1,
+        "Patrol Points": [1],
+        "Search Window (seconds)": 1.0,
+        "Expose Timeout (seconds)": 3.0,
+        "Combat Timeout (seconds)": 10.0,
+        "Settlement Timeout (seconds)": 5.0,
+        "Street Hunt Poll Interval (seconds)": 0.05,
+    }
+    base.update(overrides)
+    return parse_hunt_settings(base)
 
 
 class TestStreetHuntFlow(unittest.TestCase):
-    def test_world_target_prompt_battle_settlement_returns_to_hunt_limit(self):
-        h = FlowHarness(
-            ["target_world", "prompt", "battle", "results", "results", "world"],
-        )
-        result = h.flow.run()
-        self.assertEqual(result, HuntResult(1, 0, REASON_HUNT_LIMIT))
-        self.assertEqual(h.nav.points, [3])
-        self.assertEqual(h.session.clicks, [(960, 540)])
-        self.assertEqual(h.session.presses, [ACTIONS.expose, "esc"])
-        self.assertEqual(h.session.presses[0], "f")
-        self.assertEqual(h.session.presses[1], "esc")
-        self.assertEqual(h.combat.calls, [30.0])
-        self.assertEqual(h.flow.caught, 1)
-        self.assertTrue(any("揭发" in str(e) for e in h.session.logs))
-        self.assertEqual(h.claim, None)
+    def _build(self, *, start="world_plain", settings=None, claim_limit=None, ledger=None,
+               balance=50, next_mode="results", stop_after=None, purse=50):
+        clock = FlowClock()
+        session = FlowSession(clock, start=start, stop_after=stop_after)
+        vision = FakeVision()
+        vision.purse = purse
+        navigator = FakeNavigator(session, balance)
+        combat = FakeCombat(session, next_mode)
+        if settings is None:
+            settings = make_settings(**(
+                {"Claim Rewards": True, "Claim Limit": claim_limit}
+                if claim_limit is not None else {}
+            ))
+        claim = StreetClaim("task", claim_limit, ledger=ledger) if claim_limit is not None else None
+        flow = StreetHuntFlow(session, vision, navigator, combat, claim, settings,
+                              SimpleNamespace(observe="right", expose="left"), clock=clock)
+        return flow, session, vision, navigator, combat, claim
 
-    def test_claim_disabled_by_default_never_clicks_claim_button(self):
-        h = FlowHarness(
-            ["target_world", "prompt", "battle", "claim20", "claim20", "world"],
-            claim_rewards=False,
-        )
-        result = h.flow.run()
-        self.assertEqual(result, HuntResult(1, 0, REASON_HUNT_LIMIT))
-        self.assertNotIn((1100, 800), h.session.clicks)
-        self.assertEqual(h.session.clicks, [(960, 540)])
-        self.assertEqual(h.session.presses, ["f", "esc"])
-        self.assertIsNone(h.flow.claim)
+    def test_default_hunt_reaches_battle_and_never_claims(self):
+        flow, session, vision, nav, combat, _ = self._build()
+        result = flow.run()
+        self.assertEqual((result.caught, result.claims, result.visited), (1, 0, 1))
+        self.assertEqual(combat.calls, 1)
+        keys = [e for e in session.events if e[0] in ("click", "click_mouse")]
+        self.assertEqual(keys, [("click_mouse", "left")])
+        self.assertIn("home", nav.events)
+        self.assertNotIn("ensure_balance", nav.events)
 
-    def test_battle_without_prompt_still_hands_to_combat(self):
-        h = FlowHarness(["target_world", "battle", "results", "results", "world"])
-        result = h.flow.run()
-        self.assertEqual(result.caught, 1)
-        self.assertEqual(h.session.presses, ["esc"])
-        self.assertEqual(h.combat.calls, [30.0])
+    def test_claim_disabled_by_default_declines_offer_and_never_registers(self):
+        flow, session, vision, nav, combat, _ = self._build(next_mode="claim")
+        result = flow.run()
+        self.assertEqual((result.caught, result.claims), (1, 0))
+        self.assertIn(("click", 1100, 700), session.events)
+        self.assertNotIn(("click", 1000, 700), session.events)
 
-    def test_patrol_points_rotate_and_stop_at_hunt_limit(self):
-        settings = HuntSettings(
-            hunt_limit=2, patrol_points=(4, 7), search_seconds=1.0, expose_seconds=0.5,
-            combat_timeout=30.0, settle_seconds=1.0, poll_seconds=0.25,
-        )
-        h = FlowHarness(
-            ["target_world", "prompt", "battle", "results", "world",
-             "banshee_world", "prompt", "battle", "results", "world"],
-            settings=settings,
-        )
-        result = h.flow.run()
-        self.assertEqual(result, HuntResult(2, 0, REASON_HUNT_LIMIT))
-        self.assertEqual(h.nav.points, [4, 7])
-        self.assertEqual(h.session.clicks, [(960, 540), (800, 400)])
-        self.assertEqual(h.flow.caught, 2)
+    def test_claim_20_within_balance_dispatch_then_receipt(self):
+        ledger = FlowLedger()
+        flow, session, vision, nav, combat, claim = self._build(
+            next_mode="claim", claim_limit=1, ledger=ledger, balance=50)
+        result = flow.run()
+        self.assertEqual((result.caught, result.claims), (1, 1))
+        self.assertEqual(ledger.n, 1)
+        self.assertEqual(claim.confirmed, 1)
+        self.assertIsNone(claim.pending)
+        self.assertEqual(ledger.records["r1"], "settled")
+        self.assertIn(("click", 1000, 700), session.events)
+        self.assertNotIn(("click", 1100, 700), session.events)
 
-    def test_default_all_16_points_when_not_selected(self):
-        self.assertEqual(HuntSettings().resolved_patrol_points, tuple(range(1, 17)))
-        settings = HuntSettings(hunt_limit=1, patrol_points=(), search_seconds=0.5,
-                                expose_seconds=0.5, settle_seconds=0.5, poll_seconds=0.25)
-        h = FlowHarness(["target_world", "prompt", "battle", "results", "world"],
-                        settings=settings)
-        h.flow.run()
-        self.assertEqual(h.nav.points, [1])
+    def test_claim_missing_receipt_leaves_pending_and_stops(self):
+        ledger = FlowLedger()
+        flow, session, vision, nav, combat, claim = self._build(
+            next_mode="claim", claim_limit=1, ledger=ledger, balance=50)
+        # The spent balance is never decremented and the receipt never appears.
+        vision.receipt = lambda frame, coins: False
+        session.claim_point = (-1, -1)
+        with self.assertRaises(HuntExit) as ctx:
+            flow.run()
+        self.assertIn("待核记录", str(ctx.exception))
+        self.assertIn("r1", str(ctx.exception))
+        self.assertEqual(claim.pending, "r1")
+        self.assertEqual(claim.confirmed, 0)
+        self.assertEqual(ledger.records["r1"], "dispatched")
 
-    def test_empty_round_across_all_selected_points_stops(self):
-        settings = HuntSettings(
-            hunt_limit=3, patrol_points=(1, 2), search_seconds=1.0, expose_seconds=0.5,
-            settle_seconds=1.0, poll_seconds=0.25,
-        )
-        h = FlowHarness(["world"], settings=settings)
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("一轮巡逻结束", str(caught.exception))
-        self.assertEqual(h.nav.points, [1, 2])
-        self.assertEqual(h.session.clicks, [])
-        self.assertEqual(h.session.presses, [])
-        self.assertEqual(h.combat.calls, [])
+    def test_claim_rejected_when_balance_insufficient_never_clicks_claim(self):
+        flow, session, vision, nav, combat, claim = self._build(
+            next_mode="claim", claim_limit=1, ledger=FlowLedger(), balance=15, purse=15)
+        with self.assertRaises(HuntExit) as ctx:
+            flow.run()
+        self.assertIn("不足", str(ctx.exception))
+        self.assertNotIn(("click", 1000, 700), session.events)
+        self.assertEqual(claim.confirmed, 0)
 
-    def test_unknown_frames_never_send_input(self):
-        settings = HuntSettings(
-            hunt_limit=2, patrol_points=(5,), search_seconds=1.0, expose_seconds=0.5,
-            settle_seconds=1.0, poll_seconds=0.25,
-        )
-        h = FlowHarness(["blank"], settings=settings)
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("未发现可揭发的目标", str(caught.exception))
-        self.assertEqual(h.session.clicks, [])
-        self.assertEqual(h.session.presses, [])
-        self.assertEqual(h.combat.calls, [])
-
-    def test_expose_prompt_retries_are_bounded(self):
-        h = FlowHarness(["target_world"] + ["prompt"] * 20)
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("多次揭发后仍未进入战斗", str(caught.exception))
-        self.assertEqual(h.session.clicks, [(960, 540)])
-        self.assertEqual(h.session.presses, ["f", "f", "f"])
-        self.assertEqual(h.combat.calls, [])
-
-    def test_no_prompt_or_battle_after_click_times_out(self):
-        h = FlowHarness(["target_world"] + ["world"] * 20)
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("未出现揭发提示或未进入战斗", str(caught.exception))
-        self.assertEqual(h.session.clicks, [(960, 540)])
-        self.assertEqual(h.session.presses, [])
-        self.assertEqual(h.combat.calls, [])
-
-    def test_defeat_stops_without_claiming_or_counting(self):
-        h = FlowHarness(["target_world", "prompt", "battle", "defeat", "defeat"])
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("战斗失败", str(caught.exception))
-        self.assertEqual(h.flow.caught, 0)
-        self.assertEqual(h.session.clicks, [(960, 540)])
-        self.assertEqual(h.session.presses, ["f"])
-
-    def test_missing_settlement_times_out(self):
-        h = FlowHarness(["target_world", "prompt", "battle", "world", "world"])
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("未识别到结算或领奖界面", str(caught.exception))
-        self.assertEqual(h.combat.calls, [30.0])
-
-    def test_settlement_that_never_returns_to_world_stops_after_bounded_closes(self):
-        h = FlowHarness(["target_world", "prompt", "battle", "results", "results"])
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("关闭结算界面后未回到街巷场景", str(caught.exception))
-        # 1.0 s settle window with a 1.0 s close cooldown: Esc at t=0 and t=1.0.
-        self.assertEqual(h.session.presses.count("esc"), 2)
-        self.assertEqual(h.session.clicks, [(960, 540)])
-
-    def test_combat_error_propagates_and_stops_flow(self):
-        h = FlowHarness(
-            ["target_world", "prompt", "battle", "results", "world"],
-            combat_error=HuntExit("战斗超过时限，已停止并松开鼠标。"),
-        )
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("战斗超过时限", str(caught.exception))
-        self.assertEqual(h.flow.caught, 0)
-
-    def test_navigation_error_propagates_without_input(self):
-        h = FlowHarness(["world"])
-        h.nav.error = HuntExit("未识别到巡逻点标记")
+    def test_preflight_pending_ledger_blocks_before_navigation(self):
+        ledger = FlowLedger()
+        ledger.blocked = True
+        flow, session, vision, nav, combat, claim = self._build(
+            claim_limit=1, ledger=ledger, balance=50)
         with self.assertRaises(HuntExit):
-            h.flow.run()
-        self.assertEqual(h.session.clicks, [])
-        self.assertEqual(h.session.presses, [])
+            flow.run()
+        self.assertEqual(session.events, [])
+        self.assertEqual(nav.events, [])
+
+    def test_claim_limit_exhausted_stops_before_next_patrol(self):
+        ledger = FlowLedger()
+        settings = make_settings(**{"Hunts Per Run": 3, "Patrol Points": [1, 2, 3],
+                                    "Claim Rewards": True, "Claim Limit": 1})
+        flow, session, vision, nav, combat, claim = self._build(
+            start="world_plain", settings=settings, claim_limit=1, ledger=ledger, balance=50,
+            next_mode="claim")
+        # After the confirmed claim the quota is used up: stop before the next patrol.
+        result = flow.run()
+        self.assertEqual(claim.confirmed, 1)
+        self.assertEqual(result.reason, EXHAUSTED_REASON)
+        self.assertEqual(result.claims, 1)
+        self.assertEqual([e for e in nav.events if isinstance(e, tuple) and e[0] == "select"],
+                         [("select", str(SPOTS[0]))])
+
+    def test_hunt_limit_one_visits_only_first_patrol(self):
+        settings = make_settings(**{"Hunts Per Run": 1, "Patrol Points": [1, 2, 3]})
+        flow, session, vision, nav, combat, _ = self._build(settings=settings)
+        result = flow.run()
+        self.assertEqual(result.caught, 1)
+        selects = [e for e in nav.events if isinstance(e, tuple) and e[0] == "select"]
+        self.assertEqual(selects, [("select", str(SPOTS[0]))])
+        self.assertIn("已抓够 1 次", result.reason)
+
+    def test_unknown_frames_never_send_any_input(self):
+        flow, session, vision, nav, combat, _ = self._build(start="unknown")
+        result = flow.run()
+        self.assertEqual(result.caught, 0)
+        self.assertGreaterEqual(result.skipped, 1)
+        kinds = {e[0] for e in session.events}
+        self.assertTrue(kinds <= {"sleep"}, kinds)
+        self.assertEqual(combat.calls, 0)
 
     def test_stop_during_search_stops_and_sends_nothing(self):
-        settings = HuntSettings(
-            hunt_limit=1, patrol_points=(1,), search_seconds=10.0, poll_seconds=0.25,
-        )
-        h = FlowHarness(["world"], settings=settings)
-        h.session.stop_at = 4  # navigation guard calls... then search observe guard
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("已停止", str(caught.exception))
-        self.assertEqual(h.session.clicks, [])
-        self.assertEqual(h.session.presses, [])
+        flow, session, vision, nav, combat, _ = self._build(start="unknown", stop_after=3)
+        with self.assertRaises(HuntExit):
+            flow.run()
+        kinds = {e[0] for e in session.events}
+        self.assertTrue(kinds <= {"sleep"}, kinds)
 
-    def test_claim_limit_reached_stops_before_next_patrol(self):
-        settings = HuntSettings(
-            hunt_limit=3, patrol_points=(1, 2), claim_rewards=True, claim_limit=1,
-            search_seconds=1.0, expose_seconds=0.5, combat_timeout=30.0,
-            settle_seconds=1.0, poll_seconds=0.25,
-        )
-        ledger = FlowLedger()
-        h = FlowHarness(
-            ["target_world", "prompt", "battle", "claim10_exact", "receipt", "world",
-             "target_world"],
-            settings=settings, claim_rewards=True, claim_limit=1, ledger=ledger,
-        )
-        result = h.flow.run()
-        self.assertEqual(result, HuntResult(1, 1, REASON_CLAIM_LIMIT))
-        self.assertIn("领奖次数已用完", result.message())
-        self.assertEqual(h.nav.points, [1])
-        self.assertEqual(h.session.clicks, [(960, 540), (1100, 800)])
-        self.assertEqual(h.claim.confirmed, 1)
-        self.assertEqual(h.claim.remaining, 0)
-        self.assertEqual(ledger.records["r1"], "settled")
-        self.assertEqual(
-            [e[0] for e in ledger.events],
-            ["begin", "mark_dispatched", "settle"],
-        )
-        self.assertEqual(h.flow.caught, 1)
+    def test_settlement_timeout_raises_when_never_returning_to_world(self):
+        flow, session, vision, nav, combat, _ = self._build(next_mode="results")
+        session.result_calls = 0
+        original = session.screen
 
-    def test_claim_20_within_balance_dispatches_before_click(self):
-        settings = HuntSettings(
-            hunt_limit=1, patrol_points=(3,), claim_rewards=True, claim_limit=2,
-            search_seconds=1.0, expose_seconds=0.5, combat_timeout=30.0,
-            settle_seconds=1.0, poll_seconds=0.25,
-        )
-        ledger = FlowLedger()
-        h = FlowHarness(
-            ["target_world", "prompt", "battle", "claim20", "receipt", "receipt", "world"],
-            settings=settings, claim_rewards=True, claim_limit=2, ledger=ledger,
-        )
-        result = h.flow.run()
-        self.assertEqual(result, HuntResult(1, 1, REASON_HUNT_LIMIT))
-        self.assertEqual(h.session.clicks, [(960, 540), (1100, 800)])
-        self.assertEqual(h.session.presses, ["f", "esc"])
-        self.assertEqual(h.claim.remaining, 1)
-        self.assertEqual(h.claim.limit, 2)
-        self.assertIsNone(h.claim.pending)
-        self.assertTrue(any("消耗 20 空闲行程" in str(e) for e in h.session.logs))
-        self.assertTrue(any("剩余 45" in str(e) for e in h.session.logs))
-        # The ledger mark happened before the claim click was recorded.
-        click_index = next(i for i, e in enumerate(h.session.logs)
-                           if isinstance(e, tuple) and e[:2] == ("click", 1100))
-        self.assertEqual([e[0] for e in ledger.events][:2], ["begin", "mark_dispatched"])
-        self.assertEqual(h.session.clicks.count((1100, 800)), 1)
-        self.assertGreater(click_index, -1)
+        def stuck():
+            if session.mode == "results":
+                session.screens += 1
+                return "results"
+            return original()
+        session.screen = stuck
+        with self.assertRaises(HuntExit):
+            flow.run()
 
-    def test_claim_cost_30_is_refused_without_click_or_ledger_record(self):
-        h = FlowHarness(
-            ["target_world", "prompt", "battle", "claim30", "receipt", "world"],
-            claim_rewards=True, claim_limit=2, ledger=FlowLedger(),
-        )
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("只支持 10 或 20 空闲行程", str(caught.exception))
-        self.assertEqual(h.session.clicks, [(960, 540)])
-        self.assertEqual(h.ledger.events, [])
-        self.assertEqual(h.claim.remaining, 2)
-        self.assertIsNone(h.claim.pending)
-
-    def test_claim_with_unknown_balance_or_insufficient_balance_is_refused(self):
-        for token, expected in (("claim10_none", "未识别到剩余空闲行程"),
-                                ("claim20_low", "不足以支付")):
-            with self.subTest(token=token):
-                h = FlowHarness(
-                    ["target_world", "prompt", "battle", token, "receipt"],
-                    claim_rewards=True, claim_limit=1, ledger=FlowLedger(),
-                )
-                with self.assertRaises(HuntExit) as caught:
-                    h.flow.run()
-                self.assertIn(expected, str(caught.exception))
-                self.assertEqual(h.session.clicks, [(960, 540)])
-                self.assertEqual(h.ledger.events, [])
-                self.assertEqual(h.claim.remaining, 1)
-
-    def test_claim_without_button_is_refused(self):
-        h = FlowHarness(
-            ["target_world", "prompt", "battle", "claim20_nobutton", "receipt"],
-            claim_rewards=True, claim_limit=1, ledger=FlowLedger(),
-        )
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("未识别到领取按钮", str(caught.exception))
-        self.assertEqual(h.session.clicks, [(960, 540)])
-        self.assertEqual(h.ledger.events, [])
-        self.assertEqual(h.claim.remaining, 1)
-
-    def test_missing_receipt_leaves_pending_record_and_stops(self):
-        h = FlowHarness(
-            ["target_world", "prompt", "battle", "claim20", "world"],
-            claim_rewards=True, claim_limit=1, ledger=FlowLedger(),
-        )
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        message = str(caught.exception)
-        self.assertIn("未识别到领奖到账回执", message)
-        self.assertIn("请核对待核记录 r1", message)
-        self.assertEqual(h.claim.pending, "r1")
-        self.assertEqual(h.claim.confirmed, 0)
-        self.assertEqual(h.claim.remaining, 0)
-        self.assertEqual(h.ledger.records["r1"], "dispatched")
-        self.assertEqual(h.session.clicks, [(960, 540), (1100, 800)])
-
-    def test_claim_click_error_leaves_pending_and_stops(self):
-        h = FlowHarness(
-            ["target_world", "prompt", "battle", "claim20", "receipt", "world"],
-            claim_rewards=True, claim_limit=1, ledger=FlowLedger(),
-        )
-        h.session.raise_click_at = (1100, 800)
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        message = str(caught.exception)
-        self.assertIn("input backend failed", message)
-        self.assertIn("请核对待核记录 r1", message)
-        self.assertEqual(h.claim.pending, "r1")
-        self.assertEqual(h.claim.confirmed, 0)
-        self.assertEqual(h.claim.remaining, 0)
-
-    def test_preflight_blocks_run_before_any_navigation_when_ledger_pending(self):
-        h = FlowHarness(
-            ["target_world"], claim_rewards=True, claim_limit=1,
-            ledger=FlowLedger(blocked=True),
-        )
-        with self.assertRaises(HuntExit) as caught:
-            h.flow.run()
-        self.assertIn("不启动新的领奖任务", str(caught.exception))
-        self.assertEqual(h.nav.points, [])
-        self.assertEqual(h.session.clicks, [])
-        self.assertEqual(h.session.presses, [])
+    def test_navigation_failure_propagates_without_combat(self):
+        flow, session, vision, nav, combat, _ = self._build()
+        def fail(here, goal):
+            raise HuntExit("巡逻点无法打开")
+        nav.select = fail
+        with self.assertRaises(HuntExit):
+            flow.run()
+        self.assertEqual(combat.calls, 0)
 
 
 if __name__ == "__main__":

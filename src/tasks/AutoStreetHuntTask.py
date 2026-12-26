@@ -168,7 +168,7 @@ class AutoStreetHuntTask(ForegroundGuard, MyBaseTask):
             combat = StreetCombat(session, clock=session.now)
             flow = StreetHuntFlow(
                 session, vision, navigator, combat, claim, settings, profile.actions,
-                clock=session.now,
+                clock=session.now, task=self,
             )
             result = flow.run()
             if claim is not None:

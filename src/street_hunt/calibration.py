@@ -1,9 +1,10 @@
-"""Resolution calibration table for the street werewolf hunt.
+"""Resolution/action calibration table for the real street hunt.
 
-Only profiles listed here are accepted.  A profile with ``verified: false``
-fails closed before any input: there are no real 16:9 screenshots of the
-street hunt in this repository or the read-only upstream reference, so all
-three shipped profiles stay unverified until real samples are captured.
+The four glyph templates are native 1920x1080 reference captures shipped under
+``assets/street_hunt/templates`` (AGPL-3.0-or-later, see the licence note next
+to the assets).  Only the 1920x1080 profile has those native samples; the
+2304x1296 and 1280x720 profiles stay unverified and fail closed before any
+input.
 """
 from __future__ import annotations
 
@@ -12,10 +13,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Mapping, Optional, Tuple
 
-from .model import ALL_PATROL_POINTS, HuntExit, SCREEN_BATTLE, SCREEN_CLAIM_OFFER, \
-    SCREEN_CLAIM_RECEIPT, SCREEN_DEFEAT, SCREEN_RESULTS, SCREEN_WORLD
+from .model import HuntExit
 
 ASSET_ROOT = Path(__file__).resolve().parents[2] / "assets" / "street_hunt"
+TEMPLATE_ROOT = ASSET_ROOT / "templates"
 CALIBRATION_FILE = ASSET_ROOT / "calibration.json"
 ASPECT = "16:9"
 EXPECTED_PROFILES: Tuple[Tuple[int, int], ...] = (
@@ -24,34 +25,14 @@ EXPECTED_PROFILES: Tuple[Tuple[int, int], ...] = (
     (1280, 720),
 )
 
-SCREEN_TEMPLATES: Dict[str, str] = {
-    SCREEN_WORLD: "screen_world",
-    SCREEN_BATTLE: "screen_battle",
-    SCREEN_DEFEAT: "screen_defeat",
-    SCREEN_RESULTS: "screen_results",
-    SCREEN_CLAIM_OFFER: "screen_claim_offer",
-    SCREEN_CLAIM_RECEIPT: "screen_claim_receipt",
+# The four real glyph templates used by street_vision.py (same 1920x1080 space).
+STREET_TEMPLATES: Dict[str, str] = {
+    "aim": "sp_auto_street_aim_1920x1080_937_24.png",
+    "lock": "sp_auto_street_lock_1920x1080_929_27.png",
+    "expose": "sp_auto_street_expose_1920x1080_922_900.png",
+    "mark": "sp_auto_street_mark_1920x1080_948_392.png",
 }
-TARGET_TEMPLATES: Dict[str, str] = {
-    "werewolf": "target_werewolf",
-    "corpse": "target_corpse",
-    "banshee": "target_banshee",
-}
-BUTTON_CLAIM_TEMPLATE = "button_claim"
-PROMPT_EXPOSE_TEMPLATE = "prompt_expose"
-
-
-def patrol_template(point: int) -> str:
-    return f"patrol_{int(point):02d}"
-
-
-PATROL_TEMPLATES: Tuple[str, ...] = tuple(patrol_template(p) for p in ALL_PATROL_POINTS)
-REQUIRED_TEMPLATES: Tuple[str, ...] = (
-    tuple(SCREEN_TEMPLATES.values())
-    + tuple(TARGET_TEMPLATES.values())
-    + (BUTTON_CLAIM_TEMPLATE, PROMPT_EXPOSE_TEMPLATE)
-    + PATROL_TEMPLATES
-)
+REQUIRED_TEMPLATES: Tuple[str, ...] = tuple(STREET_TEMPLATES)
 
 
 class CalibrationError(RuntimeError):
@@ -60,14 +41,22 @@ class CalibrationError(RuntimeError):
 
 @dataclass(frozen=True)
 class ActionBindings:
-    """Inputs used by the hunt state machine (calibrated per game build)."""
+    """Inputs sent by the hunt, in ok-script key names."""
 
-    open_map: str = "m"
-    expose: str = "f"
-    close_settlement: str = "esc"
+    back: str = "esc"
+    walk_forward: str = "w"
+    walk_back: str = "s"
+    strafe_left: str = "a"
+    strafe_right: str = "d"
+    interact: str = "f"
+    observe: str = "right"
+    expose: str = "left"
 
     def validate(self) -> None:
-        for name in ("open_map", "expose", "close_settlement"):
+        for name in (
+            "back", "walk_forward", "walk_back", "strafe_left", "strafe_right",
+            "interact", "observe", "expose",
+        ):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise CalibrationError(f"动作绑定 {name} 必须是非空的按键名。")
@@ -81,11 +70,11 @@ class ProfileSpec:
     verified: bool
     preferred: bool
     actions: ActionBindings = field(default_factory=ActionBindings)
-    templates: Mapping[str, str] = field(default_factory=dict)
+    templates: Mapping[str, str] = field(default_factory=lambda: dict(STREET_TEMPLATES))
 
     @property
     def template_dir(self) -> Path:
-        return ASSET_ROOT / self.name
+        return TEMPLATE_ROOT
 
     def missing_template_keys(self) -> Tuple[str, ...]:
         return tuple(key for key in REQUIRED_TEMPLATES if key not in self.templates)
@@ -127,19 +116,27 @@ def _parse_profile(entry: object) -> ProfileSpec:
     raw_actions = entry.get("actions") or {}
     if not isinstance(raw_actions, Mapping):
         raise CalibrationError(f"标定档 {width}x{height} 的 actions 必须是对象。")
-    unknown = set(raw_actions) - {"open_map", "expose", "close_settlement"}
+    action_fields = (
+        "back", "walk_forward", "walk_back", "strafe_left", "strafe_right",
+        "interact", "observe", "expose",
+    )
+    unknown = set(raw_actions) - set(action_fields)
     if unknown:
         raise CalibrationError(f"标定档 {width}x{height} 含未知动作绑定：{sorted(unknown)}")
-    actions = ActionBindings(
-        open_map=str(raw_actions.get("open_map", "m")),
-        expose=str(raw_actions.get("expose", "f")),
-        close_settlement=str(raw_actions.get("close_settlement", "esc")),
-    )
+    defaults = ActionBindings()
+    actions = ActionBindings(**{
+        name: str(raw_actions.get(name, getattr(defaults, name)))
+        for name in action_fields
+    })
     actions.validate()
-    raw_templates = entry.get("templates") or {}
-    if not isinstance(raw_templates, Mapping):
-        raise CalibrationError(f"标定档 {width}x{height} 的 templates 必须是对象。")
-    templates = {str(key): str(value) for key, value in raw_templates.items()}
+    if "templates" in entry:
+        raw_templates = entry["templates"]
+        if not isinstance(raw_templates, Mapping):
+            raise CalibrationError(f"标定档 {width}x{height} 的 templates 必须是对象。")
+        templates = {str(key): str(value) for key, value in raw_templates.items()}
+    else:
+        # The shipped 1920x1080 glyph registry is the default for every profile.
+        templates = dict(STREET_TEMPLATES)
     return ProfileSpec(
         name=f"{width}x{height}",
         width=width,
@@ -193,4 +190,9 @@ def resolve_profile(
     missing = profile.missing_template_keys()
     if missing:
         raise HuntExit(f"分辨率档 {profile.name} 缺少模板登记：{', '.join(missing)}，不启动自动刷狼人。")
+    missing_files = profile.missing_template_files()
+    if missing_files:
+        raise HuntExit(
+            f"分辨率档 {profile.name} 缺少真实模板文件：{missing_files[0].name}，不启动自动刷狼人。"
+        )
     return profile
