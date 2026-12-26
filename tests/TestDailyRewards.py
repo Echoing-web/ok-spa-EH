@@ -1148,5 +1148,327 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
                 self.assertEqual(task.info[step_reason_key(name)], "")
 
 
+class WeeklyOcrReader(RewardsReader):
+    """Real page templates plus scripted OCR for the weekly-cap layout.
+
+    OCR answers are selected by a one-pixel marker outside every template
+    anchor.  The region shapes come from the upstream 1920x1080 crops scaled
+    to this repository's 1280x720 normalized viewport; no live screen is used.
+    """
+
+    def __init__(self, pages):
+        super().__init__()
+        self.pages = pages
+        self.calls = []
+
+    def words(self, image, x, y, right, bottom, threshold=.83, scale=1.0):
+        marker = int(image[1, 1, 0])
+        width, height = right - x, bottom - y
+        if width > 300:
+            kind = "tip"
+        elif height >= 30:
+            kind = "level"
+        elif width > 100:
+            kind = "weekly"
+        else:
+            kind = "xp"
+        self.calls.append((marker, kind, threshold, scale, x, y, right, bottom))
+        page = self.pages[marker]
+        if page.get("raise"):
+            raise RuntimeError("OCR unavailable")
+        text = page.get(kind)
+        if text is None:
+            return []
+        return [(text, round((x + right) / 2), round((y + bottom) / 2))]
+
+
+def weekly_frame(tab, marker, *, ready=True, weekly=11800, level=29, xp=200, tip=None):
+    img = pass_frame(tab, ready=ready)
+    img[1, 1] = (marker, marker, marker)
+    return img
+
+
+class TestPassWeeklyCap(unittest.TestCase):
+    """C3: only an exact, same-page weekly refusal with unchanged progress clears a claim."""
+
+    def setUp(self):
+        from src.pending_charges import PendingChargeLedger
+        self._ledger_dir = tempfile.TemporaryDirectory()
+        self.ledger = PendingChargeLedger(Path(self._ledger_dir.name) / "pending_charges.json")
+        self.addCleanup(self._ledger_dir.cleanup)
+
+    def scripted(self, pages, frame_list, *, sections=("pass",), timeout=.03):
+        """Build a foreground pass flow whose claim clicks switch to OCR-marked frames.
+
+        page markers in ``pages`` name the frames.  A claim on the frame named
+        ``tasks_before`` (or ``track_ready``) transitions to ``tasks_after``
+        (or ``track_got``).  Dismissing the received overlay moves to
+        ``track_done``.  The returned list records only real one-click claims,
+        not tab or menu clicks.
+        """
+        frames = dict(frame_list)
+        frames.setdefault("world", world())
+        frames.setdefault("menu", menu())
+        frames.setdefault("got", got_large())
+        claims = []
+
+        def on_press(s, key):
+            if key == "esc":
+                if s.frame is frames["world"]:
+                    s.frame = frames["menu"]
+                else:
+                    s.frame = frames["world"]
+
+        def on_click(s, x, y):
+            name = next((key for key, value in frames.items() if value is s.frame), "")
+            if (x, y) == (977, 322) and name == "menu":
+                s.frame = frames["tasks_before"]
+            elif (x, y) == (532, 43) and name in ("tasks_before", "tasks_after"):
+                s.frame = frames["track_ready"]
+            elif (x, y) == (936, 659) and name in ("tasks_before", "track_ready"):
+                claims.append(name)
+                s.frame = frames["tasks_after"] if name == "tasks_before" else frames["got"]
+            elif (x, y) == (640, 661) and name == "got":
+                s.frame = frames["track_done"]
+
+        session = FakeSession(frames["world"], on_click, on_press)
+        reader = WeeklyOcrReader(pages)
+        runner = DailyRewardsRunner(session, reader=reader, stability_timeout=.05, poll=.001,
+                                    ledger=self.ledger, sections=list(sections),
+                                    report_unselected=False)
+        runner.PASS_SETTLEMENT_TIMEOUT = timeout
+        report = runner.run()
+        return report, runner, reader, session, claims
+
+    @staticmethod
+    def page(*, weekly=11800, level=29, xp=200, tip=None, **extra):
+        weekly_text = extra.pop("weekly_text", f"本周经验上限:{weekly}/12000")
+        level_text = extra.pop("level_text", str(level))
+        xp_text = extra.pop("xp_text", f"{xp}/1000")
+        page = {"weekly": weekly_text, "level": level_text, "xp": xp_text}
+        if tip is not None:
+            page["tip"] = tip
+        page.update(extra)
+        return page
+
+    def test_full_lit_tasks_are_not_clicked_but_track_is_clicked(self):
+        frames = {
+            "tasks_before": weekly_frame("pass_tasks", 11, weekly=12000),
+            "tasks_after": weekly_frame("pass_tasks", 12, ready=False, weekly=12000),
+            "track_ready": weekly_frame("pass_track", 13),
+            "track_done": weekly_frame("pass_track", 14, ready=False),
+            "got": got_large(),
+        }
+        pages = {
+            11: self.page(weekly=12000), 12: self.page(weekly=12000, ready=False),
+            13: self.page(), 14: self.page(ready=False),
+        }
+        report, runner, reader, session, claims = self.scripted(pages, frames)
+        self.assertEqual(report.outcome, "completed", report_text(report))
+        self.assertEqual(report.sections["pass"], "claimed")
+        # The ready-and-lit tasks button was never a claim target; track still was.
+        self.assertEqual(claims, ["track_ready"])
+        self.assertTrue(any(marker == 11 for marker, *_ in reader.calls))
+        self.assertEqual(self.ledger.snapshot().pending, ())
+        self.assertIn("已达本周经验上限，下周刷新后再领", "\n".join(report.notes))
+        self.assertIn("跳过", "\n".join(report.notes))
+
+    def test_exact_same_page_tip_with_unchanged_progress_archives_and_track_runs(self):
+        frames = {
+            "tasks_before": weekly_frame("pass_tasks", 21),
+            "tasks_after": weekly_frame("pass_tasks", 22, tip="已达本周经验上限"),
+            "track_ready": weekly_frame("pass_track", 23),
+            "track_done": weekly_frame("pass_track", 24, ready=False),
+            "got": got_large(),
+        }
+        pages = {
+            21: self.page(), 22: self.page(tip="已达本周经验上限"),
+            23: self.page(), 24: self.page(ready=False),
+        }
+        report, runner, reader, session, claims = self.scripted(pages, frames)
+        self.assertEqual(report.outcome, "completed", report_text(report))
+        self.assertTrue(report.claim_confirmed)
+        self.assertEqual(report.sections["pass"], "claimed")
+        self.assertEqual(claims, ["tasks_before", "track_ready"])
+        self.assertEqual(self.ledger.snapshot().pending, ())
+        self.assertEqual(len(self.ledger.snapshot().archives), 2)
+        notes = "\n".join(report.notes)
+        self.assertIn("已达本周经验上限，下周刷新后再领", notes)
+        self.assertIn("未变", notes)
+        # OCR consulted both the full tip and all three progress fields after the click.
+        after_kinds = [kind for marker, kind, *_ in reader.calls if marker == 22]
+        self.assertIn("tip", after_kinds)
+        self.assertTrue({"weekly", "level", "xp"}.issubset(after_kinds))
+
+    def test_normal_tasks_and_track_claims_still_settle(self):
+        frames = {
+            "tasks_before": weekly_frame("pass_tasks", 31, weekly=11200),
+            "tasks_after": weekly_frame("pass_tasks", 32, ready=False, weekly=11400, xp=400),
+            "track_ready": weekly_frame("pass_track", 33),
+            "track_done": weekly_frame("pass_track", 34, ready=False),
+            "got": got_large(),
+        }
+        pages = {
+            31: self.page(weekly=11200), 32: self.page(weekly=11400, xp=400, ready=False),
+            33: self.page(), 34: self.page(ready=False),
+        }
+        report, runner, reader, session, claims = self.scripted(pages, frames)
+        self.assertEqual(report.outcome, "completed", report_text(report))
+        self.assertTrue(report.claim_confirmed)
+        self.assertEqual(report.sections["pass"], "claimed")
+        self.assertEqual(claims, ["tasks_before", "track_ready"])
+        self.assertEqual(self.ledger.snapshot().pending, ())
+        self.assertEqual(len(self.ledger.snapshot().archives), 2)
+        self.assertNotIn("已达本周经验上限，下周刷新后再领", "\n".join(report.notes))
+
+    def test_reaching_weekly_limit_with_observed_gain_is_a_normal_claim(self):
+        frames = {
+            "tasks_before": weekly_frame("pass_tasks", 41, weekly=11800, xp=200),
+            "tasks_after": weekly_frame("pass_tasks", 42, weekly=12000, xp=400,
+                                        tip="已达本周经验上限"),
+            "track_ready": weekly_frame("pass_track", 43),
+            "track_done": weekly_frame("pass_track", 44, ready=False),
+            "got": got_large(),
+        }
+        pages = {
+            41: self.page(weekly=11800, xp=200),
+            42: self.page(weekly=12000, xp=400, tip="已达本周经验上限"),
+            43: self.page(), 44: self.page(ready=False),
+        }
+        report, runner, reader, session, claims = self.scripted(pages, frames)
+        self.assertEqual(report.outcome, "completed", report_text(report))
+        self.assertTrue(report.claim_confirmed)
+        self.assertEqual(report.sections["pass"], "claimed")
+        self.assertEqual(claims, ["tasks_before", "track_ready"])
+        self.assertEqual(self.ledger.snapshot().pending, ())
+        notes = "\n".join(report.notes)
+        self.assertIn("纪事经验 +200", notes)
+        self.assertIn("已达本周经验上限，下周刷新后再领", notes)
+
+    def test_reaching_weekly_limit_across_a_level_up_compares_total_xp_gain(self):
+        # 29级 900/1000 -> 30级 100/1000 is +200 XP, even though the level bar dropped.
+        frames = {
+            "tasks_before": weekly_frame("pass_tasks", 45, weekly=11800, level=29, xp=900),
+            "tasks_after": weekly_frame("pass_tasks", 46, weekly=12000, level=30, xp=100,
+                                        tip="已达本周经验上限"),
+            "track_ready": weekly_frame("pass_track", 47),
+            "track_done": weekly_frame("pass_track", 48, ready=False),
+            "got": got_large(),
+        }
+        pages = {
+            45: self.page(weekly=11800, level=29, xp=900),
+            46: self.page(weekly=12000, level=30, xp=100, tip="已达本周经验上限"),
+            47: self.page(), 48: self.page(ready=False),
+        }
+        report, runner, reader, session, claims = self.scripted(pages, frames)
+        self.assertEqual(report.outcome, "completed", report_text(report))
+        self.assertEqual(report.sections["pass"], "claimed")
+        self.assertEqual(claims, ["tasks_before", "track_ready"])
+        self.assertEqual(self.ledger.snapshot().pending, ())
+        self.assertIn("纪事经验 +200", "\n".join(report.notes))
+
+    def test_changed_incomplete_wrong_or_broken_evidence_never_archives_as_refused(self):
+        cases = {
+            "xp_changed": (self.page(), self.page(xp=300, tip="已达本周经验上限")),
+            "level_changed": (self.page(), self.page(level=30, tip="已达本周经验上限")),
+            "weekly_reached_without_gain": (
+                self.page(weekly=11800, xp=200),
+                self.page(weekly=12000, xp=200, tip="已达本周经验上限"),
+            ),
+            "cross_level_gain_mismatch": (
+                self.page(weekly=11800, level=29, xp=900),
+                self.page(weekly=12000, level=30, xp=150, tip="已达本周经验上限"),
+            ),
+            "wrong_day_tip": (self.page(), self.page(tip="已达本日经验上限")),
+            "extra_tip_text": (self.page(), self.page(tip="已达本周经验上限，下周刷新后再领")),
+            "incomplete_after": (
+                self.page(), self.page(weekly_text="本周经验上限:12?00/12000", tip="已达本周经验上限"),
+            ),
+            "unreadable_before": (
+                self.page(weekly_text="本周经验上限:118?0/12000"),
+                self.page(tip="已达本周经验上限"),
+            ),
+            "ocr_raises_after": (self.page(), self.page()),
+        }
+        for index, (name, (before_page, after_page)) in enumerate(cases.items()):
+            with self.subTest(name=name):
+                marker_before, marker_after = 60 + index * 2, 61 + index * 2
+                from src.pending_charges import PendingChargeLedger
+                self.ledger = PendingChargeLedger(
+                    Path(self._ledger_dir.name) / f"pending_{index}.json")
+                frames = {
+                    "tasks_before": weekly_frame("pass_tasks", marker_before),
+                    "tasks_after": weekly_frame("pass_tasks", marker_after,
+                                                tip=after_page.get("tip")),
+                    "track_ready": weekly_frame("pass_track", marker_before + 80),
+                    "track_done": weekly_frame("pass_track", marker_before + 81, ready=False),
+                    "got": got_large(),
+                }
+                if name == "ocr_raises_after":
+                    pages = {marker_before: before_page, marker_after: {"raise": True},
+                             marker_before + 80: self.page(), marker_before + 81: self.page()}
+                else:
+                    pages = {marker_before: before_page, marker_after: after_page,
+                             marker_before + 80: self.page(), marker_before + 81: self.page()}
+                report, runner, reader, session, claims = self.scripted(pages, frames)
+                self.assertEqual(claims, ["tasks_before"], name)
+                self.assertEqual(len(self.ledger.snapshot().pending), 1, name)
+                self.assertEqual(self.ledger.snapshot().archives, (), name)
+                self.assertIn("pass", report.sections, name)
+                self.assertEqual(report.sections["pass"], "failed", name)
+                self.assertNotIn("did not refresh", report.reason, name)
+
+    def test_unresolved_pass_keeps_pending_and_does_not_block_plan(self):
+        frames = {
+            "world": world(), "menu": menu(), "got": got(),
+            "tasks_before": weekly_frame("pass_tasks", 201),
+            "tasks_after": weekly_frame("pass_tasks", 202, tip="已达本周经验上限"),
+            "plan_ready": plan_frame(ready=True), "plan_done": plan_frame(),
+        }
+        pages = {
+            201: self.page(), 202: self.page(xp=300, tip="已达本周经验上限"),
+        }
+        claims = []
+
+        def on_press(s, key):
+            if key == "esc":
+                if any(s.frame is frame for frame in (frames["menu"], frames["tasks_after"])):
+                    s.frame = frames["world"]
+                else:
+                    s.frame = frames["menu"]
+
+        def on_click(s, x, y):
+            if (x, y) == (977, 322) and s.frame is frames["menu"]:
+                s.frame = frames["tasks_before"]
+            elif (x, y) == (936, 659) and s.frame is frames["tasks_before"]:
+                claims.append("pass")
+                s.frame = frames["tasks_after"]
+            elif (x, y) == (519, 399) and s.frame is frames["menu"]:
+                s.frame = frames["plan_ready"]
+            elif (x, y) == (157, 562) and s.frame is frames["plan_ready"]:
+                claims.append("plan")
+                s.frame = frames["got"]
+            elif (x, y) == (640, 661) and s.frame is frames["got"]:
+                s.frame = frames["plan_done"]
+
+        session = FakeSession(frames["world"], on_click, on_press)
+        runner = DailyRewardsRunner(session, reader=WeeklyOcrReader(pages), stability_timeout=.05,
+                                    poll=.001, ledger=self.ledger, sections=["pass", "plan"])
+        runner.PASS_SETTLEMENT_TIMEOUT = .03
+        report = runner.run()
+        self.assertEqual(report.outcome, "partial", report_text(report))
+        self.assertEqual(report.sections["pass"], "failed")
+        self.assertEqual(report.sections["plan"], "claimed")
+        self.assertEqual(claims, ["pass", "plan"])
+        snapshot = self.ledger.snapshot()
+        self.assertEqual([charge["kind"] for charge in snapshot.pending], ["daily_pass"])
+        self.assertEqual([charge["kind"] for charge in snapshot.archives], ["daily_plan"])
+        self.assertTrue(report.returned_home)
+        self.assertNotIn("did not refresh", report.reason)
+        # The same pass claim is never repeated; only the independent plan claim follows.
+        self.assertEqual(session.clicks.count((936, 659)), 1)
+        self.assertNotIn((532, 43), session.clicks)  # no automatic 行录 tab switch after uncertainty
+
+
 if __name__ == "__main__":
     unittest.main()
