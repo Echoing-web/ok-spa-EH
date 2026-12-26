@@ -110,6 +110,14 @@ MAX_QUOTA_KEEP_CLICKS = 3
 QUOTA_TIMEOUT_SECONDS = 30.0
 QUOTA_SAFE_TIMEOUT_SECONDS = 20.0
 QUOTA_SAFE_FRAMES = 2
+# H3 中止/客房寻珍收尾页白名单：仅在有界时间内处理 OCR 确认过的「确认」与
+# 「退出」按钮，回到可继续状态或零点击诊断停止；「重新挑战」永不在白名单内。
+ABORT_START_TIMEOUT_SECONDS = 15.0
+ABORT_CONFIRM_TIMEOUT_SECONDS = 15.0
+ABORT_SETTLEMENT_TIMEOUT_SECONDS = 15.0
+ABORT_RETURN_TIMEOUT_SECONDS = 20.0
+MAX_ABORT_CONFIRM_CLICKS = 3
+MAX_ABORT_EXIT_CLICKS = 3
 HOME_CONFIRM_FRAMES = 2
 TEAM_SETUP_TIMEOUT_SECONDS = 4.0
 LEVEL_SWITCH_TIMEOUT_SECONDS = 6.0
@@ -417,6 +425,7 @@ class HotelEngine:
         self._door_gain_dirty_samples = 0
         self._fifth_waypoint_x = None
         self._fifth_waypoint_seen_at = None
+        self._reset_abort_state()
 
     # ---- reporting -------------------------------------------------------
     def _info(self, label: str, message: str):
@@ -444,6 +453,19 @@ class HotelEngine:
                 except Exception:
                     pass
         return HotelResult(False, message, tuple(self.rooms), self.actions)
+
+    def _reset_abort_state(self):
+        """Clear H3 abort/客房寻珍 whitelist-chain state."""
+        self._abort_pending_at = None
+        self._abort_stage: str | None = None
+        self._abort_stage_at: float | None = None
+        self._abort_confirm_at: float | None = None
+        self._abort_confirm_clicks = 0
+        self._abort_exit_at: float | None = None
+        self._abort_exit_clicks = 0
+        self._abort_settlement_title = ""
+        self._abort_saw_confirm = False
+        self._abort_saw_settlement = False
 
     def _reset_run_state(self):
         """Clear per-run state after a failed run is abandoned for a retry."""
@@ -505,6 +527,183 @@ class HotelEngine:
         self._unstable = 0
         self._reset_approach()
         self._reset_card()
+        self._reset_abort_state()
+
+    def _abort_complete_message(self) -> str:
+        pages = []
+        if self._abort_saw_confirm:
+            pages.append("客房寻珍确认页")
+        if self._abort_saw_settlement:
+            pages.append(f"结算页「{self._abort_settlement_title or '住宿中止'}」")
+        where = "、".join(pages) or "住宿中止/客房寻珍"
+        clicks = []
+        if self._abort_confirm_clicks:
+            clicks.append("确认")
+        if self._abort_exit_clicks:
+            clicks.append("退出")
+        clicked = "、".join(clicks) or "无"
+        return (
+            f"识别到旅馆收尾页面（{where}）：仅按白名单点击「{clicked}」，"
+            "已确认返回大世界/旅馆大厅，未点击「重新挑战」；"
+            "本局以收尾页结束，已停止。"
+        )
+
+    def _complete_abort_chain(self, view, now: float) -> HotelAction | None:
+        """Hand a finished whitelist chain back to retry/quota or stop."""
+        if self._retry_pending:
+            self._log(
+                "旅馆收尾页已按白名单处理并返回可继续状态，继续执行战斗失败后的自动重试"
+            )
+            self._reset_abort_state()
+            return None
+        if self._quota_exit_active:
+            self._log(
+                "旅馆收尾页已按白名单处理并返回可继续状态，继续确认达到最大房间数后的保存退出"
+            )
+            self._reset_abort_state()
+            return None
+        message = self._abort_complete_message()
+        if self._recovery_active:
+            message += "寻路恢复因收尾页面中断，已停止并保留当前画面。"
+        return HotelAction("stop", message)
+
+    def _abort_recovery_action(
+        self, view, frame, now: float,
+    ) -> HotelAction | None:
+        """Bounded H3 whitelist chain for 客房寻珍 / settlement pages.
+
+        Only OCR-confirmed 「确认」 (客房寻珍) and 「退出」 (settlement) buttons
+        may be clicked.  「重新挑战」 is never read or clicked, and any missing
+        or ambiguous button leads to a zero-input diagnostic stop after a
+        bounded timeout.
+        """
+        confirm_page = vision.abort_confirm_page(view)
+        if confirm_page:
+            self._abort_pending_at = None
+            self._abort_saw_confirm = True
+            if self._abort_stage != "confirm":
+                self._abort_stage = "confirm"
+                self._abort_stage_at = now
+                self._log(
+                    "识别到「客房寻珍」确认页：仅允许白名单「确认」按钮（不点重新挑战）"
+                )
+            action = vision.abort_confirm_action(view)
+            if action is None:
+                self._known_wait = True
+                stage_at = (
+                    self._abort_stage_at if self._abort_stage_at is not None else now
+                )
+                if now - stage_at >= ABORT_CONFIRM_TIMEOUT_SECONDS:
+                    return HotelAction(
+                        "stop",
+                        "识别到「客房寻珍」确认页，但未识别到白名单「确认」按钮，"
+                        "已停止并保留当前画面（未点击任何按钮，未点重新挑战）。",
+                    )
+                return None
+            if self._abort_confirm_clicks >= MAX_ABORT_CONFIRM_CLICKS:
+                return HotelAction(
+                    "stop",
+                    f"「客房寻珍」确认页点击「确认」{MAX_ABORT_CONFIRM_CLICKS} 次后仍未离开，"
+                    "已停止并保留当前画面（未点击其他按钮）。",
+                )
+            if (
+                self._abort_confirm_at is not None
+                and now - self._abort_confirm_at < RETRY_SECONDS
+            ):
+                self._known_wait = True
+                return None
+            return action
+        settlement_title = vision.abort_settlement_title(view)
+        if settlement_title is not None:
+            self._abort_pending_at = None
+            self._abort_saw_settlement = True
+            self._abort_settlement_title = settlement_title
+            if self._abort_stage != "settlement":
+                self._abort_stage = "settlement"
+                self._abort_stage_at = now
+                self._log(
+                    f"识别到旅馆结算页「{settlement_title}」：仅允许白名单「退出」按钮（不点重新挑战）"
+                )
+            action = vision.abort_settlement_action(view)
+            if action is None:
+                self._known_wait = True
+                stage_at = (
+                    self._abort_stage_at if self._abort_stage_at is not None else now
+                )
+                if now - stage_at >= ABORT_SETTLEMENT_TIMEOUT_SECONDS:
+                    return HotelAction(
+                        "stop",
+                        f"识别到结算页「{settlement_title}」，但未识别到白名单「退出」按钮，"
+                        "已停止并保留当前画面（未点击「重新挑战」或其他按钮）。",
+                    )
+                return None
+            if self._abort_exit_clicks >= MAX_ABORT_EXIT_CLICKS:
+                return HotelAction(
+                    "stop",
+                    f"结算页「{settlement_title}」点击「退出」{MAX_ABORT_EXIT_CLICKS} 次后仍未离开，"
+                    "已停止并保留当前画面（未点击「重新挑战」）。",
+                )
+            if (
+                self._abort_exit_at is not None
+                and now - self._abort_exit_at < RETRY_SECONDS
+            ):
+                self._known_wait = True
+                return None
+            return action
+        if self._abort_stage == "confirm":
+            if vision.returned_home(view) or vision.registration_level(view) is not None:
+                return self._complete_abort_chain(view, now)
+            if self._abort_confirm_at is None:
+                # 页面在未点击任何按钮时离开：按误识别处理，回到普通流程。
+                self._reset_abort_state()
+                return None
+            self._known_wait = True
+            clicked_at = (
+                self._abort_confirm_at if self._abort_confirm_at is not None else now
+            )
+            stage_at = (
+                self._abort_stage_at if self._abort_stage_at is not None else now
+            )
+            if now - max(stage_at, clicked_at) >= ABORT_RETURN_TIMEOUT_SECONDS:
+                return HotelAction(
+                    "stop",
+                    "识别到「客房寻珍」确认页并点击「确认」后未能确认进入结算页或返回大世界，"
+                    "已停止并保留当前画面（未点击「重新挑战」或其他按钮）。",
+                )
+            return None
+        if self._abort_stage == "settlement":
+            if vision.returned_home(view) or vision.registration_level(view) is not None:
+                return self._complete_abort_chain(view, now)
+            if vision.settlement_exit_action(view) is not None:
+                # 收尾页已切到正常的「退房离店」结算页，交回普通结算退出流程。
+                self._log("旅馆收尾页已切换到正常结算页，交回结算退出流程")
+                self._reset_abort_state()
+                return None
+            self._known_wait = True
+            stage_at = (
+                self._abort_stage_at if self._abort_stage_at is not None else now
+            )
+            anchor = max(
+                stage_at,
+                self._abort_exit_at if self._abort_exit_at is not None else float("-inf"),
+            )
+            if now - anchor >= ABORT_RETURN_TIMEOUT_SECONDS:
+                return HotelAction(
+                    "stop",
+                    f"识别到结算页「{self._abort_settlement_title or '住宿中止'}」后未能确认返回大世界或旅馆大厅，"
+                    "已停止并保留当前画面（未点击「重新挑战」）。",
+                )
+            return None
+        if self._abort_pending_at is not None:
+            self._known_wait = True
+            if now - self._abort_pending_at >= ABORT_START_TIMEOUT_SECONDS:
+                return HotelAction(
+                    "stop",
+                    "战斗已中止，但未识别到「客房寻珍」确认页的白名单「确认」按钮或结算页的白名单「退出」按钮，"
+                    "已停止并保留当前画面（未点击任何按钮，未点重新挑战）。",
+                )
+            return None
+        return None
 
     def _search_turn_action(
         self, room: tuple[int, int], label: str, now: float,
@@ -1078,6 +1277,12 @@ class HotelEngine:
             elif action.label == "终止并结算":
                 # 只点一次：结算过程可能仍有过渡帧，重复点击可能误触其它按钮。
                 self._abandon_clicked_at = now
+            elif action.label == vision.ABORT_CONFIRM_LABEL:
+                self._abort_confirm_at = now
+                self._abort_confirm_clicks += 1
+            elif action.label == vision.ABORT_EXIT_LABEL:
+                self._abort_exit_at = now
+                self._abort_exit_clicks += 1
         elif kind == "press":
             if self._pending_card_title is not None:
                 if action.key == "f":
@@ -1202,6 +1407,17 @@ class HotelEngine:
             return None
         if getattr(outcome, "result", None) == "defeat":
             return self._begin_retry(outcome)
+        if (
+            getattr(outcome, "result", None) == "aborted"
+            and "住宿中止" in (getattr(outcome, "message", "") or "")
+        ):
+            # H3：住宿中止不视为通关、不计房间胜利、不按失败重试；进入有界
+            # 白名单收尾链（只点 OCR 确认过的「确认」/「退出」）。
+            self._abort_pending_at = self.clock()
+            self._log(
+                "识别到住宿中止：不视为通关，不计房间胜利；仅按白名单处理「确认」/「退出」收尾按钮"
+            )
+            return None
         return self._stop(outcome.message, outcome.frame)
 
     def _hold_walk(
@@ -1935,6 +2151,14 @@ class HotelEngine:
         self._pending_card_title = None
         self._approach_walk_blind = False
         now = self.clock()
+
+        # H3 中止/客房寻珍收尾链优先于失败重试与寻路恢复；处理完成回到
+        # 可继续状态后再交回原有重试/配额/恢复流程。
+        abort_action = self._abort_recovery_action(view, frame, now)
+        if abort_action is not None:
+            return abort_action
+        if self._abort_stage is not None or self._abort_pending_at is not None:
+            return None
 
         if self._retry_pending:
             retry = self._retry_action(view, frame, now)

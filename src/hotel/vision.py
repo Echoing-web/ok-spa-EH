@@ -201,6 +201,16 @@ REWARD_CARD_HINT = CARD_TOOLTIP_HINT
 REWARD_CARD_CLOSE_LABEL = "关闭获得礼宾卡奖励卡"
 SETTLEMENT_TITLE = (835, 29, 1078, 86)
 SETTLEMENT_EXIT = (720, 940, 870, 1035)
+# H3 收尾页白名单（上游 f2bed58）：只接受「客房寻珍」确认页的「确认」按钮
+# 与结算页的「退出」按钮。坐标按上游 1280x720 ROI 等比换算到 1920x1080；
+# 按钮都必须经 OCR 文本确认后才允许点击，绝不读取或点击「重新挑战」。
+ABORT_CONFIRM_TITLE = "客房寻珍"
+ABORT_CONFIRM_BUTTON = (960, 585, 1320, 810)
+ABORT_CONFIRM_POINT = (1130, 767)
+ABORT_CONFIRM_LABEL = "客房寻珍确认页：点击「确认」（白名单）"
+ABORT_SETTLEMENT_TITLES = ("住宿中止", "住宿完成", "探索结算", "探索完成")
+ABORT_EXIT_POINT = (793, 988)
+ABORT_EXIT_LABEL = "中止结算页：点击「退出」（不重新挑战）"
 HOME_TRANSITION = (20, 900, 500, 1000)
 # In-progress run pages captured from templates 63 and 64 (1920x1080).
 # Template 63 is the paused battle menu: 「继续」「保留进度」「退出战斗」.
@@ -1494,6 +1504,57 @@ def settlement_exit_action(view: FrameView) -> HotelAction | None:
     return HotelAction("click", "结算页：退出（不重新挑战）", (793, 988))
 
 
+def abort_confirm_page(view: FrameView) -> bool:
+    """Whether the 「客房寻珍」 confirmation page is visible."""
+    return view.text(MODAL_TITLE, scale=view.text_scale) == ABORT_CONFIRM_TITLE
+
+
+def abort_confirm_action(view: FrameView) -> HotelAction | None:
+    """Click only the OCR-confirmed 「确认」 button on the 客房寻珍 page.
+
+    The button text must be positively recognized inside the upstream ROI and
+    must not mention 取消/重新挑战; anything else waits or stops without input.
+    """
+    if not abort_confirm_page(view):
+        return None
+    text = view.text(ABORT_CONFIRM_BUTTON, scale=view.text_scale)
+    if "确认" not in text:
+        return None
+    if "取消" in text or "重新挑战" in text:
+        return None
+    return HotelAction("click", ABORT_CONFIRM_LABEL, ABORT_CONFIRM_POINT)
+
+
+def abort_settlement_title(view: FrameView) -> str | None:
+    """Return the recognized settlement-page title, if it is a whitelisted one."""
+    title = view.text(SETTLEMENT_TITLE, scale=view.text_scale).strip()
+    for known in ABORT_SETTLEMENT_TITLES:
+        if title == known:
+            return known
+    return None
+
+
+def abort_settlement_action(view: FrameView) -> HotelAction | None:
+    """Click only the OCR-confirmed 「退出」 button on a settlement page.
+
+    「重新挑战」/「取消」/其他按钮永远不在白名单内；按钮文本不明确时返回 None，
+    由引擎等待到有界超时后零点击停止。
+    """
+    title = abort_settlement_title(view)
+    if title is None:
+        return None
+    text = view.text(SETTLEMENT_EXIT, scale=view.text_scale)
+    if "退出" not in text and "退房离店" not in text:
+        return None
+    if "重新挑战" in text or "取消" in text or "再次挑战" in text:
+        return None
+    if text.strip() == "退房离店":
+        # 「退房离店」 belongs to the normal final checkout page; the abort
+        # settlement whitelist only accepts an explicit 「退出」 button.
+        return None
+    return HotelAction("click", ABORT_EXIT_LABEL, ABORT_EXIT_POINT)
+
+
 def returned_home(view: FrameView) -> bool:
     """Positive evidence that the run ended and the hotel/lobby was re-entered."""
     if "重归白银城" in view.text(HOME_TRANSITION, scale=view.text_scale):
@@ -1507,17 +1568,11 @@ def returned_home(view: FrameView) -> bool:
 
 
 def special_stop(view: FrameView) -> str | None:
-    """Recognise pages that this task must not touch.
+    """Kept for API compatibility; recognised 收尾页 are handled by whitelist.
 
-    These checks use the title regions observed in real captures.  Only exact
-    titles stop the run; unknown or ambiguous wording waits for another frame
-    or reaches the bounded no-action stop instead of guessing an action.
+    「客房寻珍」 and settlement pages (「住宿中止」 etc.) are now handled by the
+    engine's bounded whitelist chain (确认/退出 only, never 重新挑战).  Unknown
+    or ambiguous pages are not touched here: they wait for another frame and
+    reach the engine's bounded no-action stop without any guessed input.
     """
-    modal = view.text(MODAL_TITLE, scale=view.text_scale)
-    if modal == "客房寻珍":
-        return "遇到客房寻珍（终止结算确认）页面，未提交，已停止。"
-    # 「战斗失败」 is no longer a stop page: the engine clicks 「终止并结算」
-    # and retries the run.  「住宿中止」 remains an unhandled page.
-    if view.text(SUMMARY_TITLE, scale=view.text_scale) == "住宿中止":
-        return "识别到住宿中止页面，不视为通关，未退出或重新挑战，已停止。"
     return None
