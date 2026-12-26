@@ -8,7 +8,7 @@ source of settings or perform any game actions themselves.
 from __future__ import annotations
 
 
-from PySide6.QtCore import QSignalBlocker, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from ok.ui.qt.kit import Button, ComboBox, Label, NumberBox
 from ok.ui.qt.kit.switch import Switch
 from src.daily_training_panel import DailyTrainingOptions, _tr
-from src.hover_help import HelpCue
+from src.hover_help import HelpCue, merge_help
 
 
 def _field(
@@ -41,6 +41,9 @@ def _field(
     maximum: float = 1,
     step: float = 0.01,
     decimals: int = 2,
+    requires: tuple[str, object] | None = None,
+    disabled_zh: str = "",
+    disabled_en: str = "",
 ) -> dict:
     return {
         "key": key,
@@ -55,6 +58,9 @@ def _field(
         "maximum": maximum,
         "step": step,
         "decimals": decimals,
+        "requires": requires,
+        "disabled_zh": disabled_zh,
+        "disabled_en": disabled_en,
     }
 
 
@@ -197,6 +203,9 @@ TASK_SETTINGS: dict[str, dict] = {
                 "Allow Selling Knowers", "允许出售知者", "Allow selling Knowers", kind="bool",
                 tip_zh="仅与 E_s 策略同时开启时生效；出售前逐次核对弹窗、退款与知者数量，无法确认时停止。",
                 tip_en="Effective only with E_s; each sale rechecks the popup, refund, and Knower count and stops if unconfirmed.",
+                requires=("Use E_s Strategy", True),
+                disabled_zh="未生效：需先开启「使用 E_s 策略」",
+                disabled_en="Inactive: turn on “Use E_s strategy” first.",
             ),
             _field(
                 "Kurati Flush Strategy", "库拉蒂同花策略", "Kurati flush strategy", kind="bool",
@@ -506,9 +515,23 @@ class CompactTaskSettings(QWidget):
         self.is_empty = False
         self.config_widgets: list[QWidget] = []
         self.controls: dict[str, QWidget] = {}
+        self._field_specs = {spec["key"]: spec for spec in schema["fields"]}
+        self._dependency_notes: dict[str, QLabel] = {}
+        self._help_cues: dict[str, HelpCue] = {}
         self._build_ui()
         self._loading = False
         self.update_config()
+
+    def _make_dependency_note(self, spec: dict, parent: QWidget, layout: QHBoxLayout) -> None:
+        if spec.get("requires") is None:
+            return
+        note = Label("", "secondary", parent, word_wrap=True)
+        note.setObjectName(self._object_name(spec["key"]) + "Dependency")
+        note.setTextFormat(Qt.TextFormat.PlainText)
+        note.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        note.hide()
+        layout.addWidget(note)
+        self._dependency_notes[spec["key"]] = note
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -541,6 +564,7 @@ class CompactTaskSettings(QWidget):
                 title_layout.setContentsMargins(0, 0, 0, 0)
                 title_layout.setSpacing(5)
                 title_layout.addWidget(title)
+                self._make_dependency_note(spec, title_row, title_layout)
                 tip = self._help_text(spec)
                 cue = HelpCue(title_row)
                 cue.setObjectName(self._object_name(key) + "Help")
@@ -553,6 +577,7 @@ class CompactTaskSettings(QWidget):
                 title.setBuddy(widget)
                 form.addRow(title_row, widget)
                 self.controls[key] = widget
+                self._help_cues[key] = cue
                 continue
             if kind == "bool":
                 widget = QCheckBox(self._label(spec), self)
@@ -568,6 +593,7 @@ class CompactTaskSettings(QWidget):
                 row_layout.setContentsMargins(0, 0, 0, 0)
                 row_layout.setSpacing(5)
                 row_layout.addWidget(widget)
+                self._make_dependency_note(spec, row, row_layout)
                 cue = HelpCue(row)
                 cue.setObjectName(self._object_name(key) + "Help")
                 cue.setToolTip(tip)
@@ -577,6 +603,7 @@ class CompactTaskSettings(QWidget):
                 row_layout.addStretch(1)
                 cue.bind(row, widget)
                 form.addRow(row)
+                self._help_cues[key] = cue
             else:
                 title = QLabel(self._label(spec), self)
                 title.setObjectName(self._object_name(key) + "Label")
@@ -617,6 +644,7 @@ class CompactTaskSettings(QWidget):
                 title_layout.setContentsMargins(0, 0, 0, 0)
                 title_layout.setSpacing(5)
                 title_layout.addWidget(title)
+                self._make_dependency_note(spec, title_row, title_layout)
                 cue = HelpCue(title_row)
                 cue.setObjectName(self._object_name(key) + "Help")
                 cue.setToolTip(tip)
@@ -627,6 +655,7 @@ class CompactTaskSettings(QWidget):
                 cue.bind(title_row, title, widget)
                 title.setBuddy(widget)
                 form.addRow(title_row, widget)
+                self._help_cues[key] = cue
             self.controls[key] = widget
 
         note = self._schema["note_zh"] if self._is_zh() else self._schema["note_en"]
@@ -720,6 +749,45 @@ class CompactTaskSettings(QWidget):
     def _help_text(self, spec: dict) -> str:
         return spec["tip_zh"] if self._is_zh() else spec["tip_en"]
 
+    def _disabled_reason(self, spec: dict) -> str:
+        return spec["disabled_zh"] if self._is_zh() else spec["disabled_en"]
+
+    def _requirement_met(self, spec: dict) -> bool:
+        requirement = spec.get("requires")
+        if requirement is None:
+            return True
+        key, expected = requirement
+        return self._config_value(key) == expected
+
+    def _sync_dependencies(self) -> None:
+        """Project declarative field requirements onto the live controls."""
+        for key, note in self._dependency_notes.items():
+            spec = self._field_specs[key]
+            widget = self.controls[key]
+            cue = self._help_cues[key]
+            title = self._label(spec)
+            tip = self._help_text(spec)
+            available = self._requirement_met(spec)
+            widget.setEnabled(available)
+            if available:
+                note.clear()
+                note.setAccessibleName("")
+                note.hide()
+                widget.setToolTip("")
+                widget.setAccessibleName(title)
+                cue.setToolTip(tip)
+                cue.setAccessibleName(tip)
+                continue
+            reason = self._disabled_reason(spec)
+            note.setText(reason)
+            note.setAccessibleName(reason)
+            note.show()
+            widget.setToolTip(reason)
+            widget.setAccessibleName(f"{title} — {reason}")
+            help_text = merge_help(reason, tip)
+            cue.setToolTip(help_text)
+            cue.setAccessibleName(help_text)
+
     @staticmethod
     def _number(spec: dict, value) -> int | float:
         try:
@@ -766,14 +834,23 @@ class CompactTaskSettings(QWidget):
                     del blocker
         finally:
             self._loading = was_loading
+        self._sync_dependencies()
 
     def _commit(self, key: str, value) -> None:
         if self._loading:
+            return
+        spec = self._field_specs[key]
+        if not self._requirement_met(spec):
+            # Disabled controls are not user-editable. If Qt code changes one
+            # programmatically anyway, restore it from the saved config
+            # instead of writing the dependent preference behind the user's back.
+            self.update_config()
             return
         config = self._task.config
         if key in config and config[key] == value:
             return
         config[key] = value
+        self._sync_dependencies()
         self.value_changed.emit()
 
     def _commit_text(self, key: str, widget: QLineEdit) -> None:
