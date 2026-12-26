@@ -63,12 +63,14 @@ class FakeSession:
 
 class FakeNavigator:
     def __init__(self, *, waits=(), panels=(), observations=(), pick=(0, "放贷者哈曼特", None),
-                 now=10.0):
+                 now=10.0, travel_page=Page.WORLD, travel_error=None):
         self.session = FakeSession()
         self.waits = list(waits)
         self.panels = list(panels)
         self.observations = list(observations)
         self.pick = pick
+        self.travel_page = travel_page
+        self.travel_error = travel_error
         self._now = now
         self.calls = []
         self.said = []
@@ -115,7 +117,13 @@ class FakeNavigator:
 
     def travel(self, name, still):
         self.calls.append(("travel", name))
-        return BountyObservation(page=Page.WORLD)
+        if self.travel_error is not None:
+            raise NavigationError(self.travel_error)
+        return BountyObservation(page=self.travel_page)
+
+    def close_poster(self):
+        self.calls.append(("close_poster",))
+        return BountyObservation(page=Page.BOARD)
 
     def act(self, action, still, check, missing=None, **kwargs):
         action()
@@ -327,6 +335,56 @@ class RunnerClueTests(unittest.TestCase):
         with self.assertRaisesRegex(NavigationError, "线索没找齐"):
             runner.run()
         self.assertNotIn(("click", 1700, 940), nav.calls)
+
+
+class RunnerBoardArrivalTests(unittest.TestCase):
+    """C4: the booth shortcut must not be followed by a blind open_board()."""
+
+    def test_board_arrival_goes_straight_to_picker_without_reopening_board(self):
+        nav = FakeNavigator(waits=[empty_case()], pick=None, travel_page=Page.BOARD)
+        result = BountyRunner(nav, plan=BountyPlan(max_bounties=0)).run()
+        self.assertIn("没有可接", result.reason)
+        self.assertEqual(
+            nav.calls,
+            [
+                ("leave",),
+                ("open_case",),
+                ("travel", "board"),
+                ("pick_slot", 0),
+                ("leave",),
+            ],
+        )
+
+    def test_poster_arrival_is_closed_to_board_before_picking(self):
+        # The navigator normally normalizes the poster before returning, but
+        # the runner also accepts a raw poster arrival defensively.
+        nav = FakeNavigator(waits=[empty_case()], pick=None, travel_page=Page.DETAIL)
+        BountyRunner(nav, plan=BountyPlan(max_bounties=0)).run()
+        self.assertEqual(
+            nav.calls,
+            [
+                ("leave",),
+                ("open_case",),
+                ("travel", "board"),
+                ("close_poster",),
+                ("pick_slot", 0),
+                ("leave",),
+            ],
+        )
+
+    def test_unknown_or_failed_travel_does_not_open_board_or_pick(self):
+        nav = FakeNavigator(
+            waits=[empty_case()],
+            pick=None,
+            travel_page=Page.UNKNOWN,
+            travel_error="传送后没有到达大世界、告示板或悬赏令",
+        )
+        with self.assertRaisesRegex(NavigationError, "传送后没有到达"):
+            BountyRunner(nav, plan=BountyPlan(max_bounties=0)).run()
+        self.assertEqual(
+            nav.calls,
+            [("leave",), ("open_case",), ("travel", "board")],
+        )
 
 
 class RunnerFailureTests(unittest.TestCase):
