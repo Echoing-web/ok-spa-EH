@@ -2,8 +2,8 @@
 
 按「打轴」页里选中的轴，在进入战斗后显示现在该按什么、后面几步是什么。
 只提醒、不按键：本任务不发送任何键鼠输入，只读取当前是否处于战斗和玩家按住了哪些键
-来让提示条跟着走。缺轴、坏轴、读不到按键画面、或（有队伍识别时）队伍不符都会停下提示
-并说明原因。
+来让提示条跟着走。缺轴、坏轴、读不到按键画面、读不出队伍轮盘、或队伍不符都会停下提示
+并说明原因；队伍由只读的 ``team_wheel`` 适配器从当前战斗帧识别，不需要测试覆盖探针。
 
 框架复用：ok-script 3.0.31 的 ``TriggerTask`` 提供触发周期与暂停/停止，
 ``FreshFrameMixin`` 取新帧，``ForegroundGuard`` 负责前台/暂停门槛，
@@ -24,6 +24,7 @@ from src.tasks.fresh_frame import FreshFrameMixin
 from . import overlay
 from .keys import held_keys
 from .reminder import UNKNOWN_FRAME, Reminder, active
+from .team_wheel import read_team
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +42,8 @@ class AxisReminderTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         self.description = (
             'Shows what to press next and the following steps of the axis selected '
             'on the Axis page while a fight is on. Manual only: it never sends keys '
-            'or clicks. Missing or broken axes, unreadable combat frames/keys and '
-            '(when a lineup probe is available) a mismatched team stop the hint and '
-            'explain why.'
+            'or clicks. Missing or broken axes, unreadable combat frames/keys, an '
+            'unreadable team wheel and a mismatched team stop the hint and explain why.'
         )
         self.instructions = (
             'First pick or create an axis on the left Axis page. The strip appears '
@@ -66,14 +66,14 @@ class AxisReminderTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         return held_keys()
 
     def _read_team(self, frame):
-        """Observed lineup in slot order, or ``None`` when no probe exists.
+        """Read the real combat-frame wheel; failures come back as explained readings.
 
-        The local build has no roster/team-wheel vision, so the default is
-        ``None`` and no runtime lineup check happens.  A probe can be wired in
-        later by overriding this method; a returned list is compared with the
-        axis team and a mismatch stops the hint with an explanation.
+        The adapter is read-only and uses the measured upstream coordinates,
+        templates and thresholds.  Its :class:`TeamReading` always stops
+        guidance with a reason when the wheel/templates/frame cannot confirm
+        the declared slots, so the default task never skips the lineup check.
         """
-        return None
+        return read_team(frame)
 
     def _gate_open(self):
         try:
