@@ -472,6 +472,19 @@ class DailySelectionTests(TestCase):
         self.assertEqual(service_need(one, Recipient("a", received_today=0)), 1)
         self.assertEqual(service_need(one, Recipient("a", received_today=1)), 0)
 
+    def test_extra_chances_do_not_create_extra_daily_need(self):
+        # A temporary (+n) allowance is granted by the game after ordinary
+        # gifts are used up. Rules only ever see ordinary gifts received, so
+        # the third ordinary gift completes the partner and leaves the shared
+        # counter to the gifts actually sent.
+        config = GiftConfig(items_per_person=3)
+        self.assertEqual(service_need(config, Recipient("阿芙", received_today=2)), 1)
+        self.assertEqual(service_need(config, Recipient("阿芙", received_today=3)), 0)
+        result = select_recipients([Recipient("阿芙", received_today=3)], config)
+        self.assertEqual([(d.action, d.want, d.received_today) for d in result.decisions],
+                         [("complete", 0, 3)])
+        self.assertEqual(result.shared_left, DAILY_SHARED_LIMIT)
+
     def test_only_list_replaces_roster_and_ignores_people_quota(self):
         config = GiftConfig(
             people_per_day=1, items_per_person=1, only=("梭闪", "阿芙")

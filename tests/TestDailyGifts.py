@@ -4,8 +4,9 @@ No game, no device input and no real spending: the session stub below keeps a
 tiny in-memory model of pages, bag selection, shop stock, coins and the two
 daily counters, and drives the real ``GiftRunner`` through that model.
 """
+from dataclasses import replace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -236,6 +237,46 @@ class FakeGiftWorld:
                     existing["owned"] += 1
 
 
+class BonusGiftWorld(FakeGiftWorld):
+    """Fake world whose live bag row shows the temporary ``(+n)`` allowance.
+
+    The displayed numerator includes bonus chances.  The page counts go
+    through the production reader rule, so the runner only ever sees actual
+    remaining gifts, never the raw displayed numerator.
+    """
+
+    def __init__(self, people, *args, bonus=0, charge=None, **kwargs):
+        super().__init__(people, *args, **kwargs)
+        self.bonus_after_send = bonus
+        self.charge = charge
+
+    def read(self, frame=None, wanted=None):
+        page = super().read(frame, wanted)
+        if self.place in ("bag", "selected") and page is not None and page.counts is not None:
+            from src.daily_gift_reader import parse_counts
+
+            who = self.people[self.current]
+            left = max(0, 3 - who["received"])
+            bonus = who.get("bonus", 0)
+            counts = parse_counts(f"{left + bonus}/3(+{bonus})", str(who["shared"]))
+            page = replace(page, counts=counts)
+        return page
+
+    def _do_click(self, x, y):
+        before = sum(count for _, _, count in self.sent)
+        super()._do_click(x, y)
+        moved = sum(count for _, _, count in self.sent) - before
+        if not moved:
+            return
+        who = self.people[self.current]
+        if self.bonus_after_send:
+            who["bonus"] = who.get("bonus", 0) + self.bonus_after_send
+        if self.charge is not None:
+            # Undo the stub's default debit and apply the scripted shared drop.
+            for member in self.people:
+                member["shared"] += moved - self.charge
+
+
 class TestGiftReaderFields(TestCase):
     def test_lit_bars_of_any_hue_are_usable_and_heart_marks_preference(self):
         hsv = np.zeros((720, 1280, 3), np.uint8)
@@ -267,6 +308,58 @@ class TestGiftReaderFields(TestCase):
             self.assertIsNone(GiftReader._shop(Words([(text, 1100, 650) for text in broken]), (A,)))
         listing = Words([(text, 1100, 650) for text in ("内幕交换", A, "其他东西")])
         self.assertEqual(GiftReader._shop(listing, (A,)), Page("listing", tiles=((A, (1100, 650)),)))
+
+
+class TestGiftBagCounts(TestCase):
+    """The bag row's bonus display must become usable remaining counts."""
+
+    @staticmethod
+    def _frame():
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        gold = cv2.cvtColor(np.uint8([[[20, 120, 240]]]), cv2.COLOR_HSV2BGR)[0, 0].tolist()
+        for x in (1215, 1231):
+            for y in (25, 41):
+                frame[y:y + 3, x:x + 16] = gold
+        return frame
+
+    @staticmethod
+    def _bag(row, shared):
+        words = Words([(row, 1200, 507), ("今日可赠送:" + shared, 1190, 537),
+                       ("请选择要赠送的礼物", 1178, 664)])
+        reader = object.__new__(GiftReader)
+        found = (Tile(73, True, True),)
+        with patch("src.daily_gift_reader.tiles", return_value=found):
+            return GiftReader._bag(reader, TestGiftBagCounts._frame(), words, A_FU, 2)
+
+    def test_bonus_is_deducted_from_displayed_remaining(self):
+        valid = [
+            ("3/3(+0)", "12", 3),
+            ("3/3（+0）", "12", 3),
+            ("1/3", "12", 1),
+            ("3/3(+1)", "12", 2),
+            ("3/3 (+1)", "12", 2),
+            ("1/3(+1)", "9", 0),
+            ("1/3（+1）", "9", 0),
+            ("1/3 (+1)", "9", 0),
+            ("1/3 (+1)", "0", 0),
+            ("3/3(+1)", "0", 2),
+        ]
+        for row, shared, left in valid:
+            with self.subTest(row=row, shared=shared):
+                counts = Counts(left, int(shared))
+                tiles_left = (Tile(73, True, True),) if counts.left and counts.shared else ()
+                self.assertEqual(self._bag(row, shared),
+                                 Page("bag", A_FU, 2, counts, tiles_left))
+
+    def test_unreadable_or_out_of_range_rows_stay_unknown(self):
+        unknown = [
+            "4/3(+1)", "4/3(+0)", "0/3(+1)", "3/30(+0)", "1/4(+0)", "1/3(+2)",
+            "1/3(+D)", "1/3(+", "1/3(", "1/3(+1", "1/3(+1))", "1/3(+1)x",
+            "1/3()", "-1/3(+0)",
+        ]
+        for row in unknown:
+            with self.subTest(row=row):
+                self.assertIsNone(self._bag(row, "12"))
 
 
 class ProfileOcrReader(GiftReader):
@@ -432,6 +525,65 @@ class TestGiftFlow(TestCase):
         self.assertEqual(second.status, "blocked")
         self.assertEqual(len(world.actions), clicks_before)
         self.assertEqual(world.sent, [])
+
+    def test_bonus_row_settles_after_shared_drop_and_never_spends_the_bonus(self):
+        world = BonusGiftWorld([person(A_FU, [tile(73, A, liked=True, owned=3)], shared=12)], bonus=1)
+        result = world.runner.run(config())
+        self.assertTrue(result.success, result.report)
+        self.assertEqual(world.sent, [(A_FU, A, 3)])
+        self.assertEqual(world.people[0]["received"], 3)
+        self.assertEqual(world.people[0]["shared"], 9)
+        self.assertEqual(world.people[0]["bonus"], 1)
+        self.assertEqual(world.actions.count(GIFT_BUTTON), 1)
+        self.assertEqual(world.runner.sent, 3)
+        self.assertEqual(world.runner.pending, "")
+        self.assertFalse(world.ledger.snapshot().blocked)
+
+    def test_existing_or_new_bonus_never_increases_the_gifts_sent(self):
+        cases = [
+            # label, received, bonus before, shared, sent, shared after, bonus granted after send
+            ("bonus already shown", 1, 1, 12, 2, 10, 0),
+            ("bonus granted after send", 0, 0, 12, 3, 9, 1),
+            ("shared limit below ordinary allowance", 1, 1, 1, 1, 0, 0),
+        ]
+        for label, received, bonus_before, shared, expected_sent, shared_after, grant in cases:
+            with self.subTest(case=label):
+                member = person(A_FU, [tile(73, A, liked=True, owned=3)],
+                                received=received, shared=shared)
+                if bonus_before:
+                    member["bonus"] = bonus_before
+                world = BonusGiftWorld([member], bonus=grant)
+                result = world.runner.run(config())
+                self.assertTrue(result.success, result.report)
+                self.assertEqual(world.sent, [(A_FU, A, expected_sent)])
+                self.assertEqual(world.people[0]["received"], received + expected_sent)
+                self.assertEqual(world.people[0]["shared"], shared_after)
+                self.assertEqual(world.people[0]["bonus"], bonus_before + grant)
+                self.assertEqual(world.actions.count(GIFT_BUTTON), 1)
+                self.assertEqual(world.runner.sent, expected_sent)
+                self.assertEqual(world.runner.pending, "")
+                self.assertFalse(world.ledger.snapshot().blocked)
+
+    def test_bonus_row_with_unchanged_or_wrong_shared_drop_stays_pending(self):
+        for label, charge in (("unchanged", 0), ("undercharged", 2), ("overcharged", 4)):
+            with self.subTest(case=label):
+                world = BonusGiftWorld([person(A_FU, [tile(73, A, liked=True, owned=3)], shared=12)],
+                                       bonus=1, charge=charge)
+                result = world.runner.run(config())
+                self.assertEqual(result.status, "blocked")
+                self.assertFalse(result.success)
+                self.assertEqual(world.people[0]["received"], 3)
+                self.assertEqual(world.people[0]["shared"], 12 - charge)
+                self.assertTrue(world.runner.pending)
+                self.assertEqual(world.runner.sent, 0)
+                self.assertEqual(world.actions.count(GIFT_BUTTON), 1)
+                records = world.ledger.snapshot().blocking_for(GIFT_GROUP)
+                self.assertEqual([(r["id"], r["kind"]) for r in records],
+                                 [(world.runner.pending.strip(), "partner_gift")])
+                clicks_before = len(world.actions)
+                again = world.runner.run(config())
+                self.assertEqual(again.status, "blocked")
+                self.assertEqual(len(world.actions), clicks_before)
 
 
 class TestGiftCleanup(TestCase):
