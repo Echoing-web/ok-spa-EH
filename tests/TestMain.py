@@ -92,6 +92,7 @@ class TestOkSpaTasks(TaskTestCase):
                 ['src.tasks.AutoCoffeeTask', 'AutoCoffeeTask'],
                 ['src.tasks.AutoHotelTask', 'AutoHotelTask'],
                 ['src.tasks.AutoBountyTask', 'AutoBountyTask'],
+                ['src.tasks.AutoStreetHuntTask', 'AutoStreetHuntTask'],
                 ['src.tasks.TaskProfileTask', 'TaskProfileTask'],
                 ['src.tasks.DailyAssistanceTask', 'DailyAssistanceTask'],
             ],
@@ -105,6 +106,8 @@ class TestOkSpaTasks(TaskTestCase):
                 ('src.tasks.AutoBattleTask', 'AutoBattleTask'),
                 ('src.tasks.AutoMapTravelTask', 'AutoMapTravelTask'),
                 ('src.tasks.AutoQteAssistTask', 'AutoQteAssistTask'),
+                ('src.axis.task', 'AxisReminderTask'),
+                ('src.axis.auto', 'AxisAutoTask'),
             },
         )
 

@@ -245,8 +245,8 @@ TASK_SETTINGS: dict[str, dict] = {
         "note_en": "Running the shop consumes service opportunities. A zero claim limit stops before collecting rewards.",
     },
     "AutoHotelTask": {
-        "summary_zh": "从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；按所选关卡、难度和队伍设置登记入住，逐房间战斗并在最终住宿激励中按设置领取双倍、单倍或放弃，随后从结算页退出；也可在房间或战斗中途接管当前对局。",
-        "summary_en": "Opens 待办事项 from the open-world HUD with F2, switches to the 希尔伯特旅馆 tab, clicks the hotel card, and presses F at the entrance; registers with the chosen level, difficulty, and recommended or manual party, clears the rooms in simplified combat, claims the configured double, single, or declined final lodging reward, and exits from the settlement summary; it can also resume an active room or battle from the top-left HUD.",
+        "summary_zh": "从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；按所选关卡、难度和队伍设置登记入住，逐房间战斗并默认在最终住宿激励中选择免费放弃（付费的双倍/单倍需显式选择并通过精力余额预检），随后从结算页退出；也可在房间或战斗中途接管当前对局。",
+        "summary_en": "Opens 待办事项 from the open-world HUD with F2, switches to the 希尔伯特旅馆 tab, clicks the hotel card, and presses F at the entrance; registers with the chosen level, difficulty, and recommended or manual party, clears the rooms in simplified combat, and by default declines the final lodging reward for free (paid Double/Single require an explicit opt-in and pass a stamina-balance precheck), then exits from the settlement summary; it can also resume an active room or battle from the top-left HUD.",
         "fields": (
             _field(
                 "Level", "旅馆关卡", "Hotel level", kind="enum",
@@ -275,8 +275,8 @@ TASK_SETTINGS: dict[str, dict] = {
             _field(
                 "Final Reward", "最终住宿激励", "Final lodging reward",
                 kind="enum", options=_HOTEL_REWARD_OPTIONS,
-                tip_zh="打完最终首领后的住宿激励选择：双倍领取（消耗 120 精力）、单倍领取（消耗 60 精力）或放弃（不消耗精力）。",
-                tip_en="Final boss lodging bonus: Double costs 120 stamina, Single costs 60, or Decline for free.",
+                tip_zh="最终住宿激励：默认免费「放弃」，双倍（120 精力）与单倍（60 精力）需显式选择且经弹窗精力余额预检后才领取，缺失所选档位或无法确认余额时停止。",
+                tip_en="Final lodging bonus: Decline is the free default; paid Double (120) and Single (60) require explicit opt-in and a confirmed stamina balance.",
             ),
             _field(
                 "Resume Current Run", "中途继续当前对局", "Resume current run",
@@ -291,8 +291,8 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_en="Stop starting new rooms after this quota, saving with Esc and Keep Progress only after card selection in a safe out-of-combat room.",
             ),
         ),
-        "note_zh": "启动后会实际开战、在战后选卡时用数字键 2 选中间一张再按 F 确认（不点击卡面）、关闭奖励弹窗，并按「最终住宿激励」选择领取双倍、单倍或放弃，随后从结算页退出；不购买物品或体力、不重新挑战。只有四个队伍槽位都确认是空位且能看到「推荐搭档」时才会按推荐队伍设置应用方案；已有阵容、手动编队或无法确认时会停下。遇到特殊页面、关卡/难度不明、战斗失败或房号冲突时会停下并截图。可从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；也可在入口、大厅、登记页或房间、战斗中途启动；开启「中途继续当前对局」时按左上角 HUD 接管当前对局。设置「最大房间数」后，达到配额并确认战后选卡完成、处于脱战安全室内状态时，按 Esc 并点击「保留进度」保存离店；未知页或战斗未结束时不保存离店。",
-        "note_en": "Starting the task really starts fights, selects the middle card with the number key 2 and confirms it with F whenever a post-battle selection appears (never clicking the card face), closes reward popups, claims the configured double, single, or declined final lodging reward, and exits from the settlement summary. It never buys items, buys stamina, or retries a failed battle. It applies the configured recommended team only when all four party slots are confirmed empty and 推荐搭档 is visible; it leaves the party unchanged and stops for an existing party, Manual, or an unconfirmed lineup. It stops and saves a screenshot on special pages, unclear level or difficulty, battle failure, or conflicting room numbers. From the open-world HUD, press F2 to open 待办事项, switch to the 希尔伯特旅馆 tab, click the hotel card, and press F at the entrance; it can also start at the entrance, lobby, registration page, room, or battle. With Resume Current Run enabled, adopt a run inside a room or battle from the top-left HUD. With Max Rooms set, once the quota is cleared and post-battle card selection is complete in a confirmed safe out-of-combat room state, press Esc and click Keep Progress to save and leave; never on unknown pages or while a battle is unfinished.",
+        "note_zh": "启动后会实际开战、在战后选卡时用数字键 2 选中间一张再按 F 确认（不点击卡面）、关闭奖励弹窗，并按「最终住宿激励」选择领取（默认放弃，付费档位需显式选择并通过精力余额连续两帧预检），随后从结算页退出；不购买物品或体力、不重新挑战。只有四个队伍槽位都确认是空位且能看到「推荐搭档」时才会按推荐队伍设置应用方案；已有阵容、手动编队或无法确认时会停下。遇到特殊页面、关卡/难度不明、战斗失败或房号冲突时会停下并截图。可从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；也可在入口、大厅、登记页或房间、战斗中途启动；开启「中途继续当前对局」时按左上角 HUD 接管当前对局。设置「最大房间数」后，达到配额并确认战后选卡完成、处于脱战安全室内状态时，按 Esc 并点击「保留进度」保存离店；未知页或战斗未结束时不保存离店。",
+        "note_en": "Starting the task really starts fights, selects the middle card with the number key 2 and confirms it with F whenever a post-battle selection appears (never clicking the card face), closes reward popups, and claims the configured final lodging reward (Decline is the default; paid tiers require an explicit opt-in and a stamina balance confirmed on two consecutive frames), then exits from the settlement summary. It never buys items, buys stamina, or retries a failed battle. It applies the configured recommended team only when all four party slots are confirmed empty and 推荐搭档 is visible; it leaves the party unchanged and stops for an existing party, Manual, or an unconfirmed lineup. It stops and saves a screenshot on special pages, unclear level or difficulty, battle failure, or conflicting room numbers. From the open-world HUD, press F2 to open 待办事项, switch to the 希尔伯特旅馆 tab, click the hotel card, and press F at the entrance; it can also start at the entrance, lobby, registration page, room, or battle. With Resume Current Run enabled, adopt a run inside a room or battle from the top-left HUD. With Max Rooms set, once the quota is cleared and post-battle card selection is complete in a confirmed safe out-of-combat room state, press Esc and click Keep Progress to save and leave; never on unknown pages or while a battle is unfinished.",
     },
     "AutoCollectCluesTask": {
         "summary_zh": "自动识别并点击画面中的线索，没有线索时按住 S 转动镜头继续寻找，最后结束观察。",
