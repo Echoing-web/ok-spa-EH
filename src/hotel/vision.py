@@ -1422,6 +1422,30 @@ def lodging_bonus_action(
     raise ValueError(f"住宿激励选项无效：{reward}")
 
 
+# H4 住宿激励弹窗右上角的精力读数（N/240）。框取自上游 xicheng
+# hotel_reward.py 的实机参考（1920x1080），只读取纯数字文本，不点击、不购买。
+LODGING_STAMINA_BOX = (1690, 34, 1841, 83)
+LODGING_STAMINA_MAX = 240
+
+
+def lodging_stamina(view: FrameView) -> int | None:
+    """Read the current stamina from the lodging offer dialog, or ``None``.
+
+    Only an exact ``N/240`` (optionally followed by ``+``) counts as a
+    verified balance; anything else is treated as unreadable so the engine
+    never spends stamina on a guessed value.
+    """
+    raw = view.text(LODGING_STAMINA_BOX, scale=view.text_scale)
+    normalized = "".join(str(raw or "").split()).replace("／", "/")
+    match = re.fullmatch(r"(\d{1,3})/(\d{2,3})\+?", normalized)
+    if match is None:
+        return None
+    current, maximum = int(match.group(1)), int(match.group(2))
+    if maximum != LODGING_STAMINA_MAX or not 0 <= current <= LODGING_STAMINA_MAX:
+        return None
+    return current
+
+
 def reward_popup_action(view: FrameView) -> HotelAction | None:
     """Close the generic obtained-reward popup by clicking a blank area."""
     title = view.text(REWARD_POPUP_TITLE, scale=view.text_scale)

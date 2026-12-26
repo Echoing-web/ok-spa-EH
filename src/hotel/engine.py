@@ -94,6 +94,14 @@ REWARD_COOLDOWN_SECONDS = 1.5
 MAX_REWARD_POPUPS = 3
 MAX_REWARD_CARD_CLICKS = 3
 MAX_BONUS_CLICKS = 3
+# H4 付费住宿激励（单倍 60 / 双倍 120 精力）：默认关闭（Decline），只有用户在
+# 设置里显式选择 Single/Double 后才可能点付费按钮。点击前从住宿激励弹窗右上角
+# 读取精力余额，同一余额连续出现在两次新帧且足够支付才按；按下后绝不重按。
+# 余额不足、读不到、读数持续变化，或点击后弹窗仍未关闭，都在零重试下停止。
+PAID_REWARD_COSTS = {"single": 60, "double": 120}
+PAID_REWARD_BALANCE_POLLS = 2
+PAID_REWARD_QUOTE_TIMEOUT_SECONDS = 5.0
+PAID_REWARD_VERIFY_SECONDS = 8.0
 MAX_SETTLEMENT_PRESSES = 3
 MAX_EXIT_CLICKS = 3
 MAX_SHOP_EXITS = 3
@@ -367,6 +375,9 @@ class HotelEngine:
         self._settlement_pressed_at = None
         self._bonus_clicked_at = None
         self._bonus_clicks = 0
+        self._paid_quote_started_at = None
+        self._paid_quote_value = None
+        self._paid_quote_polls = 0
         self._settlement_presses = 0
         self._reward_clicks = 0
         self._reward_clicked_at = None
@@ -506,6 +517,9 @@ class HotelEngine:
         self._settlement_presses = 0
         self._bonus_clicked_at = None
         self._bonus_clicks = 0
+        self._paid_quote_started_at = None
+        self._paid_quote_value = None
+        self._paid_quote_polls = 0
         self._reward_clicks = 0
         self._reward_clicked_at = None
         self._reward_card_clicks = 0
@@ -2228,11 +2242,22 @@ class HotelEngine:
         if bonus is not None:
             if self._bonus_clicks >= MAX_BONUS_CLICKS:
                 return HotelAction("stop", self._bonus_failure_message())
+            if self.reward in PAID_REWARD_COSTS:
+                return self._paid_bonus_action(bonus, view, now)
             if (self._bonus_clicked_at is None
                     or now - self._bonus_clicked_at >= RETRY_SECONDS):
                 return bonus
             self._known_wait = True
             return None
+        elif (
+            self._paid_quote_started_at is not None
+            and view.text(vision.MODAL_TITLE, scale=view.text_scale) != "住宿激励"
+        ):
+            # 弹窗已关闭（或离开该页）：清掉报价确认状态。付费点击次数
+            # `_bonus_clicks` 不清零，因此本局即使弹窗再次出现也不会再点。
+            self._paid_quote_started_at = None
+            self._paid_quote_value = None
+            self._paid_quote_polls = 0
 
         reward = vision.reward_popup_action(view)
         if reward is not None:
@@ -3021,6 +3046,69 @@ class HotelEngine:
         if self.reward == "double":
             return "住宿激励：点击双倍领取后仍未关闭，已停止（请确认精力充足）。"
         return "住宿激励：点击放弃后仍未关闭，已停止（未消耗精力）。"
+
+    def _paid_bonus_action(
+        self, bonus: HotelAction, view: FrameView, now: float,
+    ) -> HotelAction | None:
+        """Gate an explicitly opted-in paid lodging reward on the balance."""
+        cost = PAID_REWARD_COSTS[self.reward]
+        label = "双倍领取" if self.reward == "double" else "单倍领取"
+        maximum = vision.LODGING_STAMINA_MAX
+        if self._bonus_clicks > 0:
+            # 付费领取只允许发送一次点击。游戏对一次点击的结算/动画可能
+            # 有延迟：在验证窗口内等待弹窗关闭；窗口结束仍在则停，绝不重按。
+            if (
+                self._bonus_clicked_at is not None
+                and now - self._bonus_clicked_at < PAID_REWARD_VERIFY_SECONDS
+            ):
+                self._known_wait = True
+                return None
+            return HotelAction(
+                "stop",
+                f"住宿激励：已发送一次{label}点击但弹窗仍未关闭，结果未知；"
+                f"已停止且不会重复点击{label}（请手动核对精力与奖励，"
+                "不会改选其他选项或重新挑战）。",
+            )
+        if self._paid_quote_started_at is None:
+            self._paid_quote_started_at = now
+            self._paid_quote_value = None
+            self._paid_quote_polls = 0
+        elapsed = now - self._paid_quote_started_at
+        balance = vision.lodging_stamina(view)
+        if balance is None:
+            self._paid_quote_value = None
+            self._paid_quote_polls = 0
+            if elapsed >= PAID_REWARD_QUOTE_TIMEOUT_SECONDS:
+                return HotelAction(
+                    "stop",
+                    f"住宿激励：无法确认当前精力余额（需要 {cost} 精力，上限 {maximum}），"
+                    f"未领取、未点击{label}，已停止（不消耗精力，请手动核对）。",
+                )
+            self._known_wait = True
+            return None
+        if balance < cost:
+            # 余额不足以支付所选倍率：不点付费按钮，也不擅自改点单倍/放弃。
+            return HotelAction(
+                "stop",
+                f"住宿激励：当前精力 {balance}/{maximum} 不足以领取{label}"
+                f"（需要 {cost}），未点击、未改选其他选项、未消耗精力，已停止。",
+            )
+        if balance == self._paid_quote_value:
+            self._paid_quote_polls += 1
+        else:
+            self._paid_quote_value = balance
+            self._paid_quote_polls = 1
+        if self._paid_quote_polls >= PAID_REWARD_BALANCE_POLLS:
+            return bonus
+        if elapsed >= PAID_REWARD_QUOTE_TIMEOUT_SECONDS:
+            return HotelAction(
+                "stop",
+                f"住宿激励：精力余额读数未能连续两次确认"
+                f"（最近读到 {balance}/{maximum}，需要 {cost}），"
+                f"未领取、未点击{label}，已停止（不消耗精力，请手动核对）。",
+            )
+        self._known_wait = True
+        return None
 
     def run(self) -> HotelResult:
         self._log("开始识别旅馆流程")
