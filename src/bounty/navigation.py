@@ -36,6 +36,11 @@ MAX_REFRESH_WAIT_SECONDS = 360
 KNOWN_PLACES = (Page.WORLD, Page.MENU, Page.MENU_ENTRY, Page.BOARD, Page.CASE)
 PANEL_PAGES = (Page.PANEL, Page.CASE)
 
+# BountyVision reports an accept-button poster as Page.DETAIL.  This is the
+# upstream POSTER arrival state, distinct from a target panel on the case file.
+POSTER = Page.DETAIL
+BOARD_ARRIVALS = (Page.WORLD, Page.BOARD, POSTER)
+
 
 class NavigationError(RuntimeError):
     """A visible page or expected action did not reach the required state."""
@@ -374,7 +379,26 @@ class BountyNavigator:
                 return label, word.center
         return None
 
+    def close_poster(self) -> BountyObservation:
+        """Close an opened bounty poster back to the board with its back button."""
+        obs = self.observe()
+        if obs.page == Page.BOARD:
+            return obs
+        if obs.page != POSTER:
+            raise NavigationError("当前不在悬赏令上，不能退回万事公契栏")
+        return self.act(
+            lambda: self.click(*PANEL_BACK, delay=0.2),
+            still=lambda seen: seen.page == POSTER,
+            check=lambda seen: seen if seen.page == Page.BOARD else None,
+            missing="没有从悬赏令退回万事公契栏",
+        )
+
     def travel(self, name: str, still) -> BountyObservation:
+        def destination(obs: BountyObservation):
+            if name == "board" and obs.page in BOARD_ARRIVALS:
+                return obs
+            return self._map_offer(obs)
+
         if name == "board":
             opener_error = "悬赏缉录里没有「前往万事公契栏」"
             opener_label = "前往万事公契栏"
@@ -392,9 +416,11 @@ class BountyNavigator:
         offer = self.act(
             lambda: self.click(*opener_word.center, delay=0.3),
             still=still,
-            check=self._map_offer,
+            check=destination,
             missing="地图上没有「快速移动」或「前往」",
         )
+        if isinstance(offer, BountyObservation):
+            return self.close_poster() if offer.page == POSTER else offer
         label, point = offer
         if label == "前往":
             confirm = self.act(
@@ -416,6 +442,13 @@ class BountyNavigator:
                 check=lambda obs: not self._map_offer(obs),
                 missing="点了「快速移动」没有反应",
             )
+        if name == "board":
+            arrival = self.wait(
+                lambda obs: obs if obs.page in BOARD_ARRIVALS else None,
+                60.0,
+                "传送后没有到达大世界、告示板或悬赏令",
+            )
+            return self.close_poster() if arrival.page == POSTER else arrival
         return self.wait(
             lambda obs: obs if obs.page == Page.WORLD else None,
             60.0,
@@ -424,6 +457,13 @@ class BountyNavigator:
 
     # -------------------------------------------------------------- board
     def open_board(self) -> BountyObservation:
+        obs = self.observe()
+        if obs.page == Page.BOARD:
+            return obs
+        if obs.page == POSTER:
+            return self.close_poster()
+        if obs.page != Page.WORLD:
+            raise NavigationError("当前不在大世界或万事公契栏，不能前往告示板")
         for _ in range(BOARD_STEPS):
             obs = self.observe()
             if _board_prompt(obs):
