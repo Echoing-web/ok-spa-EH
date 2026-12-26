@@ -27,7 +27,9 @@ leaves it pending across restarts and blocks only the same claim kind
 unrelated task groups keep running.
 """
 from dataclasses import dataclass, field
+import re
 import time
+import unicodedata
 
 from src import keybindings
 from src.blocking_dialogs import detect_blocking_dialog
@@ -48,6 +50,19 @@ from src.pending_charges import PendingChargeError, default_ledger
 
 
 STOPPED_MESSAGE = "The task was stopped; no further input was sent."
+
+# 侦探行令 纪事 本周上限（上游 e3b017d 的同一页、完整提示与进度回读语义）。
+# OCR 区域由上游 1920x1080 归一化到项目主视图 1280x720，均在 16:9 坐标空间。
+WEEKLY_LIMIT = 12000
+WEEKLY_TIP_TEXT = "已达本周经验上限"
+WEEKLY_FULL = "已达本周经验上限，下周刷新后再领"
+_PASS_WEEKLY_REGION = (935, 164, 1103, 186)
+_PASS_LEVEL_REGION = (33, 151, 77, 187)
+_PASS_XP_REGION = (85, 166, 150, 186)
+_PASS_TIP_REGION = (427, 95, 860, 117)
+_WEEKLY_PROGRESS_RE = re.compile(r"本周经验上限:([0-9]{1,5})/12000")
+_PASS_LEVEL_RE = re.compile(r"([1-9][0-9]{0,2})")
+_PASS_XP_RE = re.compile(r"([0-9]{1,3})/1000")
 
 
 def _is_stopped_error(error, session):
@@ -215,6 +230,8 @@ class DailyRewardsRunner:
         "pass": "侦探行令一键收取：已获得浮层、升级浮层或对应页签红点消失",
         "plan": "阶段计划领取：已获得浮层或红点领取按钮消失",
     }
+    #: Bounded receipt observation for one 侦探行令 click (tests may shorten it).
+    PASS_SETTLEMENT_TIMEOUT = 5.0
 
     def __init__(self, session, reader=None, stability_timeout=7.0, poll=0.13, sections=None,
                  report_unselected=True, clock=None, ledger=None):
@@ -759,26 +776,169 @@ class DailyRewardsRunner:
         return self._stable(lambda image: self.reader.pass_reward(image, tab),
                             "侦探行令 shows a red dot but 一键收取 was not confirmed; check it manually.")
 
-    def _pass_finish(self, tab):
+    def _pass_ocr_rows(self, image, region):
+        """One complete OCR row inside a fixed 16:9 region, or ``None``.
+
+        A missing/partial/ambiguous reading is evidence of nothing; it is not
+        retried with relaxed text matching and never turns into a receipt.
+        Cancellation still propagates.
+        """
+        if self.session.stopped():
+            raise RewardsError(STOPPED_MESSAGE, code="stopped")
+        try:
+            rows = self.reader.words(image, *region, threshold=.75, scale=3.0)
+        except Exception as exc:
+            if _is_stopped_error(exc, self.session) or self.session.stopped():
+                raise RewardsError(STOPPED_MESSAGE, code="stopped") from exc
+            return None
+        if not isinstance(rows, (list, tuple)) or len(rows) != 1:
+            return None
+        row = rows[0]
+        if not isinstance(row, (list, tuple)) or not row or not isinstance(row[0], str):
+            return None
+        return "".join(unicodedata.normalize("NFKC", row[0]).split())
+
+    def _pass_weekly_tip(self, image):
+        """Accept only the complete weekly-cap sentence in its own tip crop."""
+        return self._pass_ocr_rows(image, _PASS_TIP_REGION) == WEEKLY_TIP_TEXT
+
+    def _pass_progress(self, image):
+        """Read 纪事 weekly-cap, level and intra-level XP as one atomic tuple.
+
+        Every field must be one full match of the calibrated layout.  In
+        particular, a weekly-cap tip alone is never used as a progress reading.
+        """
+        weekly = self._pass_ocr_rows(image, _PASS_WEEKLY_REGION)
+        level = self._pass_ocr_rows(image, _PASS_LEVEL_REGION)
+        xp = self._pass_ocr_rows(image, _PASS_XP_REGION)
+        if weekly is None or level is None or xp is None:
+            return None
+        weekly_match = _WEEKLY_PROGRESS_RE.fullmatch(weekly)
+        level_match = _PASS_LEVEL_RE.fullmatch(level)
+        xp_match = _PASS_XP_RE.fullmatch(xp)
+        if not (weekly_match and level_match and xp_match):
+            return None
+        weekly_value, level_value, xp_value = (
+            int(weekly_match.group(1)), int(level_match.group(1)), int(xp_match.group(1)))
+        if weekly_value > WEEKLY_LIMIT:
+            return None
+        return level_value, xp_value, weekly_value
+
+    @staticmethod
+    def _pass_observed_gain(before, after):
+        """Observed 纪事 XP gain when the claim itself completes the weekly cap.
+
+        A new weekly cap can reset the level bar, so compare total XP within
+        the pass: +1000 per level plus the current bar.  The gain must be
+        positive and equal the independently observed weekly-cap increment.
+        This recognises a normal claim that *reaches* the cap, while a tip
+        with no matching gain can never be used as either settlement evidence
+        or a weekly-cap refusal.
+        """
+        if before is None or after is None:
+            return None
+        if not (after[2] == WEEKLY_LIMIT and before[2] < WEEKLY_LIMIT):
+            return None
+        gain = (after[0] - before[0]) * 1000 + after[1] - before[1]
+        if gain <= 0 or gain != after[2] - before[2]:
+            return None
+        return gain
+
+    def _await_pass_settlement(self, tab, before=None):
+        """Observe one dispatched 侦探行令 claim without ever clicking again.
+
+        Returns ``(outcome, gain)`` where outcome is settled, weekly_refused,
+        weekly_reached, overlay (let the caller dismiss it) or unresolved.  A
+        normal receipt needs two fresh confirmed frames with no red dot / free
+        reward button.  A weekly refusal additionally needs the exact tip in
+        its calibrated region and the complete progress tuple to be unchanged
+        on this same tab.  Cancellation propagates; every other read failure
+        degrades to an unverified outcome.
+        """
+        deadline = self._clock() + float(self.PASS_SETTLEMENT_TIMEOUT)
+        previous_done = False
+        while self._clock() < deadline:
+            if self.session.stopped():
+                raise RewardsError(STOPPED_MESSAGE, code="stopped")
+            try:
+                image = self._capture()
+                state = self.reader.scene(image)
+            except RewardsError:
+                raise
+            except Exception as exc:
+                if _is_stopped_error(exc, self.session) or self.session.stopped():
+                    raise RewardsError(STOPPED_MESSAGE, code="stopped") from exc
+                previous_done = False
+                self._wait(self.poll)
+                continue
+            if state in ("got", "pass_up"):
+                return "overlay", None
+            if state != tab:
+                previous_done = False
+                self._wait(self.poll)
+                continue
+            try:
+                reward = self.reader.pass_reward(image, tab)
+            except Exception as exc:
+                if _is_stopped_error(exc, self.session) or self.session.stopped():
+                    raise RewardsError(STOPPED_MESSAGE, code="stopped") from exc
+                reward = None
+            done = reward == ()
+            if done and previous_done:
+                return "settled", None
+            if tab == "pass_tasks" and before is not None and not done:
+                after = self._pass_progress(image)
+                tip = self._pass_weekly_tip(image)
+                if tip and after is not None and after == before:
+                    # Same confirmed tab, complete cap sentence, unchanged
+                    # weekly/level/XP readings: the dispatched click was
+                    # explicitly refused by the weekly cap.
+                    return "weekly_refused", None
+                gain = self._pass_observed_gain(before, after)
+                if gain is not None:
+                    return "weekly_reached", gain
+            previous_done = done
+            self._wait(self.poll)
+        return "unresolved", None
+
+    def _pass_finish(self, tab, before=None):
+        """Dismiss pass overlays, then classify this tab's single claim.
+
+        Never retries the claim.  ``unresolved`` is returned to ``_pass`` so
+        the dispatched pending record stays pending and the section fails
+        closed without disturbing independent later sections.
+        """
         # 纪事 can grant experience directly or show a level-up overlay.
         # 行录 can show 已获得.  Never confirm a purchase or a choice dialog.
-        for _ in range(3):
-            state = self._page(*PASS, "pass_up", "got", timeout=11.0)
+        for _ in range(4):
+            try:
+                state = self._page(*PASS, "pass_up", "got", timeout=11.0)
+            except RewardsError as exc:
+                if getattr(exc, "code", "") == "stopped":
+                    raise
+                return "unresolved", None
             if state == "got":
                 self._dismiss_got()
-            elif state == "pass_up":
+                continue
+            if state == "pass_up":
                 self._wait(1.2)
-                if self._page(*PASS, "pass_up", "got") == "pass_up":
+                try:
+                    again = self._page(*PASS, "pass_up", "got")
+                except RewardsError as exc:
+                    if getattr(exc, "code", "") == "stopped":
+                        raise
+                    return "unresolved", None
+                if again == "pass_up":
                     self._click(640, 555)
-            else:
-                if state == tab:
-                    self._stable(lambda image: True if self.reader.pass_reward(image, tab) == () else None,
-                                 "侦探行令 reward state did not refresh; not clicking again.", timeout=5.0)
-                elif tab != "pass_tasks":
-                    raise RewardsError("行录 page changed unexpectedly; check it manually.", code="pass")
-                self.report.claim_confirmed = True
-                return
-        raise RewardsError("侦探行令 settlement did not finish.", code="pass")
+                continue
+            if state != tab:
+                # A different page/tab is not evidence for the dispatched tab.
+                return "unresolved", None
+            outcome, gain = self._await_pass_settlement(tab, before)
+            if outcome == "overlay":
+                continue
+            return outcome, gain
+        return "unresolved", None
 
     def _pass(self):
         self._check_pending("pass")
@@ -786,15 +946,59 @@ class DailyRewardsRunner:
         self._menu("pass")
         self._page(*PASS, timeout=10.0)
         claimed = False
+        weekly_full = False
+        unresolved = None
         for tab in PASS:
             point = self._pass_page(tab)
-            if point:
-                self._note("侦探行令 · one-click collect · " + ("纪事" if tab == "pass_tasks" else "行录"))
-                self._claim("pass", "one-click collect " + ("纪事" if tab == "pass_tasks" else "行录"), *point)
-                self._pass_finish(tab)
+            if not point:
+                continue
+            label = "纪事" if tab == "pass_tasks" else "行录"
+            before = None
+            if tab == "pass_tasks":
+                image = self._capture()
+                before = self._pass_progress(image)
+                # The button/red dot can stay lit even when the week is full.
+                # Recognising the full state before dispatch avoids a known
+                # wasted click and is not a claim receipt.
+                if self._pass_weekly_tip(image) or (before is not None and before[2] >= WEEKLY_LIMIT):
+                    self._note(
+                        f"侦探行令 · 纪事：{WEEKLY_FULL}（本周上限已满，跳过一键收取，未发送领取点击）。")
+                    weekly_full = True
+                    continue
+            self._note("侦探行令 · one-click collect · " + label)
+            self._claim("pass", "one-click collect " + label, *point)
+            outcome, gain = self._pass_finish(tab, before)
+            if outcome == "weekly_refused":
+                self._note(
+                    f"侦探行令 · 纪事：收取后显示「{WEEKLY_FULL}」，本周经验上限/等级/当前经验读数未变；"
+                    "本次已发送点击被本周上限拒绝，按周上限拒绝归档。")
+                self._verified("weekly_refused", f"{tab} weekly cap refused the dispatched claim")
+                weekly_full = True
+            elif outcome == "weekly_reached":
+                self._note(
+                    f"侦探行令 · 纪事经验 +{gain}；{WEEKLY_FULL}"
+                    f"（本周上限 {WEEKLY_LIMIT}/{WEEKLY_LIMIT}，按已领取回执归档）。")
+                self._verified("weekly_reached", f"{tab} reward observed: 纪事经验 +{gain}")
+                claimed = True
+            elif outcome == "settled":
                 self._verified("pass_settlement", f"{tab} reward state refreshed after the claim")
                 claimed = True
-        self.report.sections["pass"] = "claimed" if claimed else "nothing_ready"
+            else:
+                unresolved = (
+                    f"侦探行令 · {label}：已发送一次领取点击，但未取得可确认的收取回执或周上限拒绝证据；"
+                    "保留待核记录，不重复点击，也不据此归档为已领取或已拒绝。")
+                self._uncertain(unresolved)
+                break
+        if unresolved is not None:
+            # Ordinary RewardsError (not stopped/blocked): run() marks only this
+            # section failed, returns home and still runs independent sections.
+            raise RewardsError(unresolved, code="pass_unverified")
+        if claimed:
+            self.report.sections["pass"] = "claimed"
+        elif weekly_full:
+            self.report.sections["pass"] = "weekly_full"
+        else:
+            self.report.sections["pass"] = "nothing_ready"
         self._ensure_home()
 
     # ---- 阶段计划 ---------------------------------------------------
