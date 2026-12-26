@@ -19,8 +19,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from src import workshop_axis
+
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_PLUGIN_BYTES = 8 * 1024 * 1024
+# A data work (kind=axis schema=1) is text only and much smaller than a plugin.
+MAX_DATA_BYTES = 256 * 1024
+MAX_PREVIEW_CHARS = 32768
 MAX_LISTING_ROWS = 150
 MAX_DETAIL_VERSIONS = 200
 # Uncompressed content cap for an inspected package; the public ok-script
@@ -32,6 +37,8 @@ PLUGIN_KIND = "plugin"
 PLUGIN_SCHEMA = 1
 PLUGIN_SOURCE_FILE = ".ok-plugin-source.json"
 SOURCE_FILE_VERSION = 1
+# Data works this client can read: (kind, schema) -> preview handler(payload).
+PREVIEWS = {("axis", 1): workshop_axis.preview}
 
 _VERSION = re.compile(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -292,7 +299,10 @@ def parse_work(row) -> Work:
         notes=notes,
         status=status,
         reason=reason_value,
-        size=_integer(row, "bytes", 1, MAX_PLUGIN_BYTES),
+        size=_integer(
+            row, "bytes", 1,
+            MAX_PLUGIN_BYTES if (kind, schema) == (PLUGIN_KIND, PLUGIN_SCHEMA) else MAX_DATA_BYTES,
+        ),
         cover=bool(cover),
         liked=row.get("liked", 0) == 1,
         saved=row.get("saved", 0) == 1,
@@ -397,12 +407,14 @@ class Client:
         transport=None,
         app_version: str | None = None,
         timeout=(5, 18),
+        previews=None,
     ):
         self.origin = normalize_origin(origin)
         self.app_version = str(app_version) if app_version is not None else _config_version()
         if transport is None:
             transport = HttpTransport(timeout=timeout, trust_env=not is_loopback_origin(self.origin))
         self.transport = transport
+        self.previews = dict(PREVIEWS if previews is None else previews)
 
     # -- transport ---------------------------------------------------------
     def _request(self, endpoint: str, *, limit: int = MAX_RESPONSE_BYTES) -> bytes:
@@ -526,6 +538,66 @@ class Client:
         if published.number != number:
             raise ProtocolError("分享码与作品不一致")
         return published, versions
+
+    # -- data works (read-only preview / save-as) ---------------------------
+    def supports_preview(self, work) -> bool:
+        """Whether this work is a published data work of a known kind/schema."""
+        return (
+            isinstance(work, Work) and not work.is_plugin
+            and (work.kind, work.schema) in self.previews
+        )
+
+    def data(self, work: Work) -> dict:
+        """Download and verify one data work, returning its ``data`` object.
+
+        Only non-plugin kinds with a registered preview handler are accepted.
+        The download is capped at the row size and checked against both the
+        advertised size and SHA-256; the body must be strict JSON shaped
+        exactly ``{"kind": ..., "schema": ..., "data": {...}}`` matching the
+        row.  Nothing is executed or installed here.
+        """
+        if not isinstance(work, Work) or work.is_plugin or (work.kind, work.schema) not in self.previews:
+            raise UnavailableError("该作品当前不能预览或另存")
+        if work.status != "published" or not work.is_compatible(self.app_version):
+            raise UnavailableError("该版本不可下载")
+        if work.size > MAX_DATA_BYTES:
+            raise IntegrityError("工坊数据大小或摘要不符")
+        try:
+            body = self._request(f"download/{work.revision}", limit=work.size)
+        except ResponseTooLarge:
+            raise IntegrityError("工坊数据大小或摘要不符") from None
+        except NotFoundError as error:
+            raise UnavailableError("该版本不可下载") from error
+        if len(body) != work.size or hashlib.sha256(body).hexdigest() != work.sha256:
+            raise IntegrityError("工坊数据大小或摘要不符")
+        document = _loads_strict(body)
+        if (
+            not isinstance(document, dict)
+            or set(document) != {"kind", "schema", "data"}
+            or document.get("kind") != work.kind
+            or document.get("schema") != work.schema
+            or not isinstance(document.get("data"), dict)
+        ):
+            raise IntegrityError("工坊数据内容与条目不符")
+        return document["data"]
+
+    def preview(self, work: Work) -> str:
+        """Download, verify and render the read-only preview text of a data work."""
+        data = self.data(work)
+        handler = self.previews.get((work.kind, work.schema))
+        if handler is None:
+            raise UnavailableError("该作品当前不能预览或另存")
+        try:
+            text = handler(data)
+        except WorkshopError:
+            raise
+        except ValueError as error:
+            raise IntegrityError(str(error) or "工坊数据内容无效") from None
+        except Exception as error:
+            raise IntegrityError("工坊数据内容无效") from error
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_PREVIEW_CHARS:
+            raise IntegrityError("预览内容无效")
+        return text
 
     # -- download ----------------------------------------------------------
     def _download(self, work: Work) -> bytes:

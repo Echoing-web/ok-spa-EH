@@ -131,6 +131,31 @@ def work_row(
     return row
 
 
+def axis_blob(
+    text: str,
+    *,
+    kind: str = "axis",
+    schema: int = 1,
+    data=None,
+    extra=None,
+) -> bytes:
+    """Build the JSON download body of an axis data work (or a tampered one)."""
+    document = {"kind": kind, "schema": schema, "data": {"text": text} if data is None else data}
+    if extra:
+        document.update(extra)
+    return json.dumps(document, ensure_ascii=False).encode("utf-8")
+
+
+def _plugin_like(row) -> bool:
+    """Legacy rows (no kind/schema) and explicit plugin/1 rows are plugins."""
+    return row.get("kind", "plugin") == "plugin" and row.get("schema", 1) == 1
+
+
+def _visible(row, typed: bool) -> bool:
+    """New-type rows are only served to a client that opted in (X-Workshop-Types)."""
+    return typed or _plugin_like(row)
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "WorkshopMock/1.0"
 
@@ -166,6 +191,7 @@ class _Handler(BaseHTTPRequestHandler):
             "path": self.path,
             "headers": {key.lower(): value for key, value in self.headers.items()},
         })
+        typed = self.headers.get("X-Workshop-Types") == "1"
         parsed = urlsplit(self.path)
         override = service.overrides.get(parsed.path)
         if override is not None:
@@ -173,7 +199,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(status, body, headers)
             return
         if parsed.path == "/api/v1/works":
-            self._json(200, {"items": list(service.rows), "user": service.user})
+            items = [row for row in service.rows if isinstance(row, dict) and _visible(row, typed)]
+            self._json(200, {"items": items, "user": service.user})
             return
         if parsed.path.startswith("/api/v1/works/"):
             raw = parsed.path[len("/api/v1/works/"):]
@@ -181,7 +208,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(404, {"detail": "not found"})
                 return
             number = int(raw)
-            versions = [row for row in service.rows if isinstance(row, dict) and row.get("id") == number]
+            versions = [
+                row for row in service.rows
+                if isinstance(row, dict) and row.get("id") == number and _visible(row, typed)
+            ]
             if not versions:
                 self._json(404, {"detail": "not found"})
                 return
@@ -192,11 +222,21 @@ class _Handler(BaseHTTPRequestHandler):
             if not raw.isdigit() or int(raw) not in service.blobs:
                 self._json(404, {"detail": "not found"})
                 return
+            row = next(
+                (item for item in service.rows
+                 if isinstance(item, dict) and item.get("revision") == int(raw)),
+                None,
+            )
+            if row is not None and not _visible(row, typed):
+                self._json(404, {"detail": "not found"})
+                return
             blob = service.blobs[int(raw)]
             self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
+            content_type = "application/zip" if row is None or _plugin_like(row) else "application/json; charset=utf-8"
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(blob)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Vary", "X-Workshop-Types")
             self.end_headers()
             if self.command == "HEAD":
                 return
