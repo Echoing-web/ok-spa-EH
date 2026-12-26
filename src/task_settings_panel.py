@@ -157,6 +157,14 @@ _HOTEL_REWARD_OPTIONS = (
     ("Decline (Free)", "放弃（不消耗精力）", "Decline (free)"),
 )
 
+_HOTEL_MAX_ROOMS_OPTIONS = (
+    ("Off (Full Run)", "关闭（完整一轮）", "Off (Full Run)"),
+    ("1 Room", "1 间", "1 Room"),
+    ("3 Rooms", "3 间", "3 Rooms"),
+    ("6 Rooms", "6 间", "6 Rooms"),
+    ("12 Rooms", "12 间", "12 Rooms"),
+)
+
 
 TASK_SETTINGS: dict[str, dict] = {
     # Auto Battle exposes only its three sub-feature switches on the Tasks page.
@@ -276,9 +284,15 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_zh="在房间或战斗中途启动时，按左上角 HUD 显示的关卡、难度和进度继续当前对局。",
                 tip_en="Continue a room or battle already in progress using the level and difficulty shown in the top-left HUD.",
             ),
+            _field(
+                "Max Rooms", "最大房间数", "Max rooms", kind="enum",
+                options=_HOTEL_MAX_ROOMS_OPTIONS,
+                tip_zh="达到设定的清房数后不再开新房间，仅在战后选卡完成且确认脱战安全室内状态时按 Esc 并点击暂停菜单「保留进度」保存离店。",
+                tip_en="Stop starting new rooms after this quota, saving with Esc and Keep Progress only after card selection in a safe out-of-combat room.",
+            ),
         ),
-        "note_zh": "启动后会实际开战、在战后选卡时用数字键 2 选中间一张再按 F 确认（不点击卡面）、关闭奖励弹窗，并按「最终住宿激励」选择领取双倍、单倍或放弃，随后从结算页退出；不购买物品或体力、不重新挑战。只有四个队伍槽位都确认是空位且能看到「推荐搭档」时才会按推荐队伍设置应用方案；已有阵容、手动编队或无法确认时会停下。遇到特殊页面、关卡/难度不明、战斗失败或房号冲突时会停下并截图。可从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；也可在入口、大厅、登记页或房间、战斗中途启动；开启「中途继续当前对局」时按左上角 HUD 接管当前对局。",
-        "note_en": "Starting the task really starts fights, selects the middle card with the number key 2 and confirms it with F whenever a post-battle selection appears (never clicking the card face), closes reward popups, claims the configured double, single, or declined final lodging reward, and exits from the settlement summary. It never buys items, buys stamina, or retries a failed battle. It applies the configured recommended team only when all four party slots are confirmed empty and 推荐搭档 is visible; it leaves the party unchanged and stops for an existing party, Manual, or an unconfirmed lineup. It stops and saves a screenshot on special pages, unclear level or difficulty, battle failure, or conflicting room numbers. From the open-world HUD, press F2 to open 待办事项, switch to the 希尔伯特旅馆 tab, click the hotel card, and press F at the entrance; it can also start at the entrance, lobby, registration page, room, or battle. With Resume Current Run enabled, adopt a run inside a room or battle from the top-left HUD.",
+        "note_zh": "启动后会实际开战、在战后选卡时用数字键 2 选中间一张再按 F 确认（不点击卡面）、关闭奖励弹窗，并按「最终住宿激励」选择领取双倍、单倍或放弃，随后从结算页退出；不购买物品或体力、不重新挑战。只有四个队伍槽位都确认是空位且能看到「推荐搭档」时才会按推荐队伍设置应用方案；已有阵容、手动编队或无法确认时会停下。遇到特殊页面、关卡/难度不明、战斗失败或房号冲突时会停下并截图。可从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；也可在入口、大厅、登记页或房间、战斗中途启动；开启「中途继续当前对局」时按左上角 HUD 接管当前对局。设置「最大房间数」后，达到配额并确认战后选卡完成、处于脱战安全室内状态时，按 Esc 并点击「保留进度」保存离店；未知页或战斗未结束时不保存离店。",
+        "note_en": "Starting the task really starts fights, selects the middle card with the number key 2 and confirms it with F whenever a post-battle selection appears (never clicking the card face), closes reward popups, claims the configured double, single, or declined final lodging reward, and exits from the settlement summary. It never buys items, buys stamina, or retries a failed battle. It applies the configured recommended team only when all four party slots are confirmed empty and 推荐搭档 is visible; it leaves the party unchanged and stops for an existing party, Manual, or an unconfirmed lineup. It stops and saves a screenshot on special pages, unclear level or difficulty, battle failure, or conflicting room numbers. From the open-world HUD, press F2 to open 待办事项, switch to the 希尔伯特旅馆 tab, click the hotel card, and press F at the entrance; it can also start at the entrance, lobby, registration page, room, or battle. With Resume Current Run enabled, adopt a run inside a room or battle from the top-left HUD. With Max Rooms set, once the quota is cleared and post-battle card selection is complete in a confirmed safe out-of-combat room state, press Esc and click Keep Progress to save and leave; never on unknown pages or while a battle is unfinished.",
     },
     "AutoCollectCluesTask": {
         "summary_zh": "自动识别并点击画面中的线索，没有线索时按住 S 转动镜头继续寻找，最后结束观察。",

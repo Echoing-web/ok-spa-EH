@@ -97,6 +97,19 @@ MAX_BONUS_CLICKS = 3
 MAX_SETTLEMENT_PRESSES = 3
 MAX_EXIT_CLICKS = 3
 MAX_SHOP_EXITS = 3
+# H2 maximum-rooms quota: once the configured number of rooms has been
+# cleared, never start another fight or pick another door; only save and leave
+# through the pause menu's 「保留进度」 from a positively confirmed post-battle
+# safe indoor room state (cards finished, no combat HUD/banner, next-room
+# prompt visible).  0 disables the quota and keeps the previous full-run flow.
+QUOTA_MAX_ROOMS = (0, 1, 3, 6, 12)
+QUOTA_ESC_LABEL = "达到最大房间数：按Esc保留进度"
+QUOTA_ESC_RETRY_SECONDS = 2.0
+MAX_QUOTA_ESC_PRESSES = 3
+MAX_QUOTA_KEEP_CLICKS = 3
+QUOTA_TIMEOUT_SECONDS = 30.0
+QUOTA_SAFE_TIMEOUT_SECONDS = 20.0
+QUOTA_SAFE_FRAMES = 2
 HOME_CONFIRM_FRAMES = 2
 TEAM_SETUP_TIMEOUT_SECONDS = 4.0
 LEVEL_SWITCH_TIMEOUT_SECONDS = 6.0
@@ -249,6 +262,7 @@ class HotelEngine:
         combat_factory=None,
         resume: bool = False,
         reward: str = "decline",
+        max_rooms: int = 0,
     ):
         if mode not in vision.TIER_MODES:
             raise ValueError("旅馆难度模式无效")
@@ -260,6 +274,8 @@ class HotelEngine:
             raise ValueError("旅馆中途继续设置无效")
         if reward not in ("double", "single", "decline"):
             raise ValueError("旅馆结算奖励设置无效")
+        if type(max_rooms) is not int or max_rooms not in QUOTA_MAX_ROOMS:
+            raise ValueError("旅馆最大房间数设置无效")
         self.session = session
         self.mode = mode
         self.offset = offset
@@ -267,6 +283,20 @@ class HotelEngine:
         self.team = team
         self.resume = resume
         self.reward = reward
+        self.max_rooms = max_rooms
+        self._rooms_cleared = 0
+        self._quota_orphan_victory = False
+        self._quota_exit_active = False
+        self._quota_started_at = None
+        self._quota_esc_at = None
+        self._quota_esc_presses = 0
+        self._quota_keep_at = None
+        self._quota_keep_clicks = 0
+        self._quota_keep_clicked = False
+        self._quota_done_frames = 0
+        self._quota_wait_room = None
+        self._quota_wait_since = None
+        self._quota_safe_frames = 0
         self.resumed = False
         self._resume_since = None
         self.task = session.task
@@ -460,6 +490,16 @@ class HotelEngine:
         self._reward_card_clicked_at = None
         self._reshape_pressed_at = None
         self._reshape_presses = 0
+        self._quota_reset_wait()
+        self._quota_exit_active = False
+        self._quota_started_at = None
+        self._quota_esc_at = None
+        self._quota_esc_presses = 0
+        self._quota_keep_at = None
+        self._quota_keep_clicks = 0
+        self._quota_keep_clicked = False
+        self._quota_done_frames = 0
+        self._quota_orphan_victory = False
         self._pending = None
         self._unknown = 0
         self._unstable = 0
@@ -667,6 +707,201 @@ class HotelEngine:
         self._reset_run_state()
         self._log("已终止失败的住宿，重新登记入住")
 
+    # ---- maximum-rooms quota (H2) ----------------------------------------
+    def _quota_reset_wait(self):
+        self._quota_wait_room = None
+        self._quota_wait_since = None
+        self._quota_safe_frames = 0
+
+    def _quota_blocks_combat(self) -> bool:
+        """Quota reached in a non-final room: never take over a new fight."""
+        return (
+            self.max_rooms > 0
+            and self._rooms_cleared >= self.max_rooms
+            and self.last_progress is not None
+            and self.last_progress[0] < self.last_progress[1]
+        )
+
+    def _quota_early(self, view, frame, now: float):
+        """Pages before room evidence: finish an active save-exit, or hold
+        instead of taking over another fight once the quota is reached."""
+        if self.max_rooms <= 0:
+            return None, False
+        if self._quota_exit_active:
+            action = self._quota_exit_action(view, frame, now)
+            return action, action is None
+        progress = self.last_progress
+        if (
+            progress is not None
+            and progress[0] == progress[1]
+            and self._final_cleared_room == progress
+        ):
+            # Final boss already defeated: keep the original reward/checkout flow.
+            return None, False
+        if (
+            self._rooms_cleared >= self.max_rooms
+            and find_combat_hud(frame) is not None
+        ):
+            if (
+                progress is None
+                and not self.register_sent
+                and self.resume
+                and self._rooms_cleared == 0
+            ):
+                # Resuming inside a fight that was already running before the
+                # task started: finish that one fight via the normal takeover.
+                return None, False
+            self._known_wait = True
+            if self._quota_wait_since is None:
+                self._quota_wait_since = now
+            if now - self._quota_wait_since >= QUOTA_SAFE_TIMEOUT_SECONDS:
+                return HotelAction(
+                    "stop",
+                    f"已达最大房间数（{self.max_rooms} 间），但画面仍显示战斗状态，"
+                    f"{QUOTA_SAFE_TIMEOUT_SECONDS:g} 秒内未确认脱战安全室内状态，"
+                    "已停止并保留当前画面（未按 Esc 保存，也未开始新的战斗）。",
+                ), False
+            return None, True
+        return None, False
+
+    def _quota_room(self, view, frame, now: float, room: tuple[int, int]):
+        """Quota gate inside a confirmed room.  Returns (action, hold)."""
+        if self.max_rooms <= 0:
+            return None, False
+        if room[0] == room[1] and self._final_cleared_room == room:
+            # Final boss already defeated: keep the original reward/checkout flow.
+            return None, False
+        if self._quota_exit_active:
+            action = self._quota_exit_action(view, frame, now)
+            return action, action is None
+        if self._rooms_cleared < self.max_rooms:
+            self._quota_reset_wait()
+            return None, False
+        # Quota reached: never start another battle, never choose another door.
+        self._known_wait = True
+        if self._quota_wait_room != room or self._quota_wait_since is None:
+            self._quota_wait_room = room
+            self._quota_wait_since = now
+            self._quota_safe_frames = 0
+        if self._quota_safe(view, frame, room):
+            self._quota_safe_frames += 1
+            if self._quota_safe_frames >= QUOTA_SAFE_FRAMES:
+                return self._begin_quota_exit(now, room), False
+            return None, True
+        self._quota_safe_frames = 0
+        if now - self._quota_wait_since >= QUOTA_SAFE_TIMEOUT_SECONDS:
+            return HotelAction(
+                "stop",
+                f"已达最大房间数（{self.max_rooms} 间），但战后选卡结束后 "
+                f"{QUOTA_SAFE_TIMEOUT_SECONDS:g} 秒内未能确认脱战安全室内状态，"
+                "已停止并保留当前画面（未按 Esc 保存，也未继续战斗）。",
+            ), False
+        return None, True
+
+    def _quota_safe(self, view, frame, room: tuple[int, int]) -> bool:
+        """Positive evidence of a post-battle, card-completed safe indoor room:
+        the same non-final room HUD, a readable next-room door prompt, no
+        combat HUD or battle-result banner, no card page/title and no start
+        prompt.  Anything else is treated as unknown and never saved from."""
+        if self.last_progress != room or room[0] >= room[1]:
+            return False
+        if self._card_page is not None or self._pending_card_title is not None:
+            return False
+        if view.text(vision.ROOM_TITLE, scale=view.text_scale) in vision._CARD_TITLES:
+            return False
+        if vision.battle_result(view) is not None:
+            return False
+        if find_combat_hud(frame) is not None:
+            return False
+        if not room_prompt(view, room):
+            return False
+        if self._room_start(view) or vision.room_start_hint(view):
+            return False
+        return True
+
+    def _begin_quota_exit(self, now: float, room: tuple[int, int]) -> HotelAction:
+        self._quota_exit_active = True
+        self._quota_started_at = now
+        self._quota_esc_at = None
+        self._quota_esc_presses = 0
+        self._quota_keep_at = None
+        self._quota_keep_clicks = 0
+        self._quota_keep_clicked = False
+        self._quota_done_frames = 0
+        self._quota_reset_wait()
+        self._log(
+            f"已达最大房间数 {self.max_rooms} 间（本轮已清 {self._rooms_cleared} 间），"
+            f"战后选卡已完成并确认房间 {room[0]}/{room[1]} 为脱战安全室内状态，"
+            "按 Esc 选择「保留进度」保存并退出"
+        )
+        return HotelAction("press", QUOTA_ESC_LABEL, key="esc")
+
+    def _quota_exit_action(self, view, frame, now: float) -> HotelAction | None:
+        pause = vision.pause_menu_action(view)
+        if pause is not None:
+            if self._quota_keep_clicks >= MAX_QUOTA_KEEP_CLICKS:
+                return HotelAction(
+                    "stop",
+                    "已达最大房间数：点击「保留进度」后仍未返回难度选择界面，"
+                    "已停止并保留当前画面。",
+                )
+            if (
+                self._quota_keep_at is None
+                or now - self._quota_keep_at >= RETRY_SECONDS
+            ):
+                return pause
+            self._known_wait = True
+            return None
+        if self._quota_keep_clicked:
+            if (
+                vision.abandon_run_action(view) is not None
+                or vision.rebook_run_action(view) is not None
+                or vision.returned_home(view)
+            ):
+                self._quota_done_frames += 1
+                if self._quota_done_frames >= HOME_CONFIRM_FRAMES:
+                    return HotelAction("quota_done", "达到最大房间数并保存退出")
+                self._known_wait = True
+                return None
+            self._quota_done_frames = 0
+            if (
+                self._quota_started_at is not None
+                and now - self._quota_started_at >= QUOTA_TIMEOUT_SECONDS
+            ):
+                return HotelAction(
+                    "stop",
+                    "已达最大房间数：点击「保留进度」后未能确认已回到难度选择界面，"
+                    "已停止并保留当前画面。",
+                )
+            self._known_wait = True
+            return None
+        if self._quota_esc_at is None or (
+            now - self._quota_esc_at >= QUOTA_ESC_RETRY_SECONDS
+            and self._quota_esc_presses < MAX_QUOTA_ESC_PRESSES
+        ):
+            return HotelAction("press", QUOTA_ESC_LABEL, key="esc")
+        if (
+            self._quota_started_at is not None
+            and now - self._quota_started_at >= QUOTA_TIMEOUT_SECONDS
+        ):
+            return HotelAction(
+                "stop",
+                "已达最大房间数：按 Esc 后未识别到暂停菜单的「保留进度」按钮，"
+                "已停止并保留当前画面（未继续战斗）。",
+            )
+        self._known_wait = True
+        return None
+
+    def _quota_complete_message(self) -> str:
+        progress = (
+            f"{self.last_progress[0]}/{self.last_progress[1]}"
+            if self.last_progress else "未知"
+        )
+        return (
+            f"已达最大房间数（{self.max_rooms} 间，本轮已清 {self._rooms_cleared} 间）："
+            f"已通过暂停菜单「保留进度」保存进度并退出对局（当前停留 {progress}）。"
+        )
+
     # ---- input -----------------------------------------------------------
     def _execute(self, action: HotelAction) -> HotelResult | None:
         """Perform a confirmed action.  Returns a result only when stopping."""
@@ -833,6 +1068,10 @@ class HotelEngine:
                 self._keep_progress_at = now
                 self._keep_progress_clicks += 1
                 self._keep_progress_clicked = True
+                if self._quota_exit_active:
+                    self._quota_keep_at = now
+                    self._quota_keep_clicks += 1
+                    self._quota_keep_clicked = True
             elif action.label == "续订客房":
                 self._rebook_at = now
                 self._rebook_clicks += 1
@@ -866,6 +1105,9 @@ class HotelEngine:
             elif action.label == RECOVERY_ESC_LABEL:
                 self._recovery_esc_at = now
                 self._recovery_esc_presses += 1
+            elif action.label == QUOTA_ESC_LABEL:
+                self._quota_esc_at = now
+                self._quota_esc_presses += 1
         if kind == "shop" or (
             kind == "press" and action.label == vision.SHOP_EXIT_LABEL
         ):
@@ -935,6 +1177,12 @@ class HotelEngine:
         self._log("开始旅馆简化战斗")
         outcome = combat.run()
         if outcome.ok:
+            if self.max_rooms > 0:
+                self._rooms_cleared += 1
+                if self.last_progress is None:
+                    # The fight was taken over without reading a room HUD;
+                    # the next confirmed room HUD attributes this victory.
+                    self._quota_orphan_victory = True
             if (
                 self.last_progress is not None
                 and self.last_progress[0] == self.last_progress[1]
@@ -945,6 +1193,12 @@ class HotelEngine:
                 self._final_cleared_room = self.last_progress
                 self._set_final_stage("reward")
                 self._log("首领已击败，开始寻找「住宿激励」结算点")
+            elif self._quota_blocks_combat():
+                self._log(
+                    f"已达最大房间数 {self.max_rooms} 间（本轮已清 "
+                    f"{self._rooms_cleared} 间），战后先完成选卡与奖励弹窗，"
+                    "再确认脱战安全室内状态后保存退出"
+                )
             return None
         if getattr(outcome, "result", None) == "defeat":
             return self._begin_retry(outcome)
@@ -1365,6 +1619,16 @@ class HotelEngine:
             # during a post-victory transition.
             self._register_clicked_at = None
             self._register_clicks = 0
+        if self.max_rooms > 0:
+            if self._quota_orphan_victory:
+                # The fight won before the HUD was readable belongs to this room.
+                self._rooms_cleared = max(self._rooms_cleared, room[0])
+                self._quota_orphan_victory = False
+            else:
+                # Rooms before the current one are already cleared.  This
+                # gives a resumed run its baseline and never lowers a count
+                # already earned through victories in this task.
+                self._rooms_cleared = max(self._rooms_cleared, room[0] - 1)
         self.last_progress = room
         if not self.rooms or self.rooms[-1] != room:
             self.rooms.append(room)
@@ -1793,11 +2057,17 @@ class HotelEngine:
         # short-lived prompt is missed, the fight may already be running.
         # Only take over after registration and once a room has been seen, so
         # lobby or registration UI can never be mistaken for combat.
+        quota_action, quota_hold = self._quota_early(view, frame, now)
+        if quota_action is not None:
+            return quota_action
+        if quota_hold:
+            return None
         if (
             self.register_sent
             and self.last_progress is not None
             and self._exit_clicked_at is None
             and find_combat_hud(view.frame) is not None
+            and not self._quota_blocks_combat()
         ):
             return HotelAction("combat", "接管已开始的简化战斗")
 
@@ -1810,6 +2080,7 @@ class HotelEngine:
             and self.last_progress is None
             and self._exit_clicked_at is None
             and find_combat_hud(view.frame) is not None
+            and self._rooms_cleared == 0
         ):
             return HotelAction("combat", "接管当前对局中已开始的简化战斗")
 
@@ -1970,6 +2241,11 @@ class HotelEngine:
                     self._known_wait = True
                     return None
                 return self._search_turn_action(room, f"寻找{target_name}", now)
+            quota_action, quota_hold = self._quota_room(view, frame, now, room)
+            if quota_action is not None:
+                return quota_action
+            if quota_hold:
+                return None
             if self._room_start(view):
                 return HotelAction(
                     "battle",
@@ -2577,6 +2853,11 @@ class HotelEngine:
             self._unknown = 0
             if action.kind == "stop":
                 return self._stop(action.label, frame)
+            if action.kind == "quota_done":
+                message = self._quota_complete_message()
+                self._info("旅馆完成", message)
+                self._log(message)
+                return HotelResult(True, message, tuple(self.rooms), self.actions)
             if action.kind in (
                 "walk", "walk_final", "walk_fifth", "walk_hourglass",
                 "walk_back", "walk_bypass",

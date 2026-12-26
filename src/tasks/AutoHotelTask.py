@@ -44,6 +44,13 @@ _REWARD_MODES = {
     "Single (x60)": "single",
     "Decline (Free)": "decline",
 }
+_MAX_ROOMS_MODES = {
+    "Off (Full Run)": 0,
+    "1 Room": 1,
+    "3 Rooms": 3,
+    "6 Rooms": 6,
+    "12 Rooms": 12,
+}
 
 
 class AutoHotelTask(ForegroundGuard, MyBaseTask):
@@ -69,7 +76,13 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             "continues that run instead of registering again. Stops and saves a "
             "screenshot on unclear difficulty or progress, untrusted pages, "
             "combat failure, lost focus, or timeout. It never buys items or "
-            "stamina, and never retries a failed battle."
+            "stamina, and never retries a failed battle. "
+            "When Max Rooms is set to 1, 3, 6 or 12 rooms, the task stops "
+            "starting new rooms once that many rooms have been cleared: after "
+            "the post-battle card selection is finished and the room is "
+            "confirmed safe and out of combat, it presses Esc, clicks Keep "
+            "Progress in the pause menu to save and leave, and ends. It never "
+            "saves or leaves from an unknown page or during a battle."
         )
         self.default_config.update({
             "Difficulty": "Lowest",
@@ -78,6 +91,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             "Team": "Recommended 1",
             "Final Reward": "Double (x120)",
             "Resume Current Run": True,
+            "Max Rooms": "Off (Full Run)",
         })
         self.config_description.update({
             "Difficulty": (
@@ -117,6 +131,17 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
                 "difficulty take priority over the Level and Difficulty settings "
                 "for that in-progress run; new runs still use those settings."
             ),
+            "Max Rooms": (
+                "Off (Full Run) keeps the original behaviour and plays the whole "
+                "run to the final settlement. 1 Room, 3 Rooms, 6 Rooms or 12 Rooms "
+                "sets a maximum number of cleared rooms for this task: once the "
+                "quota is reached, no new room or battle is started; only after "
+                "the post-battle card selection is complete and the room is "
+                "confirmed safe and out of combat does the task press Esc and "
+                "click Keep Progress in the pause menu to save and leave. "
+                "Unknown pages, an unfinished battle or an unreadable room never "
+                "trigger the save-exit."
+            ),
         })
         self.config_type.update({
             "Difficulty": {
@@ -130,6 +155,9 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             },
             "Final Reward": {
                 "options": list(_REWARD_MODES),
+            },
+            "Max Rooms": {
+                "options": list(_MAX_ROOMS_MODES),
             },
         })
 
@@ -187,6 +215,12 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
         elif key == "Resume Current Run":
             if not isinstance(value, bool):
                 return "Resume Current Run must be true or false."
+        elif key == "Max Rooms":
+            if value not in _MAX_ROOMS_MODES:
+                return (
+                    "Max Rooms must be Off (Full Run), 1 Room, 3 Rooms, "
+                    "6 Rooms, or 12 Rooms."
+                )
         return None
 
     def run(self):
@@ -196,6 +230,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
         team_choice = self.config.get("Team", "Recommended 1")
         reward_choice = self.config.get("Final Reward", "Double (x120)")
         resume = self.config.get("Resume Current Run", True)
+        max_rooms_choice = self.config.get("Max Rooms", "Off (Full Run)")
         error = None
         for key, value in (
             ("Difficulty", difficulty),
@@ -204,6 +239,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             ("Team", team_choice),
             ("Final Reward", reward_choice),
             ("Resume Current Run", resume),
+            ("Max Rooms", max_rooms_choice),
         ):
             error = self.validate_config(key, value)
             if error is not None:
@@ -218,11 +254,13 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
         level = _LEVEL_MODES[level_choice]
         team = _TEAM_MODES[team_choice]
         reward = _REWARD_MODES[reward_choice]
+        max_rooms = _MAX_ROOMS_MODES[max_rooms_choice]
         session = HotelSession(self)
         try:
             result = HotelEngine(
                 session, mode=mode, offset=offset, level=level, team=team,
                 hit_factory=make_hit, resume=resume, reward=reward,
+                max_rooms=max_rooms,
             ).run()
         except Exception as exc:
             if is_task_cancel(exc):
@@ -237,7 +275,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             record_diagnostic(
                 self, "task_outcome", outcome="unexpected_error", result=False,
                 mode=mode, offset=offset, level=level, team=team,
-                resume=resume, reward=reward,
+                resume=resume, reward=reward, max_rooms=max_rooms,
                 error_type=type(exc).__name__, error=str(exc),
             )
             self.capture_failure(
@@ -256,7 +294,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             record_diagnostic(
                 self, "task_outcome", outcome="finished", result=True,
                 mode=mode, offset=offset, level=level, team=team,
-                resume=resume, reward=reward,
+                resume=resume, reward=reward, max_rooms=max_rooms,
                 rooms=list(result.rooms), actions=result.actions,
             )
         else:
@@ -264,7 +302,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             record_diagnostic(
                 self, "task_outcome", outcome="stopped", result=False,
                 mode=mode, offset=offset, level=level, team=team,
-                resume=resume, reward=reward,
+                resume=resume, reward=reward, max_rooms=max_rooms,
                 rooms=list(result.rooms), actions=result.actions,
             )
             self.capture_failure(message, code="hotel_stopped")
