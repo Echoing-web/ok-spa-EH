@@ -18,6 +18,7 @@ from . import model
 from .hint import Follow
 from .model import EMPTY, AxisError
 from .overlay import View
+from .team_wheel import TeamReading, lineup_problem
 
 
 NO_AXIS = 'no-axis'
@@ -98,13 +99,18 @@ class Reminder:
         """Compare the observed in-game lineup with the axis team.
 
         ``names`` is the lineup in slot order.  ``None`` means the lineup
-        cannot be confirmed, which stops guidance.  This hook is only called
-        when a team probe is available; the local task has no such probe, so
-        team consistency is structural until a probe is wired in.
+        cannot be confirmed, which stops guidance.  A :class:`TeamReading`
+        from the real wheel adapter is compared by :func:`lineup_problem`,
+        which also fails closed on unrecognized slots and the characters that
+        have no wheel template.  Plain name sequences stay accepted for
+        injected probes and the legacy structural tests.
         """
         if not self.fighting:
             return ''
-        self.team = team_mismatch(self.axis, names)
+        if isinstance(names, TeamReading):
+            self.team = lineup_problem(self.axis, names)
+        else:
+            self.team = team_mismatch(self.axis, names)
         return self.team
 
     # observation -------------------------------------------------------

@@ -112,27 +112,31 @@ def lead_attack(task, rec, ex, now=0.0):
 
 
 class TestAxisAutoTask(unittest.TestCase):
-    def test_default_config_is_manual_opt_in_and_hooks_are_neutral(self):
+    def test_default_config_is_manual_opt_in_and_default_vision_fails_closed(self):
         task, _, rec = make_task()
         self.assertIs(task.default_config['_enabled'], False)
         self.assertEqual(task.trigger_interval, 0.08)
         self.assertEqual(task.name, 'Axis Auto')
         self.assertIsInstance(task._drive, AxisDrive)
-        # Real task hooks without a screenshot/vision provider send nothing.
-        self.assertIsNone(task._read_team(object()))
-        self.assertIsNone(task._read_seen(object(), two_axis()))
+        # Real (un-overridden) task hooks no longer return a constant None:
+        # an unusable frame comes back as an explained team problem and no state.
+        raw = AxisAutoTask(Mock(), None)
+        reading = raw._read_team(object())
+        self.assertTrue(reading.problem)
+        self.assertIn('看不清战斗画面', reading.problem)
+        self.assertIsNone(raw._read_seen(object(), two_axis()))
         self.assertEqual(rec.events, [])
         self.assertEqual(held_controls(task), set())
 
     def test_production_vision_hooks_fail_closed_for_team_and_seen(self):
-        # Multi-member axis: current production code cannot identify the team.
+        # Multi-member axis with an unreadable frame stops with the vision reason.
         task, _, rec = make_task(default_vision=True)
         with running(two_axis()):
             task.run()
             for _ in range(5):
                 task.run()
         self.assertEqual(rec.events, [])
-        self.assertIn(NO_TEAM.split('，')[0], message(task))
+        self.assertIn('确认不了游戏里当前的队伍', message(task))
 
         # Single-member axis has no team question, but still needs skill sight.
         task, _, rec = make_task(default_vision=True)

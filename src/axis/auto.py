@@ -9,8 +9,10 @@
 * ``ok-script`` 的 trigger 生命周期、暂停事件和 ``FreshFrameMixin``。
 
 不另起调度或输入框架。默认配置明确关闭、手动开启；开启时关闭会抢输入的
-自动战斗（本地已合并自动化解/自动闪避）。默认没有队伍/技能视觉，因此真实
-任务默认只会在确认看清状态后才发送；测试通过重写读取钩子注入状态。
+自动战斗（本地已合并自动化解/自动闪避）。默认生产路径用
+:func:`src.axis.combat_vision.read_state` 读当前帧：队伍轮盘/头像、当前上场
+编号、E 技能与 Q 绝技亮暗、轮盘圆盘是否攒满；任何一项看不清、队伍或轴对
+不上、素材缺失都停手并解释。确定性测试用真实标定截图/合成帧走默认识别路线。
 """
 from __future__ import annotations
 
@@ -32,9 +34,11 @@ from src.tasks.foreground import ForegroundGuard
 from src.tasks.fresh_frame import FreshFrameMixin
 
 from . import keys
+from .combat_vision import read_state
 from .model import describe
-from .play import Play
+from .play import Play, Seen
 from .reminder import active, team_mismatch
+from .team_wheel import TeamReading, lineup_problem
 
 logger = logging.getLogger(__name__)
 
@@ -246,6 +250,8 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         self._last_combat = None
         self._logged = ''
         self._pause_listener_unregister = None
+        self._obs_cache = None
+        self._last_vision_problem = ''
 
     # ------------------------------------------------------------- hooks
     def _now(self):
@@ -258,17 +264,52 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         return keys.held_keys()
 
     def _read_team(self, frame):
-        """Current lineup in slot order, or None when no probe exists.
+        """Read the real team wheel for ``frame`` (returns a :class:`TeamReading`).
 
-        Local build has no team-wheel vision yet, so the default is None; a
-        multi-member axis then fails closed before any key is sent.  Override
-        this hook when a trusted lineup probe becomes available.
+        Problems are carried in ``TeamReading.problem`` so the task can stop
+        with the visual adapter's explanation instead of a generic message.
         """
-        return None
+        observation = self._observe(frame)
+        if observation.problem and not observation.team.problem:
+            return TeamReading(members=observation.team.members, active=observation.team.active,
+                               problem=observation.problem)
+        return observation.team
 
     def _read_seen(self, frame, axis):
-        """Observed in-combat state; None means cannot tell (fail closed)."""
-        return None
+        """Observed in-combat state from real vision; None means cannot tell.
+
+        Unknown E/Q state is represented as not-lit with both ``*_dark`` false:
+        the driver then never presses that key without confirmed lit state.
+        """
+        observation = self._observe(frame)
+        if observation.problem and (not observation.readable or len(axis.team) > 1):
+            # A single-member axis never asks about the team wheel: a hidden
+            # wheel does not block its skill reading.  A frame that cannot be
+            # read at all fails closed with the role/skill wording instead of
+            # blaming the (irrelevant) team wheel.
+            if len(axis.team) == 1 and not observation.readable and observation.problem.startswith('看不清战斗画面'):
+                self._last_vision_problem = NO_SEEN
+            else:
+                self._last_vision_problem = observation.problem
+            return None
+        self._last_vision_problem = ''
+        slot = observation.active
+        if (len(axis.team) > 1 and (isinstance(slot, bool) or not isinstance(slot, int)
+                                    or not 1 <= slot <= len(axis.team))):
+            slot = None
+        return Seen(
+            slot=slot, skill=observation.skill_lit, skill_dark=observation.skill_dark,
+            ultimate=observation.ultimate_lit, ultimate_dark=observation.ultimate_dark,
+            full=observation.charged)
+
+    def _observe(self, frame):
+        """Read one frame's full combat state, cached for the current run only."""
+        cache = self._obs_cache
+        if cache is not None and cache[0] is frame:
+            return cache[1]
+        observation = read_state(frame)
+        self._obs_cache = (frame, observation)
+        return observation
 
     # ------------------------------------------------------------- lifecycle
     def on_create(self):
@@ -298,6 +339,8 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         self._play = None
         self._axis = None
         self._last_combat = None
+        self._obs_cache = None
+        self._last_vision_problem = ''
 
     def _on_executor_paused(self, paused=False):
         if paused:
@@ -528,6 +571,7 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             return self._abort(reason or '没有选中的轴，先到打轴页选一套')
         if self._axis is not None and self._axis != axis:
             self._clear_play()
+        self._obs_cache = None  # every run reads its fresh frame afresh
 
         if len(axis.team) > 1:
             try:
@@ -536,7 +580,10 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                 team = None
             if team is None:
                 return self._abort(NO_TEAM)
-            problem = team_mismatch(axis, team)
+            if isinstance(team, TeamReading):
+                problem = lineup_problem(axis, team)
+            else:
+                problem = team_mismatch(axis, team)
             if problem:
                 return self._abort(problem + '；已停止自动打轴并松开按键')
 
@@ -545,11 +592,12 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         except Exception:
             seen = None
         if seen is None:
-            return self._abort(NO_SEEN)
+            return self._abort(getattr(self, '_last_vision_problem', '') or NO_SEEN)
+        observation = self._observe(frame)
         if len(axis.team) > 1:
             slot = seen.slot
             if (isinstance(slot, bool) or not isinstance(slot, int)
-                    or not 1 <= slot <= len(axis.team) or axis.team[slot - 1] == '空'):
+                    or not 1 <= slot <= len(axis.team)):
                 return self._abort(NO_SLOT)
 
         if self._play is None or self._axis != axis:
@@ -573,5 +621,8 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             self._clear_play()
             self._say(result.detail or '输入没有确认发出，已停止自动打轴并松开按键')
             return False
-        self._say(STEP_MSG.format(step=describe(self._play.track.step, axis.team)))
+        shown = describe(self._play.track.step, axis.team)
+        if observation.warning:
+            shown = f'{shown}（{observation.warning}）'
+        self._say(STEP_MSG.format(step=shown))
         return False
