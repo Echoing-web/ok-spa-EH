@@ -1,0 +1,1164 @@
+"""Workshop page and UI-independent catalog controller.
+
+The page only browses an explicitly configured read-only workshop service,
+validates downloads, and delegates install/update/uninstall to the public
+ok-script 3.0.31 plugin entry points (through :mod:`src.workshop_install`).
+There is no default service address, no login, no upload and no credential.
+The last successfully loaded catalog is kept when a later refresh fails.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit,
+    QListWidget, QListWidgetItem, QMessageBox, QSizePolicy, QTextBrowser,
+    QVBoxLayout, QWidget,
+)
+
+from ok.ui.qt.kit import Button, Card, Label
+from ok.ui.qt.widget.CustomTab import CustomTab
+
+from src.ui_text import tr as _tr
+from src.workshop_client import (
+    Client, NotFoundError, PLUGIN_KIND, Work, WorkshopError, parse_share_code,
+)
+from src.workshop_install import (
+    WorkshopInstaller, github_import_assets, github_import_plugin, import_local_plugin,
+)
+
+logger = logging.getLogger(__name__)
+
+ENV_ORIGIN = "OK_SPA_WORKSHOP_URL"
+
+
+def configured_origin() -> str:
+    """Return the explicitly configured workshop origin, or '' if unset.
+
+    There is deliberately no built-in default endpoint.  Users who self-host
+    a workshop service set ``OK_SPA_WORKSHOP_URL`` (HTTPS or loopback HTTP).
+    """
+    return os.environ.get(ENV_ORIGIN, "").strip()
+
+
+def _status_label(status: str) -> str:
+    return {
+        "published": _tr("已发布", "Published"),
+        "pending": _tr("审核中", "Pending review"),
+        "withdrawn": _tr("已下架", "Withdrawn"),
+        "rejected": _tr("未通过审核", "Rejected"),
+    }.get(status, status)
+
+
+def _config_version() -> str:
+    try:
+        from src.config import version
+        return str(version)
+    except Exception:  # pragma: no cover - the app always has configuration
+        return ""
+
+
+class WorkshopController:
+    """UI-independent workshop state; synchronous and safe to test directly."""
+
+    def __init__(self, *, client: Client | None = None, installer: WorkshopInstaller | None = None,
+                 app_version: str | None = None, github_session=None):
+        self.client = client
+        self.installer = installer
+        self.github_session = github_session
+        if app_version is None:
+            app_version = getattr(client, "app_version", None) or getattr(installer, "app_version", None)
+        self.app_version = str(app_version) if app_version else _config_version()
+        self.items: tuple[Work, ...] = ()
+        self.loaded = False
+        self.stale = False
+        self.error = ""
+        self.login = ""
+        self.detail_versions: dict[int, tuple[Work, ...]] = {}
+        self._installed: dict[str, dict] = {}
+        self._updates: dict[str, Work] = {}
+        self._pending: dict[str, dict] = {}
+
+    @property
+    def origin(self) -> str:
+        return getattr(self.client, "origin", "") or ""
+
+    # -- installed state ---------------------------------------------------
+    def installed_entries(self) -> dict[str, dict]:
+        return dict(self._installed)
+
+    def pending_changes(self) -> dict[str, dict]:
+        return dict(self._pending)
+
+    def installed_entry(self, namespace: str | None) -> dict | None:
+        return self._installed.get(namespace) if namespace else None
+
+    def update_candidate(self, namespace: str | None) -> Work | None:
+        return self._updates.get(namespace) if namespace else None
+
+    def refresh_installed(self) -> dict[str, dict]:
+        if self.installer is None:
+            self._installed = {}
+            self._updates = {}
+            self._pending = {}
+            return {}
+        try:
+            self._installed = self.installer.installed_entries()
+            self._pending = self.installer.pending_changes()
+            works = [work for work in self.items if work.is_plugin and work.status == "published"]
+            self._updates = self.installer.update_candidates(works) if works else {}
+        except Exception as error:  # a broken import folder must not blank the catalog
+            logger.warning("Could not read installed workshop plugins: %s", error)
+            self._installed = {}
+            self._updates = {}
+            self._pending = {}
+        return dict(self._installed)
+
+    # -- catalog -----------------------------------------------------------
+    def _require_client(self) -> Client:
+        if self.client is None:
+            raise WorkshopError(_tr(
+                "未配置工坊服务地址。请把环境变量 OK_SPA_WORKSHOP_URL 设置为你信任的 HTTPS 服务或本机回环地址。",
+                "No workshop service is configured. Set OK_SPA_WORKSHOP_URL to a trusted HTTPS service or a loopback address.",
+            ))
+        return self.client
+
+    def refresh(self, tab: str = "all") -> tuple[tuple[Work, ...], str]:
+        client = self._require_client()
+        try:
+            items, login = client.listing(tab)
+        except WorkshopError as error:
+            self.stale = bool(self.items)
+            self.error = str(error)
+            raise
+        self.items = items
+        self.login = login
+        self.loaded = True
+        self.stale = False
+        self.error = ""
+        self.refresh_installed()
+        return items, login
+
+    def lookup_work(self, share_code_or_text) -> Work:
+        client = self._require_client()
+        number = parse_share_code(share_code_or_text)
+        if number is None:
+            raise WorkshopError(_tr("分享码格式无效，应为 SP-数字。", "Invalid share code; expected SP-123."))
+        published, versions = client.detail_for_published(number)
+        self.detail_versions[number] = versions
+        return published
+
+    def load_detail(self, number: int | str) -> tuple[Work, ...]:
+        client = self._require_client()
+        versions = client.detail(number)
+        self.detail_versions[int(number) if isinstance(number, int) else int(str(number))] = versions
+        return versions
+
+    # -- actions -----------------------------------------------------------
+    def install(self, work: Work, *, auto_update_consent: bool = False) -> dict:
+        if self.installer is None or self.client is None:
+            raise WorkshopError(_tr("工坊安装功能不可用。", "Workshop installation is unavailable."))
+        result = self.installer.install(self.client, work, auto_update_consent=auto_update_consent)
+        self.refresh_installed()
+        return result
+
+    def update(self, work: Work) -> dict:
+        if self.installer is None or self.client is None:
+            raise WorkshopError(_tr("工坊更新功能不可用。", "Workshop updates are unavailable."))
+        result = self.installer.update(self.client, work)
+        self.refresh_installed()
+        return result
+
+    def delete(self, namespace: str) -> dict:
+        if self.installer is None:
+            raise WorkshopError(_tr("插件安装功能不可用。", "Plugin installation is unavailable."))
+        result = self.installer.delete(namespace)
+        self.refresh_installed()
+        return result
+
+    def import_local(self, path) -> dict:
+        if self.installer is not None:
+            result = self.installer.import_local(path)
+            self.refresh_installed()
+            return result
+        return import_local_plugin(path)
+
+    # -- automatic updates -------------------------------------------------
+    def pending_auto_updates(self) -> dict[str, Work]:
+        """Consented automatic updates that could run right now."""
+        if self.installer is None:
+            return {}
+        works = [work for work in self.items if work.is_plugin and work.status == "published"]
+        if not works:
+            return {}
+        try:
+            return self.installer.auto_updates(works)
+        except Exception as error:  # a broken import folder must not break refresh
+            logger.warning("Could not compute automatic updates: %s", error)
+            return {}
+
+    def apply_auto_updates(self) -> list[dict]:
+        """Apply consented automatic updates and refresh the installed state."""
+        if self.installer is None or self.client is None:
+            return []
+        works = [work for work in self.items if work.is_plugin and work.status == "published"]
+        if not works:
+            return []
+        results = self.installer.apply_auto_updates(self.client, works)
+        if results:
+            self.refresh_installed()
+        return list(results)
+
+    # -- GitHub manual import ----------------------------------------------
+    def github_assets(self, repository: str) -> tuple[str, list[dict]]:
+        full, assets = github_import_assets(repository, session=self.github_session)
+        return full, list(assets)
+
+    def import_github(self, asset: dict, *, repository: str | None = None) -> dict:
+        base = self.installer.import_base if self.installer is not None else None
+        result = github_import_plugin(
+            asset, session=self.github_session,
+            import_base=str(base) if base is not None else None,
+            repository=repository,
+        )
+        if self.installer is not None:
+            self.refresh_installed()
+        return result
+
+
+class _JobSignals(QObject):
+    done = Signal(object, object, str)
+
+
+class _Job(QRunnable):
+    def __init__(self, tag, operation, signals: _JobSignals):
+        super().__init__()
+        self.tag = tag
+        self.operation = operation
+        self.signals = signals
+        self.setAutoDelete(True)
+
+    def run(self):
+        try:
+            result = self.operation()
+        except Exception as error:  # delivered to the UI thread for display
+            tag_result, failure = None, str(error) or error.__class__.__name__
+        else:
+            tag_result, failure = result, ""
+        try:
+            self.signals.done.emit(self.tag, tag_result, failure)
+        except RuntimeError:
+            pass
+
+
+class WorkshopPage(CustomTab):
+    """Read-only workshop browser, installer and manual ZIP importer."""
+
+    name = _tr("创意工坊", "Workshop")
+
+    def __init__(
+        self, *args, client=None, installer=None, origin: str | None = None,
+        auto_refresh: bool = True, refresh_interval_ms: int = 30 * 60 * 1000,
+        github_session=None, **kwargs,
+    ):
+        super().__init__(*args, **kwargs)
+        self._busy = None
+        self._current_work: Work | None = None
+        self._config_error = ""
+        self._github_repository = ""
+        self._github_assets: list[dict] = []
+        self._auto_timer: QTimer | None = None
+        if client is None and origin is None:
+            origin = configured_origin()
+        if client is None and origin:
+            try:
+                client = Client(origin)
+            except ValueError as error:
+                self._config_error = str(error)
+                client = None
+        if installer is None and client is not None:
+            try:
+                installer = WorkshopInstaller(client.origin, app_version=client.app_version)
+            except Exception as error:  # pragma: no cover - config invariant
+                logger.warning("workshop installer unavailable: %s", error)
+                installer = None
+        self.controller = WorkshopController(client=client, installer=installer, github_session=github_session)
+        self._signals = _JobSignals(self)
+        self._signals.done.connect(self._on_job_done)
+        self.controller.refresh_installed()
+        self._build_ui()
+        self._refresh_installed_view()
+        self._update_buttons()
+        if auto_refresh and self.controller.client is not None:
+            QTimer.singleShot(0, self.refresh_catalog)
+        if auto_refresh and self.controller.client is not None and refresh_interval_ms > 0:
+            self._auto_timer = QTimer(self)
+            self._auto_timer.setInterval(int(refresh_interval_ms))
+            self._auto_timer.timeout.connect(self._on_auto_timer)
+            self._auto_timer.start()
+
+    @property
+    def client(self):
+        return self.controller.client
+
+    @property
+    def installer(self):
+        return self.controller.installer
+
+    # -- layout ------------------------------------------------------------
+    def _build_ui(self) -> None:
+        self.content = QWidget(self.view)
+        self.content.setObjectName("workshopContent")
+        self.content.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.vBoxLayout.addWidget(self.content, 1)
+        root = QVBoxLayout(self.content)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(10)
+
+        intro = Label(
+            _tr(
+                "这里只浏览工坊服务公开的插件目录：下载后校验大小、SHA-256、插件 ID、版本与入口，"
+                "再经 ok-script 公共插件入口安装、更新或删除，重启后生效。"
+                "自动更新只在安装时明确勾选同意后，适用于同一工坊安装、同一分享码的已发布兼容更高版本；"
+                "手动导入（本地 ZIP 或 GitHub）的插件不会被自动更新接管。"
+                "本页不登录、不收藏、不上传，也不内置任何服务地址。",
+                "Browse only the public plugin catalog of a configured workshop service: downloads are "
+                "checked for size, SHA-256, plugin id, version and entries, then installed, updated or "
+                "removed through ok-script's public plugin entry points; changes take effect after a "
+                "restart. Automatic updates run only after explicit consent at install time and apply "
+                "only to published compatible higher versions of the same share code installed from the "
+                "same workshop; manually imported plugins (local ZIP or GitHub) are never taken over. "
+                "This page does not log in, like, upload, or bundle any service address.",
+            ),
+            "secondary", self.content, word_wrap=True,
+        )
+        intro.setObjectName("workshopIntro")
+        root.addWidget(intro)
+
+        origin_text = (
+            _tr("工坊服务：{origin}", "Workshop service: {origin}").format(origin=self.controller.origin)
+            if self.controller.client is not None else
+            _tr("未配置工坊服务：设置环境变量 OK_SPA_WORKSHOP_URL 后可浏览目录，本地导入仍可用。",
+                "No workshop service configured: set OK_SPA_WORKSHOP_URL to browse the catalog; "
+                "local import still works.")
+        )
+        if self._config_error:
+            origin_text = _tr("工坊服务地址无效：{reason}", "Invalid workshop service address: {reason}").format(
+                reason=self._config_error,
+            )
+        self.origin_label = Label(origin_text, "secondary", self.content, word_wrap=True)
+        self.origin_label.setObjectName("workshopOrigin")
+        root.addWidget(self.origin_label)
+
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(8)
+        self.refresh_button = Button(_tr("刷新目录", "Refresh"), variant="secondary", size="small", parent=self.content)
+        self.refresh_button.setObjectName("workshopRefresh")
+        self.refresh_button.clicked.connect(self.refresh_catalog)
+        self.search_edit = QLineEdit(self.content)
+        self.search_edit.setObjectName("workshopSearch")
+        self.search_edit.setPlaceholderText(_tr("搜索名称、作者、标签或分享码", "Search name, author, tag or share code"))
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.returnPressed.connect(self._on_find_clicked)
+        self.search_edit.textChanged.connect(self._on_filter_changed)
+        self.find_button = Button(_tr("查找分享码", "Find code"), variant="secondary", size="small", parent=self.content)
+        self.find_button.setObjectName("workshopFind")
+        self.find_button.clicked.connect(self._on_find_clicked)
+        self.category_box = QComboBox(self.content)
+        self.category_box.setObjectName("workshopCategory")
+        self.category_box.currentIndexChanged.connect(self._on_filter_changed)
+        self.sort_box = QComboBox(self.content)
+        self.sort_box.setObjectName("workshopSort")
+        for value, zh, en in (
+            ("updated", "最近更新", "Recently updated"),
+            ("downloads", "下载最多", "Most downloaded"),
+            ("rating", "评分最高", "Top rated"),
+            ("stars", "星标最多", "Most starred"),
+            ("name", "按名称", "By name"),
+        ):
+            self.sort_box.addItem(_tr(zh, en), value)
+        self.sort_box.currentIndexChanged.connect(self._on_filter_changed)
+        for widget in (self.refresh_button, self.search_edit, self.find_button, self.category_box, self.sort_box):
+            toolbar.addWidget(widget, 1 if widget is self.search_edit else 0)
+        root.addLayout(toolbar)
+
+        self.status_label = Label("", "secondary", self.content, word_wrap=True)
+        self.status_label.setObjectName("workshopStatus")
+        self.status_label.setText(_tr("尚未加载目录。", "Catalog not loaded yet."))
+        root.addWidget(self.status_label)
+
+        self.restart_label = Label("", "body", self.content, word_wrap=True)
+        self.restart_label.setObjectName("workshopRestart")
+        self.restart_label.setVisible(False)
+        root.addWidget(self.restart_label)
+
+        columns = QHBoxLayout()
+        columns.setSpacing(10)
+        left = Card(self.content)
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(12, 10, 12, 10)
+        left_layout.setSpacing(8)
+        catalog_title = Label(_tr("公开目录", "Public catalog"), "body", left)
+        catalog_title.setObjectName("workshopCatalogTitle")
+        left_layout.addWidget(catalog_title)
+        self.list_widget = QListWidget(left)
+        self.list_widget.setObjectName("workshopList")
+        self.list_widget.setMinimumHeight(220)
+        self.list_widget.currentRowChanged.connect(self._on_selection_changed)
+        left_layout.addWidget(self.list_widget, 1)
+        columns.addWidget(left, 2)
+
+        right = Card(self.content)
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(12, 10, 12, 10)
+        right_layout.setSpacing(8)
+        detail_title = Label(_tr("作品详情", "Work details"), "body", right)
+        detail_title.setObjectName("workshopDetailTitle")
+        right_layout.addWidget(detail_title)
+        self.detail_view = QTextBrowser(right)
+        self.detail_view.setObjectName("workshopDetail")
+        self.detail_view.setReadOnly(True)
+        self.detail_view.setOpenLinks(False)
+        self.detail_view.setOpenExternalLinks(False)
+        self.detail_view.setMinimumHeight(200)
+        self.detail_view.setPlainText(_tr("选择一件作品查看详情。", "Select a work to view details."))
+        right_layout.addWidget(self.detail_view, 1)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.detail_button = Button(_tr("查看全部版本", "All versions"), variant="secondary", size="small", parent=right)
+        self.detail_button.setObjectName("workshopDetailButton")
+        self.detail_button.clicked.connect(self._on_detail_clicked)
+        self.install_button = Button(_tr("安装", "Install"), variant="primary", size="small", parent=right)
+        self.install_button.setObjectName("workshopInstall")
+        self.install_button.clicked.connect(self._on_install_clicked)
+        actions.addWidget(self.detail_button)
+        actions.addWidget(self.install_button)
+        right_layout.addLayout(actions)
+        columns.addWidget(right, 3)
+        root.addLayout(columns, 1)
+
+        installed_card = Card(self.content)
+        installed_layout = QVBoxLayout(installed_card)
+        installed_layout.setContentsMargins(12, 10, 12, 10)
+        installed_layout.setSpacing(8)
+        installed_title = Label(_tr("本工坊安装的插件（重启后生效）", "Plugins installed from this workshop (restart to apply)"),
+                                "body", installed_card)
+        installed_title.setObjectName("workshopInstalledTitle")
+        installed_layout.addWidget(installed_title)
+        self.installed_list = QListWidget(installed_card)
+        self.installed_list.setObjectName("workshopInstalledList")
+        self.installed_list.setMaximumHeight(120)
+        self.installed_list.currentRowChanged.connect(lambda _row: self._update_buttons())
+        installed_layout.addWidget(self.installed_list)
+        import_row = QHBoxLayout()
+        import_row.setSpacing(8)
+        self.uninstall_button = Button(_tr("卸载所选插件", "Uninstall selected"), variant="subtle", size="small",
+                                       parent=installed_card)
+        self.uninstall_button.setObjectName("workshopUninstall")
+        self.uninstall_button.clicked.connect(self._on_uninstall_clicked)
+        self.local_import_button = Button(_tr("导入本地 ZIP…", "Import local ZIP…"), variant="secondary", size="small",
+                                          parent=installed_card)
+        self.local_import_button.setObjectName("workshopImportLocal")
+        self.local_import_button.clicked.connect(self._on_import_clicked)
+        self.github_button = Button(_tr("从 GitHub 导入…", "Import from GitHub…"), variant="secondary", size="small",
+                                    parent=installed_card)
+        self.github_button.setObjectName("workshopImportGitHub")
+        self.github_button.setToolTip(_tr(
+            "经 ok-script 公共 GitHub 接口读取仓库发布资产，下载后做清单/入口校验并经风险确认再安装；"
+            "按手动导入记录，不会被工坊自动更新接管，也不会替换同名已安装插件。",
+            "Reads repository release assets through ok-script's public GitHub helpers, validates the "
+            "manifest and entries, and installs after a risk confirmation; recorded as a manual import "
+            "that workshop automatic updates never take over and that never replaces an existing plugin.",
+        ))
+        self.github_button.clicked.connect(self._on_github_clicked)
+        import_row.addWidget(self.uninstall_button)
+        import_row.addStretch(1)
+        import_row.addWidget(self.local_import_button)
+        import_row.addWidget(self.github_button)
+        installed_layout.addLayout(import_row)
+        root.addWidget(installed_card)
+
+    # -- small UI helpers --------------------------------------------------
+    def _set_status(self, text: str, *, error: bool = False) -> None:
+        self.status_label.setText(text)
+        self.status_label.setProperty("workshopError", bool(error))
+
+    def _show_restart(self, text: str) -> None:
+        self.restart_label.setText(text)
+        self.restart_label.setVisible(True)
+        self.restart_label.setProperty("workshopRestart", True)
+
+    def _set_busy_ui(self, busy: bool) -> None:
+        configured = self.controller.client is not None
+        self.refresh_button.setEnabled(not busy and configured)
+        self.find_button.setEnabled(not busy and configured)
+        self.local_import_button.setEnabled(not busy)
+        self._update_buttons()
+
+    def _start_job(self, tag, operation) -> bool:
+        if self._busy is not None:
+            return False
+        self._busy = tag
+        self._set_busy_ui(True)
+        QThreadPool.globalInstance().start(_Job(tag, operation, self._signals))
+        return True
+
+    def wait_idle(self, timeout: float = 10.0) -> bool:
+        """Process Qt events until the running job (if any) reports back."""
+        import time
+        from PySide6.QtWidgets import QApplication
+        deadline = time.monotonic() + timeout
+        app = QApplication.instance()
+        while self._busy is not None and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.005)
+        app.processEvents()
+        return self._busy is None
+
+    # -- catalog -----------------------------------------------------------
+    def refresh_catalog(self) -> bool:
+        if self.controller.client is None:
+            text = _tr(
+                "未配置工坊服务地址。请把环境变量 OK_SPA_WORKSHOP_URL 设置为你信任的 HTTPS 服务或本机回环地址。",
+                "No workshop service is configured. Set OK_SPA_WORKSHOP_URL to a trusted HTTPS service or a loopback address.",
+            )
+            if self._config_error:
+                text = _tr("工坊服务地址无效：{reason}", "Invalid workshop service address: {reason}").format(
+                    reason=self._config_error,
+                )
+            self._set_status(text, error=True)
+            return False
+        return self._start_job(("refresh",), lambda: self.controller.refresh("all"))
+
+    def _on_auto_timer(self) -> None:
+        """Periodic catalog refresh; applies consented automatic updates."""
+        if self._busy is None:
+            self.refresh_catalog()
+
+    def _on_filter_changed(self, *_args) -> None:
+        self._refresh_categories()
+        self._populate_list()
+
+    def _refresh_categories(self) -> None:
+        categories = sorted({work.category for work in self.controller.items})
+        current = self.category_box.currentData() or ""
+        existing = [self.category_box.itemData(index) for index in range(self.category_box.count())]
+        wanted = [""] + categories
+        if existing == wanted:
+            return
+        self.category_box.blockSignals(True)
+        self.category_box.clear()
+        self.category_box.addItem(_tr("全部分类", "All categories"), "")
+        for category in categories:
+            self.category_box.addItem(category, category)
+        index = self.category_box.findData(current)
+        self.category_box.setCurrentIndex(max(index, 0))
+        self.category_box.blockSignals(False)
+
+    def _visible_items(self) -> list[Work]:
+        query = self.search_edit.text().strip()
+        if parse_share_code(query) is not None:
+            query = ""
+        category = self.category_box.currentData() or ""
+        sort = self.sort_box.currentData() or "updated"
+        items = [work for work in self.controller.items if work.matches(query, category)]
+        if sort == "downloads":
+            items.sort(key=lambda work: (-work.downloads, work.name.casefold()))
+        elif sort == "rating":
+            items.sort(key=lambda work: (-work.rating, -work.ratings, work.name.casefold()))
+        elif sort == "stars":
+            items.sort(key=lambda work: (-work.stars, -work.rating, work.name.casefold()))
+        elif sort == "name":
+            items.sort(key=lambda work: work.name.casefold())
+        else:
+            items.sort(key=lambda work: (-work.updated, work.name.casefold()))
+        return items
+
+    def _populate_list(self) -> None:
+        previous = self._current_work
+        self.list_widget.blockSignals(True)
+        self.list_widget.clear()
+        selected_row = -1
+        for work in self._visible_items():
+            suffix = ""
+            if self.controller.installed_entry(work.id) is not None:
+                if work.id in self.controller.pending_changes():
+                    suffix = _tr("  ·  等待重启", "  ·  restart pending")
+                else:
+                    suffix = _tr("  ·  已安装", "  ·  installed")
+            elif not work.is_plugin:
+                suffix = _tr("  ·  暂不支持", "  ·  unsupported")
+            label = f"{work.name}  ·  v{work.version}  ·  @{work.author}{suffix}"
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, work)
+            self.list_widget.addItem(item)
+            if previous is not None and work.number == previous.number and work.revision == previous.revision:
+                selected_row = self.list_widget.count() - 1
+        self.list_widget.blockSignals(False)
+        if selected_row >= 0:
+            self.list_widget.setCurrentRow(selected_row)
+            self._current_work = previous
+        elif previous is not None and previous.number not in {
+            work.number for work in self.controller.items
+        }:
+            self._current_work = None
+            self.list_widget.clearSelection()
+            self.detail_view.setPlainText(_tr("选择一件作品查看详情。", "Select a work to view details."))
+        elif previous is not None and self.list_widget.currentRow() < 0:
+            # The selected work was filtered out; keep its detail visible only
+            # while the filter is empty (e.g. right after a share-code lookup).
+            if not self.search_edit.text().strip() and not (self.category_box.currentData() or ""):
+                self._select_in_list(previous)
+            else:
+                self._current_work = None
+                self.detail_view.setPlainText(_tr("选择一件作品查看详情。", "Select a work to view details."))
+        elif previous is None and self.list_widget.count() and self.list_widget.currentRow() < 0:
+            self._current_work = None
+        self._update_buttons()
+
+    def _select_in_list(self, work: Work) -> bool:
+        self.list_widget.blockSignals(True)
+        self.list_widget.clearSelection()
+        found = False
+        for row in range(self.list_widget.count()):
+            candidate = self.list_widget.item(row).data(Qt.ItemDataRole.UserRole)
+            if candidate is not None and candidate.number == work.number and candidate.revision == work.revision:
+                self.list_widget.setCurrentRow(row)
+                found = True
+                break
+        self.list_widget.blockSignals(False)
+        self._current_work = work
+        return found
+
+    def _on_selection_changed(self, row: int) -> None:
+        item = self.list_widget.item(row) if row >= 0 else None
+        work = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        self._current_work = work if isinstance(work, Work) else None
+        if self._current_work is None:
+            self.detail_view.setPlainText(_tr("选择一件作品查看详情。", "Select a work to view details."))
+        else:
+            self._show_detail(self._current_work)
+        self._update_buttons()
+
+    def _detail_text(self, work: Work, versions=None) -> str:
+        lines = [
+            f"{work.name}  ({work.id})",
+            _tr("分享码：{code}    作者：@{author}", "Share code: {code}    Author: @{author}").format(
+                code=work.code, author=work.author),
+            _tr("版本：v{version}    大小：{size} 字节    下载：{downloads}",
+                "Version: v{version}    Size: {size} bytes    Downloads: {downloads}").format(
+                version=work.version, size=work.size, downloads=work.downloads),
+            _tr("状态：{status}    最低助手版本：v{minimum}",
+                "Status: {status}    Minimum app version: v{minimum}").format(
+                status=_status_label(work.status), minimum=work.minimum),
+            f"SHA-256: {work.sha256}",
+            _tr("标签：{tags}", "Tags: {tags}").format(tags=", ".join(work.tags) or "-"),
+            "",
+            _tr("说明：", "Description:"),
+            work.description or "-",
+        ]
+        if work.notes:
+            lines += ["", _tr("更新说明：", "Update notes:"), work.notes]
+        if work.reason:
+            lines += ["", _tr("审核说明：", "Review note:"), work.reason]
+        if versions:
+            lines += ["", _tr("全部版本：", "All versions:")]
+            for version in versions:
+                marker = _tr("  （当前列表版本）", "  (listed version)") if version.revision == work.revision else ""
+                lines.append(
+                    f"  v{version.version}  ·  {_status_label(version.status)}  ·  {version.size} bytes  ·  "
+                    f"SHA-256 {version.sha256[:12]}…{marker}"
+                )
+        return "\n".join(lines)
+
+    def _show_detail(self, work: Work) -> None:
+        versions = self.controller.detail_versions.get(work.number)
+        self.detail_view.setPlainText(self._detail_text(work, versions))
+
+    def _on_detail_clicked(self) -> None:
+        work = self._current_work
+        if work is None or self.controller.client is None or self._busy is not None:
+            return
+        self._start_job(("detail", work.number), lambda: self.controller.load_detail(work.number))
+
+    def _on_find_clicked(self) -> None:
+        self.find_share_code()
+
+    def find_share_code(self, text: str | None = None) -> bool:
+        value = self.search_edit.text() if text is None else text
+        number = parse_share_code(value)
+        if number is None:
+            self._set_status(_tr("分享码格式无效，应为 SP-数字，例如 SP-17。", "Invalid share code; expected SP-123."),
+                             error=True)
+            return False
+        if self.controller.client is None or self._busy is not None:
+            if self.controller.client is None:
+                self._set_status(_tr("未配置工坊服务，无法查找分享码。", "No workshop service configured."), error=True)
+            return False
+        return self._start_job(("lookup", number), lambda: self.controller.lookup_work(number))
+
+    # -- action state ------------------------------------------------------
+    def _action(self, work: Work | None):
+        """Return (state, button_label, enabled, update_candidate)."""
+        if work is None:
+            return ("none", _tr("安装", "Install"), False, None)
+        entry = self.controller.installed_entry(work.id)
+        if entry is not None:
+            if entry.get("managed"):
+                if work.id in self.controller.pending_changes():
+                    return ("pending", _tr("等待重启完成", "Restart pending"), False, None)
+                candidate = self.controller.update_candidate(work.id)
+                if candidate is not None and candidate.number == work.number:
+                    return ("update",
+                            _tr("更新到 v{v}", "Update to v{v}").format(v=candidate.version), True, candidate)
+                return ("installed",
+                        _tr("已安装 v{v}", "Installed v{v}").format(v=entry.get("version") or "?"), False, None)
+            return ("foreign", _tr("已安装（不由本工坊管理）", "Installed (not managed here)"), False, None)
+        if not work.is_plugin:
+            return ("unsupported", _tr("暂不支持该作品类型", "Unsupported work type"), False, None)
+        if work.status != "published":
+            return ("unavailable", _status_label(work.status), False, None)
+        if not work.is_compatible(self.controller.app_version):
+            return ("needs_update",
+                    _tr("需要助手 v{minimum} 或更高", "Requires app v{minimum} or newer").format(minimum=work.minimum),
+                    False, None)
+        return ("install", _tr("安装", "Install"), True, None)
+
+    def _selected_installed_namespace(self) -> str | None:
+        item = self.installed_list.currentItem()
+        if item is None:
+            return None
+        namespace = item.data(Qt.ItemDataRole.UserRole)
+        return namespace if isinstance(namespace, str) else None
+
+    def _update_buttons(self) -> None:
+        work = self._current_work
+        _state, label, enabled, _candidate = self._action(work)
+        self.install_button.setText(label)
+        self.install_button.setEnabled(enabled and self._busy is None)
+        self.detail_button.setEnabled(work is not None and self.controller.client is not None and self._busy is None)
+        namespace = self._selected_installed_namespace()
+        entry = self.controller.installed_entry(namespace)
+        can_remove = bool(entry and entry.get("managed") and namespace not in self.controller.pending_changes())
+        self.uninstall_button.setEnabled(can_remove and self._busy is None)
+        self.github_button.setEnabled(self._busy is None)
+        self.local_import_button.setEnabled(self._busy is None)
+        self.refresh_button.setEnabled(self._busy is None and self.controller.client is not None)
+        self.find_button.setEnabled(self._busy is None and self.controller.client is not None)
+
+    def _refresh_installed_view(self) -> None:
+        self.installed_list.blockSignals(True)
+        previous = self._selected_installed_namespace()
+        self.installed_list.clear()
+        installed = self.controller.installed_entries()
+        pending = self.controller.pending_changes()
+        managed = [
+            (name, entry) for name, entry in installed.items()
+            if entry.get("managed")
+        ]
+        managed.sort(key=lambda pair: str(pair[1].get("script_name") or pair[0]).casefold())
+        selected_row = -1
+        for name, entry in managed:
+            text = f"{entry.get('script_name') or name}  v{entry.get('version') or '?'}  [{name}]"
+            operation = pending.get(name)
+            if operation is not None:
+                text += ("  ·  " + _tr("删除将在重启后生效", "deletion pending restart")
+                         if operation.get("action") == "delete" else "  ·  " + _tr("更新将在重启后生效", "update pending restart"))
+            else:
+                candidate = self.controller.update_candidate(name)
+                if candidate is not None:
+                    text += "  ·  " + _tr("可更新到 v{v}", "update to v{v} available").format(v=candidate.version)
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            self.installed_list.addItem(item)
+            if name == previous:
+                selected_row = self.installed_list.count() - 1
+        if not managed:
+            placeholder = QListWidgetItem(_tr("暂无本工坊安装的插件", "No plugins installed from this workshop"))
+            placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.installed_list.addItem(placeholder)
+        self.installed_list.blockSignals(False)
+        if selected_row >= 0:
+            self.installed_list.setCurrentRow(selected_row)
+        self._update_buttons()
+
+    # -- confirmations -----------------------------------------------------
+    def _install_prompt(self, work: Work) -> tuple[QMessageBox, QCheckBox]:
+        """Build the install confirmation box and its consent checkbox.
+
+        The checkbox is unchecked by default so automatic updates are never
+        enabled silently.
+        """
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(_tr("安装工坊插件", "Install workshop plugin"))
+        box.setText(_tr(
+            "将安装「{name}」 v{version}。安装后，助手将信任并可能加载其中的 Python 插件代码，"
+            "请只安装你信任来源的作品。确认安装？",
+            "This will install '{name}' v{version}. Its plugin Python code will then be trusted and may be "
+            "loaded by the app; only install works from sources you trust. Continue?",
+        ).format(name=work.name, version=work.version))
+        checkbox = QCheckBox(_tr(
+            "同意自动更新此插件（仅同一工坊、同一分享码的已发布兼容更高版本）",
+            "Allow automatic updates for this plugin (only published compatible higher versions of the "
+            "same share code from the same workshop)",
+        ), box)
+        checkbox.setObjectName("workshopAutoUpdateConsent")
+        checkbox.setChecked(False)
+        box.setCheckBox(checkbox)
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box, checkbox
+
+    def _confirm_install(self, work: Work) -> tuple[bool, bool]:
+        """Ask for install confirmation and the explicit automatic-update consent.
+
+        Returns ``(approved, auto_update_consent)``.
+        """
+        box, checkbox = self._install_prompt(work)
+        try:
+            approved = box.exec() == QMessageBox.StandardButton.Yes
+            return approved, bool(approved and checkbox.isChecked())
+        finally:
+            box.deleteLater()
+
+    def _confirm_github_import(self, repository: str, asset: dict) -> bool:
+        return self._ask(
+            _tr("从 GitHub 导入插件", "Import plugin from GitHub"),
+            _tr(
+                "将从 GitHub 仓库 {repository} 下载发布资产「{asset}」并按手动导入安装。"
+                "手动导入不会被工坊自动更新接管，也不会替换同名已安装插件；"
+                "请确认来源可信，安装后助手会加载其中的 Python 代码。确认导入？",
+                "The release asset '{asset}' will be downloaded from GitHub repository {repository} and "
+                "installed as a manual import. Manual imports are never taken over by workshop automatic "
+                "updates and never replace an already installed plugin with the same name; make sure the "
+                "source is trusted, because the app will load its Python code after installation. Continue?",
+            ).format(repository=repository, asset=str(asset.get("name", ""))),
+        )
+
+    def _confirm_update(self, work: Work, candidate: Work, installed_version: str) -> bool:
+        return self._ask(
+            _tr("更新工坊插件", "Update workshop plugin"),
+            _tr(
+                "「{name}」将从已安装的 v{old} 更新到 v{new}。更新会在重启后生效；"
+                "只有同一工坊、同一分享码的更高版本才会自动更新。确认更新？",
+                "'{name}' will be updated from the installed v{old} to v{new}. The update takes effect after a "
+                "restart; only higher versions of the same share code from the same workshop can auto-update. Continue?",
+            ).format(name=work.name, old=installed_version, new=candidate.version),
+        )
+
+    def _confirm_uninstall(self, namespace: str, script_name: str) -> bool:
+        return self._ask(
+            _tr("卸载工坊插件", "Uninstall workshop plugin"),
+            _tr(
+                "将卸载「{name}」[{namespace}]。删除会在重启后生效；卸载后将不再自动更新。确认卸载？",
+                "Uninstall '{name}' [{namespace}]. The deletion takes effect after a restart, and automatic "
+                "updates stop. Continue?",
+            ).format(name=script_name, namespace=namespace),
+        )
+
+    def _confirm_import(self, path: str) -> bool:
+        return self._ask(
+            _tr("导入本地插件包", "Import local plugin package"),
+            _tr(
+                "将导入本地插件包「{name}」。手动导入的插件不会被工坊自动更新接管；"
+                "请确认来源可信，安装后助手会加载其中的 Python 代码。确认导入？",
+                "Import the local plugin package '{name}'. A manually imported plugin is never taken over by "
+                "workshop automatic updates; make sure the source is trusted, because the app will load its "
+                "Python code after installation. Continue?",
+            ).format(name=Path(path).name),
+        )
+
+    def _ask(self, title: str, text: str) -> bool:
+        answer = QMessageBox.question(
+            self, title, text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    # -- user actions ------------------------------------------------------
+    def install_work(self, work: Work, *, confirmed: bool = False,
+                     auto_update_consent: bool | None = None) -> bool:
+        if self._busy is not None or self.controller.client is None or self.controller.installer is None:
+            return False
+        state, _label, enabled, _candidate = self._action(work)
+        if state != "install" or not enabled:
+            return False
+        if not confirmed:
+            approved, consent = self._confirm_install(work)
+            if not approved:
+                return False
+            if auto_update_consent is None:
+                auto_update_consent = consent
+        elif auto_update_consent is None:
+            auto_update_consent = False
+        consent_flag = bool(auto_update_consent)
+        return self._start_job(
+            ("install", work.number),
+            lambda: self.controller.install(work, auto_update_consent=consent_flag),
+        )
+
+    def update_work(self, work: Work, candidate: Work, *, confirmed: bool = False) -> bool:
+        if self._busy is not None or self.controller.client is None or self.controller.installer is None:
+            return False
+        entry = self.controller.installed_entry(work.id)
+        if entry is None or candidate is None or candidate.number != work.number:
+            return False
+        if not confirmed and not self._confirm_update(work, candidate, str(entry.get("version") or "?")):
+            return False
+        return self._start_job(("update", work.number), lambda: self.controller.update(candidate))
+
+    def uninstall(self, namespace: str, *, confirmed: bool = False) -> bool:
+        if self._busy is not None or self.controller.installer is None:
+            return False
+        entry = self.controller.installed_entry(namespace)
+        if entry is None or not entry.get("managed") or namespace in self.controller.pending_changes():
+            return False
+        if not confirmed and not self._confirm_uninstall(namespace, str(entry.get("script_name") or namespace)):
+            return False
+        return self._start_job(("delete", namespace), lambda: self.controller.delete(namespace))
+
+    def import_local_path(self, path: str, *, confirmed: bool = False) -> bool:
+        if self._busy is not None:
+            return False
+        if not confirmed and not self._confirm_import(path):
+            return False
+        return self._start_job(("import", str(path)), lambda: self.controller.import_local(path))
+
+    def _on_install_clicked(self) -> None:
+        work = self._current_work
+        if work is None:
+            return
+        state, _label, enabled, candidate = self._action(work)
+        if not enabled:
+            return
+        if state == "update" and candidate is not None:
+            self.update_work(work, candidate)
+        elif state == "install":
+            self.install_work(work)
+
+    def _on_uninstall_clicked(self) -> None:
+        namespace = self._selected_installed_namespace()
+        if namespace:
+            self.uninstall(namespace)
+
+    def _on_import_clicked(self) -> None:
+        path, _selected = QFileDialog.getOpenFileName(
+            self, _tr("选择本地插件包", "Choose a local plugin package"), "",
+            _tr("插件包 (*.zip *.okscript)", "Plugin package (*.zip *.okscript)"),
+        )
+        if path:
+            self.import_local_path(path)
+
+    def _prompt_github_repository(self) -> str | None:
+        text, ok = QInputDialog.getText(
+            self,
+            _tr("从 GitHub 导入插件", "Import plugin from GitHub"),
+            _tr("GitHub 仓库（owner/repository 或 https://github.com/owner/repository）：",
+                "GitHub repository (owner/repository or https://github.com/owner/repository):"),
+        )
+        text = text.strip() if ok else ""
+        return text or None
+
+    def _choose_github_asset(self, repository: str, assets: list[dict]) -> dict | None:
+        """Pick one release asset; a single asset needs no picker."""
+        if not assets:
+            return None
+        if len(assets) == 1:
+            return assets[0]
+        names = [str(asset.get("name", "")) for asset in assets]
+        name, ok = QInputDialog.getItem(
+            self, _tr("选择 GitHub 发布资产", "Choose a GitHub release asset"),
+            _tr("仓库 {repository} 的插件发布资产：", "Plugin release assets of {repository}:").format(
+                repository=repository),
+            names, 0, False,
+        )
+        if not ok or name not in names:
+            return None
+        return assets[names.index(name)]
+
+    def github_import(self, repository: str | None = None) -> bool:
+        """Start the GitHub manual import flow (prompts are patchable in tests)."""
+        if self._busy is not None:
+            return False
+        value = self._prompt_github_repository() if repository is None else repository
+        if not value:
+            self._set_status(_tr("已取消 GitHub 导入。", "GitHub import cancelled."))
+            return False
+        return self._start_job(("github_assets",), lambda: self.controller.github_assets(value))
+
+    def _on_github_clicked(self) -> None:
+        self.github_import()
+
+    # -- job completion ----------------------------------------------------
+    def _activate_installed(self, result: dict) -> str:
+        """Load a newly installed plugin via the public task manager entry.
+
+        Only runs inside a real running ok app after the explicit install
+        confirmation; staged updates/deletions always require a restart.
+        """
+        if result.get("restart_required"):
+            return ""
+        folder = result.get("folder")
+        if not folder:
+            return ""
+        try:
+            from ok import og
+            if getattr(og, "app", None) is None:
+                return ""
+            manager = getattr(og, "task_manager", None)
+            loader = getattr(manager, "load_import_folder", None)
+            if callable(loader):
+                loader(folder)
+                return _tr("已安装并加载。", "Installed and loaded.")
+        except Exception as error:
+            logger.warning("Workshop plugin activation failed: %s", error)
+            return _tr("已安装；插件未能立即加载，请重启后在插件页检查。",
+                       "Installed; immediate loading failed. Restart and check the Plugins page.")
+        return ""
+
+    def _on_job_done(self, tag, result, error: str) -> None:
+        self._busy = None
+        self._set_busy_ui(False)
+        kind = tag[0] if isinstance(tag, tuple) and tag else ""
+        if kind == "refresh":
+            if error:
+                if self.controller.items:
+                    text = _tr("无法连接工坊，已保留上次加载的目录。", "Cannot reach the workshop; showing the last loaded catalog.")
+                    text += f"（{error}）" if "（" not in error else f" ({error})"
+                else:
+                    text = _tr("无法连接工坊：{reason}", "Cannot reach the workshop: {reason}").format(reason=error)
+                self._set_status(text, error=True)
+            else:
+                self._refresh_categories()
+                self._populate_list()
+                self._refresh_installed_view()
+                count = len(self.controller.items)
+                self._set_status(_tr("已加载 {count} 件公开作品。", "Loaded {count} public works.").format(count=count))
+                if self.controller.pending_auto_updates():
+                    if self._start_job(("auto_update",), self.controller.apply_auto_updates):
+                        return
+        elif kind == "lookup":
+            if error:
+                self._set_status(_tr("查找失败：{reason}", "Lookup failed: {reason}").format(reason=error), error=True)
+            else:
+                work: Work = result
+                self._current_work = work
+                self._select_in_list(work)
+                self._show_detail(work)
+                self._update_buttons()
+                self._set_status(_tr("已找到「{name}」 v{version}（{code}）。",
+                                     "Found '{name}' v{version} ({code}).").format(
+                    name=work.name, version=work.version, code=work.code))
+        elif kind == "detail":
+            number = tag[1] if len(tag) > 1 else None
+            if error:
+                self._set_status(_tr("加载详情失败：{reason}", "Could not load details: {reason}").format(reason=error),
+                                 error=True)
+            else:
+                work = self._current_work
+                if work is not None and work.number == number:
+                    self._show_detail(work)
+                self._set_status(_tr("已加载全部版本（{count} 个）。", "Loaded all versions ({count}).").format(
+                    count=len(result)))
+        elif kind == "github_assets":
+            if error:
+                self._set_status(_tr("读取 GitHub 发布资产失败：{reason}",
+                                     "Could not read GitHub release assets: {reason}").format(reason=error),
+                                 error=True)
+            else:
+                repository, assets = result
+                self._github_repository = repository
+                self._github_assets = list(assets)
+                asset = self._choose_github_asset(repository, self._github_assets)
+                if asset is None or not self._confirm_github_import(repository, asset):
+                    self._set_status(_tr("已取消 GitHub 导入。", "GitHub import cancelled."))
+                else:
+                    self._start_job(
+                        ("github_import", str(asset.get("name", ""))),
+                        lambda: self.controller.import_github(asset, repository=repository),
+                    )
+        elif kind in ("install", "update", "delete", "import", "github_import"):
+            self._refresh_installed_view()
+            self._populate_list()
+            self._refresh_installed_view()
+            if error:
+                action = {
+                    "install": _tr("安装", "Installation"), "update": _tr("更新", "Update"),
+                    "delete": _tr("卸载", "Uninstall"), "import": _tr("导入", "Import"),
+                    "github_import": _tr("GitHub 导入", "GitHub import"),
+                }[kind]
+                self._set_status(_tr("{action}失败：{reason}", "{action} failed: {reason}").format(
+                    action=action, reason=error), error=True)
+                return
+            if kind == "delete":
+                self._show_restart(_tr("已排队卸载，重启 ok-spa 后生效；其后不再自动更新。",
+                                       "Uninstall queued; restart ok-spa to apply. Automatic updates stop afterwards."))
+                self._set_status(_tr("已排队卸载，重启后生效。", "Uninstall queued; restart to apply."))
+                return
+            restart = bool(result.get("restart_required"))
+            if restart:
+                if kind == "import":
+                    text = _tr("本地插件包已排队替换已安装版本，重启后生效；不会被自动更新接管。",
+                               "Local package queued to replace the installed version; restart to apply. "
+                               "It will not be taken over by automatic updates.")
+                elif kind == "github_import":
+                    text = _tr("GitHub 插件已排队，重启后生效；不会被自动更新接管。",
+                               "GitHub plugin queued; restart to apply. It will not be taken over by automatic updates.")
+                else:
+                    text = _tr("更新已排队，重启 ok-spa 后生效。", "Update queued; restart ok-spa to apply.")
+                self._show_restart(text)
+                self._set_status(text)
+            elif kind == "import":
+                activated = self._activate_installed(result)
+                text = activated or _tr("已导入手动插件，重启后生效；不会被工坊自动更新接管。",
+                                        "Manual plugin imported; restart to apply. It is not managed by workshop automatic updates.")
+                self._set_status(text)
+            elif kind == "github_import":
+                activated = self._activate_installed(result)
+                text = _tr("已从 GitHub 导入（手动插件）；不会被工坊自动更新接管。",
+                           "Manual plugin imported from GitHub; it is not managed by workshop automatic updates.")
+                self._set_status(text + activated if activated else text)
+            else:
+                activated = self._activate_installed(result)
+                text = activated or _tr("已安装，重启后生效。", "Installed; restart to apply.")
+                self._set_status(text)
+            self._refresh_installed_view()
+            self._populate_list()
+            self._update_buttons()
+        elif kind == "auto_update":
+            self._refresh_installed_view()
+            self._populate_list()
+            if error:
+                self._set_status(_tr("自动更新失败：{reason}", "Automatic update failed: {reason}").format(reason=error),
+                                 error=True)
+            else:
+                results = result if isinstance(result, list) else []
+                updated = [str(item.get("namespace", "")) for item in results if item.get("ok")]
+                failed = [item for item in results if not item.get("ok")]
+                names = ", ".join(updated)
+                if updated:
+                    self._show_restart(_tr("已自动更新 {names}，重启 ok-spa 后生效。",
+                                           "Auto-updated {names}; restart ok-spa to apply.").format(names=names))
+                if failed:
+                    details = "; ".join(
+                        _tr("{name}：{reason}", "{name}: {reason}").format(
+                            name=item.get("namespace") or "?", reason=item.get("error") or "?")
+                        for item in failed
+                    )
+                    self._set_status(_tr("自动更新失败（{details}）；已保留旧版本。",
+                                         "Automatic update failed ({details}); the old version is kept.").format(
+                        details=details), error=True)
+                elif updated:
+                    self._set_status(_tr("已自动更新 {names}，重启后生效。",
+                                         "Auto-updated {names}; restart to apply.").format(names=names))
+                else:
+                    self._set_status(_tr("没有可自动更新的插件。", "No plugins to auto-update."))
+            self._refresh_installed_view()
+            self._populate_list()
+        self._update_buttons()
