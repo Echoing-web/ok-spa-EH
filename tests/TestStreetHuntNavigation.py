@@ -430,6 +430,13 @@ class TestStreetSession(unittest.TestCase):
             self.session.drag(500, 400, 600, 500, self.session.check_input)
         self.assertNotIn("swipe", [e[0] for e in self.task.events])
 
+    def test_drag_activates_game_before_cursor_sync_swipe(self):
+        with patch.object(nav_module, "uses_foreground_navigation", return_value=True), \
+                patch.object(nav_module, "ensure_navigation_foreground") as activate:
+            self.session.drag(500, 400, 600, 500, self.session.check_input)
+        activate.assert_called_once_with(self.task, "未能将游戏切回前台，地图未滑动。")
+        self.assertIn("swipe", [event[0] for event in self.task.events])
+
 
 # ---------------------------------------------------------------- navigator
 

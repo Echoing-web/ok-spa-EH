@@ -87,6 +87,7 @@ import win32gui
 import win32process
 
 from ok.device.interaction_methods import PostMessageInteraction
+from ok.device.interaction_methods.drag import perform_drag
 from ok.util.logger import Logger
 
 logger = Logger.get_logger(__name__)
@@ -126,6 +127,18 @@ def _user_input_held():
         return any(win32api.GetAsyncKeyState(vk) & 0x8000 for vk in _USER_INPUT_VKS)
     except Exception:
         # 探测失败时按“用户占用”处理，宁可不点也不抢光标。
+        return True
+
+
+def _user_input_held_except_left():
+    """前台拖动期间探测用户接管；左键由本后端按住，不能当成用户输入。"""
+    try:
+        return any(
+            win32api.GetAsyncKeyState(vk) & 0x8000
+            for vk in _USER_INPUT_VKS
+            if vk != 0x01
+        )
+    except Exception:
         return True
 
 
@@ -712,6 +725,73 @@ class CursorSyncBackground(PostMessageInteraction):
                 logger.warning(f"foreground scroll failed ({type(exc).__name__}: {exc})")
             finally:
                 self._restore_cursor(old, goal)
+
+    def swipe(self, x1, y1, x2, y2, duration=500, settle_time=0):
+        """前台拖动走真实按住并移动光标；后台才沿用框架的消息投递。
+
+        游戏只认真实光标拖动。``PostMessage`` 的按住移动只会让地图动一帧，
+        随后的点击就会落在空处。导航任务在调用前已把游戏切回真实前台；这里
+        逐点检查前景、遮挡与用户接管，并由 ``perform_drag`` 保证释放。
+        """
+        if not self._game_is_foreground():
+            return super().swipe(x1, y1, x2, y2, duration, settle_time)
+        try:
+            _long, start, base = self._client_screen_point(x1, y1, activate=False)
+            _long, end, end_base = self._client_screen_point(x2, y2, activate=False)
+        except Exception as exc:
+            logger.warning(f"foreground swipe skipped: cannot resolve screen point ({exc})")
+            return
+        if base != end_base or not self._window_accepts_input(base):
+            return
+        with self._cursor_lock:
+            if _user_input_held():
+                return
+            try:
+                old = _cursor_pos()
+            except Exception:
+                old = None
+            held = {"down": False, "last": start}
+
+            def move(x, y):
+                if not self._game_is_foreground() or not self._window_accepts_input(base):
+                    raise RuntimeError("foreground lost during swipe")
+                if _user_input_held_except_left():
+                    raise RuntimeError("user took over during swipe")
+                _set_cursor_pos((x, y))
+                held["last"] = (int(x), int(y))
+                if tuple(_cursor_pos()) != held["last"]:
+                    raise RuntimeError("cursor left the swipe path")
+
+            def down(x, y):
+                if not self._foreground_ready((x, y), base):
+                    raise RuntimeError("swipe start is no longer clickable")
+                _real_button(True, "left")
+                held["down"] = True
+                self._note_pressed("left", real=True)
+
+            def up(_x, _y):
+                if held["down"]:
+                    self._release_owned_real("left")
+
+            try:
+                _set_cursor_pos(start)
+                time.sleep(self.SETTLE_SECONDS)
+                if not self._foreground_ready(start, base):
+                    return
+                perform_drag(
+                    start[0], start[1], end[0], end[1],
+                    max(0.0, float(duration) / 1000.0),
+                    down=down, up=up, move=move, move_held=move,
+                    settle_time=max(0.0, float(settle_time)), sleep=time.sleep,
+                )
+                return True
+            except Exception as exc:
+                logger.warning(f"foreground swipe ended early ({type(exc).__name__}: {exc})")
+                return None
+            finally:
+                if "left" in self._held_real_keys:
+                    self._release_owned_real("left")
+                self._restore_cursor(old, held["last"])
 
     def mouse_down(self, x=-1, y=-1, name=None, key="left"):
         if key not in _BUTTONS:

@@ -24,6 +24,7 @@ import numpy as np
 from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, click_sequence
 from src.camera_control import turn_view
 from src.combat_input import send_lock_click
+from src.compat.ok_script.navigation import ensure_navigation_foreground, uses_foreground_navigation
 from src.frame_geometry import (
     FrameGeometryError,
     attach_geometry,
@@ -268,6 +269,8 @@ class StreetSession(ForegroundSession):
         )
         # Re-check immediately before the press; the task can stop while the
         # start point is being moved into place.
+        if uses_foreground_navigation(self.task):
+            ensure_navigation_foreground(self.task, "未能将游戏切回前台，地图未滑动。")
         guard()
         self.task.swipe_relative(
             sx, sy, ex, ey, duration=float(duration), settle_time=float(settle_time),
