@@ -802,7 +802,7 @@ class CardGameRunner:
                     self._click(x, y, 0.0, transition=transition)
             else:
                 self._click(x, y, 0.0, transition=transition)
-            if self._wait_control_gone(before, action, wait * 0.55):
+            if self._wait_control_gone(before, action, wait):
                 self._unconfirmed = None
                 return
             if transition.retries:
