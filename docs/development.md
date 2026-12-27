@@ -126,6 +126,8 @@ ok-spa 启动时会于 ok-script 初始化前检查抓屏能力。在 Windows 10
 - 辅助战斗的帧判定：`src/tasks/fresh_frame.py` 的 `FreshFrameMixin` 让自动战斗任务（含其中的化解与闪避提示判断）在每次读取 `frame`（包括 dodge/resolve 提示动作后的 `resume_attack_after_prompt` 恢复判定）时调用 `self.executor.next_frame(time_out=1.0)` 取新帧，而不是复用 TriggerTask 执行器当轮缓存的 `executor.frame`；同一个旧帧不会被连续决策当成两次画面确认。单次取帧等待最多 1 秒，取帧失败返回 `None`，沿用原有的不输入/松开按键路径。测试通过 `PropertyMock` 或实例属性覆盖 `frame` 时仍按原方式生效；`tests/TestMain.py` 覆盖每次读取请求新帧，以及提示动作后改用新抓取画面恢复判定的行为。不要把 `next_frame` 放回缓存属性或让恢复判定直接读 `self.executor.frame`。ok-script 3.0.31 没有“触发任务每次决策重新取帧”的可选能力：`TaskExecutor.execute()` 只在周期前进或没有缓存帧时调用 `next_frame(time_out=4)`，同一周期的后续触发任务和任务内第二次判定都会复用旧帧，因此保留该适配；上游需求见 `reports/issue_drafts/upstream/u4-fresh-frame-for-trigger.md`（草稿，尚未提交到 GitHub）。`src/compat/ok_script/trigger_contract.py` 的 `fresh_frame_contract_issues()` 固定版本 `3.0.31`，核对 `TaskExecutor.next_frame`/`execute` 的签名、取帧调用、缓存赋值、`cycled or self._frame is None` 条件，以及 `BaseTask.frame` 仍返回 `self.executor.frame`、`TaskExecutor.frame` 仍是属性；`fresh_frame_supported()` 在首次调用时检查并缓存结果，不匹配时记录 `fresh-frame adapter contract mismatch` 错误日志并回退到缓存的 `executor.frame`。`tests/TestTriggerContract.py` 覆盖契约通过、版本/签名/调用/条件漂移、缓存与回退；升级 ok-script 后先让该契约测试失败再改适配。移除条件：ok-script 提供按触发任务或每次判定强制重新取帧的公开选项/钩子后，删除 `FreshFrameMixin.frame` 与 `fresh_frame_supported()`，直接使用框架能力。
 - 触发任务开关不抢焦点：ok-script 3.0.31 的 `BaseTask.enable()` 总是调用 `executor.interaction.on_run()`（`ok/task/task.py:1237-1254`），`TriggerTask.enable()` 没有选项或钩子跳过它，打开后台触发开关会抢走用户当前窗口的焦点。`GameTriggerTask.enable()` 因此只调用 `src/compat/ok_script/trigger_contract.py` 的 `enable_trigger_task(task)`：它复现 3.0.31 的成功路径（`_enabled=True`、`info_clear()`、`ensure_capture()`、`executor.enqueue_onetime_task(task)`、`logger.info`、`communicate.task.emit(task)`、`config['_enabled']=True`），仅省略 `interaction.on_run()`。替换前 `trigger_enable_contract_issues()` 固定版本 `3.0.31` 并核对 `BaseTask.enable`、`TriggerTask.enable`/`disable`/`on_create`、`BaseTask.info_clear`/`ensure_capture`、`TaskExecutor.enqueue_onetime_task` 的签名与上述调用/赋值；不匹配时记录 `trigger-enable adapter contract mismatch` 错误日志并回退到原版 `TriggerTask.enable`（开关仍有效，但可能聚焦游戏窗口）。上游需求见 `reports/issue_drafts/upstream/u3-enable-trigger-without-focus.md`（草稿，尚未提交到 GitHub）。用户可见的开关、配置持久化与 `task_enabled` 诊断事件不变；`tests/TestGameFocus.py` 与 `tests/TestTriggerContract.py` 覆盖不聚焦启用、重复启用不重复入队、禁用行为、契约漂移检测与回退。移除条件：ok-script 提供不聚焦游戏窗口的启用选项/钩子后，`GameTriggerTask.enable` 改调公共 `TriggerTask.enable` 并删除 `enable_trigger_task`。
 
+- 光标同步后端的真实前台滑动在 `src/compat/ok_script/cursor_sync.py` 的 `CursorSyncBackground.swipe`：后台仍沿用 `PostMessageInteraction.swipe`；游戏已在前台时不再投递只对地图产生一帧效果的按住移动消息，而是在 `_cursor_lock` 内校验起终点窗口与用户接管，经框架 `perform_drag` 用真实左键按下、真实光标移动与真实释放完成滑动，开始时仍做目标遮挡复核，拖拽期间只把本后端按住的左键排除在“用户接管”判断之外，异常和退出路径必释放按键并归还光标。`StreetSession.drag` 对 `uses_foreground_navigation()` 为真的实验后端先 `ensure_navigation_foreground()`，因此自动狼人打开高危人员地图后会切回真实前台再滑屏选点。`tests/TestCursorSyncBackground.py` 的 `TestCursorSyncForegroundSwipe` 与 `tests/TestStreetHuntNavigation.py` 覆盖真实按键/光标路径、异常释放与光标归还、用户接管中止、起点遮挡拒绝和拖动前激活游戏；移除条件：ok-script 的 `PostMessageInteraction` 提供前台真实拖动与按键释放保证后删除该适配。
+
 ### 酒店简化战斗驱动与触发任务策略边界 {#hotel-combat-boundary}
 
 `src/hotel/combat.py` 的 `HotelCombat` 是希尔伯特旅馆一次性任务在单间战斗阶段使用的简化战斗驱动。任务卡要求在本卡内评估「抽出公共战斗 helper 供触发任务与酒店共用」或「记录无法复用的核实依据、影响范围、上游 issue 状态与移除条件」；本次选择后者：保留现有实现，不改动酒店业务流程、战斗策略或触发任务行为，只补上依据、守卫测试与移除条件。
@@ -272,6 +274,22 @@ ok-script 3.0.31 没有公开的子会话扩展点，`src/child_session_python.p
 - `overview`：资源包总览与检索说明。
 
 `knowledge search` 的 `--category` 过滤类别，`--topic` 过滤子类别（如 `c_zh`、`小丑`、`配置表:p_balatropveleveltable`），`--json` 输出含完整正文的 JSON 列表；`knowledge get <分块 id>` 取单块原文，`outline` / `stats` 查看分类统计与 manifest。脚本没有实现完整 Lua 反编译器：知识库给出行号、原型结构、常量与字节码反汇编作为证据，源码级语义需结合反汇编推断，不做臆测；界面蓝图不含本地化文案，文案通过文本 ID 在文本表中查；同一文本 ID 的异文不做取舍。`knowledge/` 里的游戏文案与界面文本属于游戏本体，原始素材与构建产物都不要提交到仓库。
+
+## 离线回放 {#offline-replay}
+
+`tools/replay.py` 把本机的截图目录或视频逐帧交给现有 reader / runner，用假会话记录识别到的页面、关键读数和“本来会执行的动作”。回放不会发送真实键鼠、启动游戏或改写 `configs/`；它只能证明识别与决策在给定画面上可复现，不等于实机验证。
+
+```powershell
+.\.venv\Scripts\python.exe tools\replay.py frames\ --flow estate --text
+.\.venv\Scripts\python.exe tools\replay.py frames\ --flow rewards --sections roam,pass
+.\.venv\Scripts\python.exe tools\replay.py frames\ --flow extras --sections activity,mail
+.\.venv\Scripts\python.exe tools\replay.py run.mp4 --flow cardgame --mode campaign --output out.json --baseline tests/baselines/cardgame.json
+```
+
+- 输入：图片目录按文件名排序，每张图是一帧（支持 png/jpg/jpeg/bmp/webp，默认每帧模拟 0.5 秒）；视频文件读取帧时间，可用 `--video-fps`、`--start-time`、`--start-index`、`--count` 和 `--frame-interval` 控制采样。`--flow` 可选 `estate`、`rewards`、`extras`、`cardgame`，`--sections` 选择起始段落（`roam`、`pass`、`plan`；`activity`、`mail`），`--mode` 选择 `campaign`、`single` 或 `pilot`。
+- 输出：默认打印带帧号/时间、识别页面、关键读数和拟执行动作的 JSON，可用 `--output` 写入文件、用 `--text` 打印紧凑文本。`--estate-claim`、`--estate-accept-one-extra`、`--cardgame-rewards` 只让 runner 提出相应动作，假会话仍不会发送输入。
+- 回归基线：用审批过的脱敏素材运行一次并加 `--output baseline.json`；以后用 `--baseline baseline.json`，页面、读数或拟执行动作任何变化都会以退出码 1 失败。确认变化符合预期后，用 `--update-baseline baseline.json` 重写基线并提交审阅过的 JSON；只提交基线，不提交整帧截图、录像或账号信息。提交前人工确认 JSON 里没有文件名、路径、UID 等敏感内容。
+- 隐私：只使用已脱敏且获准入库的少量样例帧。完整截图、录像和账号信息不要提交到仓库；素材缺失时仍可对仅存在于本机的日志帧运行。
 
 ## 使用 MCP 调试
 

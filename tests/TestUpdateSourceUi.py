@@ -16,9 +16,11 @@ class TestUpdateSourceUi(unittest.TestCase):
             from ok.ui.qt.about import AboutTab as about_ui
             from ok.ui.qt.about import MirrorChyan as mirror_ui
             from src.config import config
+            from src import update_source
             from src.update_source_ui import install_update_source_ui
 
             app = QApplication([])
+            update_source._storage = {update_source.STORAGE_KEY: update_source.SOURCE_AUTO}
 
             class FakePyAppify:
                 def __init__(self, info):
@@ -62,17 +64,49 @@ class TestUpdateSourceUi(unittest.TestCase):
                 for widget in (source_card.cdk_edit, source_card.save_button,
                                source_card.buy_button):
                     assert not widget.isHidden()
-                assert source_card.source_combo.isHidden()
-                assert source_card.source_label.isHidden()
-                assert source_card.selected_source() == 'github'
+                assert not source_card.source_combo.isHidden()
+                assert not source_card.source_label.isHidden()
+                assert [source_card.source_combo.itemData(i)
+                        for i in range(source_card.source_combo.count())] == [
+                            'auto', 'github', 'mirrorchyan']
+                assert source_card.selected_source() == 'auto'
+                assert 'GitHub' in source_card.effective_label.text()
+                assert 'CD-KEY' in source_card.effective_label.text()
+
+                # MirrorChyan without a CD-KEY is refused and reverts to Auto.
+                mirror_index = source_card.source_combo.findData('mirrorchyan')
+                source_card.source_combo.setCurrentIndex(mirror_index)
+                assert update_source.saved_preference() == 'auto'
+                assert source_card.selected_source() == 'auto'
+                assert 'CD-KEY' in source_card.status_label.text()
 
                 backend.info = dict(info, selected='mirrorchyan', has_mirrorchyan_cdk=True)
                 source_card.refresh()
-                assert source_card.selected_source() == 'mirrorchyan'
+                # The saved preference (Auto) stays selected even though the
+                # effective automatic source now prefers MirrorChyan.
+                assert source_card.selected_source() == 'auto'
+                assert 'MirrorChyan' in source_card.effective_label.text()
                 assert source_card.cdk_edit.placeholderText() != 'MirrorChyan CD-KEY'
                 for widget in (source_card.cdk_edit, source_card.save_button,
                                source_card.buy_button, source_card.status_label):
                     assert not widget.isHidden()
+
+                # Forcing GitHub persists and is shown as a user choice.
+                source_card.source_combo.setCurrentIndex(source_card.source_combo.findData('github'))
+                assert update_source.saved_preference() == 'github'
+                assert source_card.selected_source() == 'github'
+                assert 'GitHub' in source_card.effective_label.text()
+                assert ('user' in source_card.effective_label.text().lower()
+                        or '用户' in source_card.effective_label.text())
+
+                # Forcing MirrorChyan with a saved CD-KEY works; switching back
+                # to Auto clears the manual preference.
+                source_card.source_combo.setCurrentIndex(source_card.source_combo.findData('mirrorchyan'))
+                assert update_source.saved_preference() == 'mirrorchyan'
+                assert source_card.selected_source() == 'mirrorchyan'
+                source_card.source_combo.setCurrentIndex(source_card.source_combo.findData('auto'))
+                assert update_source.saved_preference() == 'auto'
+                assert source_card.selected_source() == 'auto'
             finally:
                 page.deleteLater()
                 app.processEvents()

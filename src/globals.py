@@ -27,6 +27,8 @@ class Globals(QObject):
         apply_icon(window)
         install_window(window)
         install_run_controls(self)
+        from src.axis import overlay
+        overlay.install()
         if window.tasks_page is not None:
             from ok.ui.qt.tasks.tasks_page import KIND_ALL
             from src.trigger_branches import TriggerBranches

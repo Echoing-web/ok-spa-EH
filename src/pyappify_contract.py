@@ -47,9 +47,12 @@ VERSIONS_CONTRACT: dict = {
         "pyappify.package_update._relation": "(version, current)",
         "pyappify.package_update._entries": "(notes_by_version, current, number_versions)",
         "pyappify.package_update.get_version_list": "(number_versions=10, release_only=True, timeout=120, exit_event=None)",
+        "pyappify.package_update._github_versions": "(source, package, release_only, number_versions, timeout)",
+        "pyappify.package_update._http_versions": "(source, package, release_only, timeout)",
         "pyappify.package_update._mirrorchyan_versions": "(source, package, current, app_dir, timeout)",
         "pyappify.package_update._mirrorchyan_query": "(source, package, current_version, cdk, timeout)",
         "pyappify.package_update._package_plan": "(app_dir, package, version, timeout)",
+        "pyappify.package_update.update_to_version": "(version, timeout=300, exit_event=None, language=None, start=True, relaunch=None, pid=None, repair=False)",
     },
     "attributes": (
         "pyappify.is_greater_version",

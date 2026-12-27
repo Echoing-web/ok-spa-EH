@@ -127,7 +127,9 @@ REGISTER_DIFFICULTY = (1430, 132, 1565, 174)
 REGISTER_BUTTON = (1539, 953, 1742, 1026)
 REGISTER_BUTTON_WINGS = ((1510, 970, 1575, 1006), (1700, 970, 1765, 1006))
 REGISTER_UNLOCK_NOTICE = (1430, 965, 1860, 1015)
-ROOM_HUD = (30, 108, 395, 281)
+# Keep x=0: starting at x=30 clipped the left half of glyphs such as "8",
+# which OCR then consistently misread as "3" ("8/12" -> "3/12") in the room HUD.
+ROOM_HUD = (0, 108, 395, 281)
 ROOM_HUD_LINE = (28, 235, 410, 280)
 ROOM_HUD_TIGHT = (30, 240, 290, 275)
 ROOM_HUD_MID = (50, 238, 370, 276)
@@ -201,6 +203,16 @@ REWARD_CARD_HINT = CARD_TOOLTIP_HINT
 REWARD_CARD_CLOSE_LABEL = "关闭获得礼宾卡奖励卡"
 SETTLEMENT_TITLE = (835, 29, 1078, 86)
 SETTLEMENT_EXIT = (720, 940, 870, 1035)
+# H3 收尾页白名单（上游 f2bed58）：只接受「客房寻珍」确认页的「确认」按钮
+# 与结算页的「退出」按钮。坐标按上游 1280x720 ROI 等比换算到 1920x1080；
+# 按钮都必须经 OCR 文本确认后才允许点击，绝不读取或点击「重新挑战」。
+ABORT_CONFIRM_TITLE = "客房寻珍"
+ABORT_CONFIRM_BUTTON = (960, 585, 1320, 810)
+ABORT_CONFIRM_POINT = (1130, 767)
+ABORT_CONFIRM_LABEL = "客房寻珍确认页：点击「确认」（白名单）"
+ABORT_SETTLEMENT_TITLES = ("住宿中止", "住宿完成", "探索结算", "探索完成")
+ABORT_EXIT_POINT = (793, 988)
+ABORT_EXIT_LABEL = "中止结算页：点击「退出」（不重新挑战）"
 HOME_TRANSITION = (20, 900, 500, 1000)
 # In-progress run pages captured from templates 63 and 64 (1920x1080).
 # Template 63 is the paused battle menu: 「继续」「保留进度」「退出战斗」.
@@ -225,8 +237,8 @@ _BARE_TIER = re.compile(r"难度(III|IV|II|V|I)")
 _EASY = f"{LAYER}难度I"
 _PROGRESS = re.compile(r"(?:进度)?([1-9][0-9]*)/([1-9][0-9]*)")
 # Floating door labels after stripping OCR punctuation and whitespace.  Battle
-# doors always win; a supply shop is only a fallback when no battle door is
-# visible, and its page is left with Esc without buying anything.
+# and supply labels are grouped separately so the hotel engine can commit to
+# the supply shop before considering any battle door.
 _DOOR_NAMES = frozenset({
     "战斗",
     "普通战斗",
@@ -314,12 +326,13 @@ class FrameView:
     _valid = valid
 
     def locate(
-        self, box, *, scale: int | None = None, threshold: float = .80,
+        self, box, *, scale: float | None = None, threshold: float = .80,
     ) -> tuple[OcrWord, ...]:
         if not self._valid():
             return ()
         l, t, r, b = (int(v) for v in box)
-        scale = self.door_scale if scale is None else int(scale)
+        # 卡的读牌沿用上游小数倍率（催化剂 1.75x）；其它调用方的整数倍率不变。
+        scale = float(self.door_scale if scale is None else scale)
         threshold = float(threshold)
         key = (l, t, r, b, scale, threshold)
         if key in self._cache:
@@ -768,8 +781,8 @@ def _door_groups(
             elif key in _SUPPLY_DOOR_NAMES or key.startswith("补给"):
                 # OCR often truncates 「补给商店」 to 「补给高」 or 「补给」
                 # while the camera turns.  No battle-door name starts with
-                # 「补给」, so the prefix is safe and keeps the fallback target
-                # visible across more frames.
+                # 「补给」, so the prefix is safe and keeps the shop target
+                # visible while the camera turns.
                 target_list = supply
             else:
                 continue
@@ -777,7 +790,10 @@ def _door_groups(
             if not (DOOR_LABEL_MIN_WIDTH <= word.width <= 130
                     and DOOR_LABEL_MIN_HEIGHT <= word.height <= 60):
                 continue
-            if not (400 <= x <= 1780 and 60 <= word.y <= 440):
+            # 门牌可能贴近搜索区下沿：template 71 的首领战斗门实测
+            # 「首领战斗」顶边 y≈452（中心 y≈463），旧上限 440 会漏掉它。
+            # 垂直范围以 DOOR_SEARCH 的下沿为准，不要提前截断。
+            if not (400 <= x <= 1780 and 60 <= word.y <= DOOR_SEARCH[3]):
                 continue
             if not any(
                 abs(x - ux) <= 12 and abs(y - uy) <= 15
@@ -842,8 +858,9 @@ def door_choices(
 ) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
     """Return the leftmost battle and nearest supply targets separately.
 
-    The engine uses the supply target to decide whether to scan the room
-    before taking the shop fallback.  Battle doors always take precedence.
+    The hotel engine checks the supply target first when choosing a door for
+    a room.  Its walk loop uses only the supply target after that commitment,
+    so a battle label appearing at the same time cannot divert the approach.
     """
     battle, supply, _labeled = _door_groups(view)
     return (
@@ -872,7 +889,12 @@ def door_choice_details(
 def _door_targets(
     view: FrameView, *, allow_supply: bool = True,
 ) -> list[tuple[int, int]]:
-    """Find a battle door, optionally falling back to a supply shop."""
+    """Find a battle door, optionally falling back to a supply shop.
+
+    This convenience helper keeps the battle-first preference.  Callers that
+    choose doors for a room should inspect both targets with
+    ``door_choice_details`` when shop priority matters.
+    """
     battle, supply, _labeled = _door_groups(view)
     found = battle if battle else (supply if allow_supply else [])
     return list(found)
@@ -958,11 +980,41 @@ def fifth_room_waypoint(view: FrameView) -> tuple[int, int] | None:
     return (x, y)
 
 
-def shop_exit_action(view: FrameView) -> HotelAction | None:
-    """Leave the shop page without touching any purchase control."""
+SHOP_PURCHASE_LABEL = "商店：按 MAA 顺序购买后离店"
+SHOP_EXIT_LABEL = "商店：购买流程完成后按 Esc 离店"
+SHOP_ENTRY_LABEL = "商店：补给商店 NPC 交互提示为 F，进入按 MAA 顺序购买"
+# MAA hilbert/layout.json ``interact_prompt`` (1280x720 mapped to the local
+# 1920x1080 reference).  MAA OCRs this whole area and matches any
+# ``hilbert.shop_interact`` term; it does not require a separate F glyph read.
+SHOP_INTERACT_PROMPT = (780, 285, 1440, 645)
+SHOP_INTERACT_TERMS = ("恢复生命值", "购买")
+
+
+def shop_entry_prompt(view: FrameView) -> str | None:
+    """Recognise MAA's shop-interaction prompt while approaching the merchant.
+
+    The shop room title only exists after the entry interaction.  Approaching
+    the merchant OCRs the complete interaction-prompt area, just like MAA's
+    ``matchKW(interact_prompt, hilbert.shop_interact)``.  The key glyph next to
+    the prompt is not required to be recognised separately: OCR of the narrow
+    ``INTERACTION_KEY`` crop used to miss it and walk past the merchant.
+    ``恢复生命值`` is included because MAA lists it alongside ``购买`` in the
+    shop-room interaction terms; the engine only accepts either term after it
+    has actually targeted a visible shop and is approaching it.
+    """
+    words = view.locate(SHOP_INTERACT_PROMPT, scale=view.text_scale)
+    prompt = _clean("".join(word.text for word in words))
+    verb = next((term for term in SHOP_INTERACT_TERMS if term in prompt), None)
+    if verb is None:
+        return None
+    return HotelAction("press", f"{SHOP_ENTRY_LABEL}（{verb}）", key="f")
+
+
+def shop_action(view: FrameView) -> HotelAction | None:
+    """Recognise the shop modal; the engine runs MAA's fixed purchase sequence."""
     if view.text(ROOM_TITLE, scale=view.text_scale) != "商店":
         return None
-    return HotelAction("press", "离开商店（不购买）", key="esc")
+    return HotelAction("shop", SHOP_PURCHASE_LABEL)
 
 
 def _tier_from_ocr(text: str, *, allow_bare: bool = False) -> str | None:
@@ -1304,7 +1356,13 @@ def entry_action(
 
 
 def battle_result(view: FrameView) -> str | None:
-    """Return the positive battle outcome shown on the centred result banner."""
+    """Return the battle outcome shown by the result banner or a reward page.
+
+    After a normal victory the game may skip the centred result banner and go
+    straight to post-battle card selection.  Recognising the card-selection
+    pages as a victory lets the combat driver release input and hand control
+    back to the main loop, which handles the selection itself.
+    """
     text = view.text(BATTLE_RESULT, scale=view.text_scale)
     if "战斗胜利" in text:
         return "victory"
@@ -1312,6 +1370,8 @@ def battle_result(view: FrameView) -> str | None:
         return "defeat"
     if "住宿中止" in text:
         return "aborted"
+    if view.text(ROOM_TITLE, scale=view.text_scale) in _CARD_TITLES:
+        return "victory"
     return None
 
 
@@ -1408,6 +1468,30 @@ def lodging_bonus_action(
     raise ValueError(f"住宿激励选项无效：{reward}")
 
 
+# H4 住宿激励弹窗右上角的精力读数（N/240）。框取自上游 xicheng
+# hotel_reward.py 的实机参考（1920x1080），只读取纯数字文本，不点击、不购买。
+LODGING_STAMINA_BOX = (1690, 34, 1841, 83)
+LODGING_STAMINA_MAX = 240
+
+
+def lodging_stamina(view: FrameView) -> int | None:
+    """Read the current stamina from the lodging offer dialog, or ``None``.
+
+    Only an exact ``N/240`` (optionally followed by ``+``) counts as a
+    verified balance; anything else is treated as unreadable so the engine
+    never spends stamina on a guessed value.
+    """
+    raw = view.text(LODGING_STAMINA_BOX, scale=view.text_scale)
+    normalized = "".join(str(raw or "").split()).replace("／", "/")
+    match = re.fullmatch(r"(\d{1,3})/(\d{2,3})\+?", normalized)
+    if match is None:
+        return None
+    current, maximum = int(match.group(1)), int(match.group(2))
+    if maximum != LODGING_STAMINA_MAX or not 0 <= current <= LODGING_STAMINA_MAX:
+        return None
+    return current
+
+
 def reward_popup_action(view: FrameView) -> HotelAction | None:
     """Close the generic obtained-reward popup by clicking a blank area."""
     title = view.text(REWARD_POPUP_TITLE, scale=view.text_scale)
@@ -1490,6 +1574,57 @@ def settlement_exit_action(view: FrameView) -> HotelAction | None:
     return HotelAction("click", "结算页：退出（不重新挑战）", (793, 988))
 
 
+def abort_confirm_page(view: FrameView) -> bool:
+    """Whether the 「客房寻珍」 confirmation page is visible."""
+    return view.text(MODAL_TITLE, scale=view.text_scale) == ABORT_CONFIRM_TITLE
+
+
+def abort_confirm_action(view: FrameView) -> HotelAction | None:
+    """Click only the OCR-confirmed 「确认」 button on the 客房寻珍 page.
+
+    The button text must be positively recognized inside the upstream ROI and
+    must not mention 取消/重新挑战; anything else waits or stops without input.
+    """
+    if not abort_confirm_page(view):
+        return None
+    text = view.text(ABORT_CONFIRM_BUTTON, scale=view.text_scale)
+    if "确认" not in text:
+        return None
+    if "取消" in text or "重新挑战" in text:
+        return None
+    return HotelAction("click", ABORT_CONFIRM_LABEL, ABORT_CONFIRM_POINT)
+
+
+def abort_settlement_title(view: FrameView) -> str | None:
+    """Return the recognized settlement-page title, if it is a whitelisted one."""
+    title = view.text(SETTLEMENT_TITLE, scale=view.text_scale).strip()
+    for known in ABORT_SETTLEMENT_TITLES:
+        if title == known:
+            return known
+    return None
+
+
+def abort_settlement_action(view: FrameView) -> HotelAction | None:
+    """Click only the OCR-confirmed 「退出」 button on a settlement page.
+
+    「重新挑战」/「取消」/其他按钮永远不在白名单内；按钮文本不明确时返回 None，
+    由引擎等待到有界超时后零点击停止。
+    """
+    title = abort_settlement_title(view)
+    if title is None:
+        return None
+    text = view.text(SETTLEMENT_EXIT, scale=view.text_scale)
+    if "退出" not in text and "退房离店" not in text:
+        return None
+    if "重新挑战" in text or "取消" in text or "再次挑战" in text:
+        return None
+    if text.strip() == "退房离店":
+        # 「退房离店」 belongs to the normal final checkout page; the abort
+        # settlement whitelist only accepts an explicit 「退出」 button.
+        return None
+    return HotelAction("click", ABORT_EXIT_LABEL, ABORT_EXIT_POINT)
+
+
 def returned_home(view: FrameView) -> bool:
     """Positive evidence that the run ended and the hotel/lobby was re-entered."""
     if "重归白银城" in view.text(HOME_TRANSITION, scale=view.text_scale):
@@ -1503,17 +1638,11 @@ def returned_home(view: FrameView) -> bool:
 
 
 def special_stop(view: FrameView) -> str | None:
-    """Recognise pages that this task must not touch.
+    """Kept for API compatibility; recognised 收尾页 are handled by whitelist.
 
-    These checks use the title regions observed in real captures.  Only exact
-    titles stop the run; unknown or ambiguous wording waits for another frame
-    or reaches the bounded no-action stop instead of guessing an action.
+    「客房寻珍」 and settlement pages (「住宿中止」 etc.) are now handled by the
+    engine's bounded whitelist chain (确认/退出 only, never 重新挑战).  Unknown
+    or ambiguous pages are not touched here: they wait for another frame and
+    reach the engine's bounded no-action stop without any guessed input.
     """
-    modal = view.text(MODAL_TITLE, scale=view.text_scale)
-    if modal == "客房寻珍":
-        return "遇到客房寻珍（终止结算确认）页面，未提交，已停止。"
-    # 「战斗失败」 is no longer a stop page: the engine clicks 「终止并结算」
-    # and retries the run.  「住宿中止」 remains an unhandled page.
-    if view.text(SUMMARY_TITLE, scale=view.text_scale) == "住宿中止":
-        return "识别到住宿中止页面，不视为通关，未退出或重新挑战，已停止。"
     return None

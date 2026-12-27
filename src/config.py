@@ -142,6 +142,8 @@ config = {
         ['src.gacha_page', 'GachaPage'],
         ['src.accounts_page', 'AccountsPage'],
         ['src.keybindings_page', 'KeybindingsPage'],
+        ['src.axis.page', 'AxisPage'],
+        ['src.workshop_page', 'WorkshopPage'],
     ],
     'onetime_tasks': [
         ['src.tasks.AutoDailyTask', 'AutoDailyTask'],
@@ -152,8 +154,10 @@ config = {
         ['src.tasks.AutoCoffeeTask', 'AutoCoffeeTask'],
         ['src.tasks.AutoHotelTask', 'AutoHotelTask'],
         ['src.tasks.AutoBountyTask', 'AutoBountyTask'],
+        ['src.tasks.AutoStreetHuntTask', 'AutoStreetHuntTask'],
         ['src.tasks.TaskProfileTask', 'TaskProfileTask'],
         ['src.tasks.DailyAssistanceTask', 'DailyAssistanceTask'],
+        ['src.tasks.AutoInspectTask', 'AutoInspectTask'],
     ],
     'trigger_tasks': [
         ['src.tasks.AutoLoginTask', 'AutoLoginTask'],  # 触发任务：识别到登录界面时点击屏幕进入游戏
@@ -162,5 +166,7 @@ config = {
         ['src.tasks.AutoBattleTask', 'AutoBattleTask'],  # 常驻触发任务：锁敌并长按左键；化解/闪避提示由同一任务内的设置项控制
         ['src.tasks.AutoMapTravelTask', 'AutoMapTravelTask'],  # 常驻触发任务：地图地点详情中自动快速移动/前往并确认
         ['src.tasks.AutoQteAssistTask', 'AutoQteAssistTask'],  # 常驻触发任务：中央圆盘 F 提示自动长按/黄闪连点
+        ['src.axis.task', 'AxisReminderTask'],  # 常驻触发任务：只读提示条，按所选轴显示下一步，不发输入
+        ['src.axis.auto', 'AxisAutoTask'],  # 常驻触发任务：默认关闭，按所选轴自动发键；开启时关闭自动战斗
     ],
 }

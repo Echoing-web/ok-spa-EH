@@ -11,6 +11,7 @@ then waits for the game window.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -113,6 +114,37 @@ _LAUNCHER_PATH_INVALID = (
     '无法启动《白银之城》：设置中的 Game Path 无效：{path}。'
     '请填写官方启动器 Launcher.exe 或其安装目录。'
 )
+
+# The installed CN and Global launchers are signed by the publisher's EV
+# certificate (subject CN below) and carry this product name.  Pin the identity
+# rather than a certificate thumbprint: renewing the certificate must not break
+# an official install, while a renamed or unsigned lookalike must be rejected.
+LAUNCHER_SIGNER_COMMON_NAMES = frozenset({'上海乐元素世界科技有限公司'})
+LAUNCHER_PRODUCT_NAMES = frozenset({'silverpalace launcher'})
+
+_LAUNCHER_TRUST_SCRIPT = (
+    "$ErrorActionPreference='Stop';"
+    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+    "$p=$env:OK_SPA_VERIFY_LAUNCHER;"
+    "$s=Get-AuthenticodeSignature -LiteralPath $p;"
+    "$v=[System.Diagnostics.FileVersionInfo]::GetVersionInfo($p);"
+    "$subject='';if($s.SignerCertificate){$subject=$s.SignerCertificate.Subject};"
+    "[pscustomobject]@{"
+    "status=[string]$s.Status;subject=$subject;product=[string]$v.ProductName"
+    "} | ConvertTo-Json -Compress"
+)
+
+
+@dataclass(frozen=True)
+class LauncherTrust:
+    """Signature and product metadata used to decide whether a launcher is official."""
+
+    status: str
+    subject: str
+    product: str
+
+
+_launcher_trust_cache: dict[tuple, LauncherTrust] = {}
 
 
 class QuickLaunchError(RuntimeError):
@@ -604,6 +636,88 @@ def _clean_registry_path(value: str) -> str:
     return value
 
 
+def _subject_common_name(subject: str) -> str:
+    """Return the first CN attribute of an X.500 subject string."""
+    match = re.search(r'(?:^|,\s*)CN=((?:[^,\\]|\\.)+)', subject or '', re.IGNORECASE)
+    if not match:
+        return ''
+    return re.sub(r'\\(.)', r'\1', match.group(1)).strip()
+
+
+def _query_launcher_trust(path: str) -> LauncherTrust:
+    """Ask Windows for Authenticode status, signer subject and ProductName."""
+    if os.name != 'nt':
+        raise OSError('Authenticode verification is only available on Windows')
+    env = os.environ.copy()
+    env['OK_SPA_VERIFY_LAUNCHER'] = path
+    completed = subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', _LAUNCHER_TRUST_SCRIPT],
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=20,
+        env=env,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        check=False,
+    )
+    output = (completed.stdout or '').strip()
+    if completed.returncode != 0 or not output:
+        detail = (completed.stderr or '').strip().splitlines()
+        reason = detail[-1] if detail else f'PowerShell exit code {completed.returncode}'
+        raise OSError(reason[:200])
+    try:
+        payload = json.loads(output.splitlines()[-1])
+    except (TypeError, ValueError) as e:
+        raise OSError(f'unreadable signature response: {e}') from e
+    return LauncherTrust(
+        status=str(payload.get('status') or ''),
+        subject=str(payload.get('subject') or ''),
+        product=str(payload.get('product') or ''),
+    )
+
+
+def _verify_launcher_file(path: str) -> None:
+    """Reject a launcher unless its signature and official product identity match.
+
+    Verification is cached per (path, mtime, size), so an update replaces the
+    file and forces a fresh check.  Failures are never cached and never trigger
+    a fallback to another candidate.
+    """
+    path = os.path.abspath(path)
+    try:
+        stat = os.stat(path)
+        key = (os.path.normcase(path), stat.st_mtime_ns, stat.st_size)
+    except OSError as e:
+        raise QuickLaunchError(_LAUNCHER_PATH_INVALID.format(path=path)) from e
+    if key in _launcher_trust_cache:
+        return
+    try:
+        trust = _query_launcher_trust(path)
+    except Exception as e:
+        raise QuickLaunchError(
+            f'无法启动《白银之城》：无法校验官方启动器签名：{path}（{e}）') from e
+    if trust.status.strip().casefold() != 'valid':
+        raise QuickLaunchError(
+            f'无法启动《白银之城》：官方启动器签名无效（{trust.status or "未知"}）：{path}')
+    signer = _subject_common_name(trust.subject)
+    if signer.casefold() not in {name.casefold() for name in LAUNCHER_SIGNER_COMMON_NAMES}:
+        raise QuickLaunchError(
+            f'无法启动《白银之城》：官方启动器签名发布者不匹配（{signer or "未知"}）：{path}')
+    product = (trust.product or '').strip().casefold()
+    if product not in LAUNCHER_PRODUCT_NAMES:
+        raise QuickLaunchError(
+            f'无法启动《白银之城》：官方启动器产品信息不匹配（{trust.product or "未知"}）：{path}')
+    _launcher_trust_cache[key] = trust
+    logger.info(
+        f'verified official launcher signature: {path} '
+        f'(publisher={signer}, product={trust.product.strip()})')
+
+
+# Public name for callers that validate a path before handing it to a launcher.
+verify_launcher_exe = _verify_launcher_file
+
+
 def _default_install_roots() -> list[str]:
     roots = []
     for env_name in ('ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'):
@@ -718,10 +832,18 @@ def running_launcher_exe() -> str | None:
             if not is_launcher_process(name, exe):
                 continue
             if name.casefold() in _LAUNCHER_UI_EXE_NAMES_CASEFOLD:
-                return os.path.abspath(exe) if exe and os.path.isfile(exe) else ''
+                if exe and os.path.isfile(exe):
+                    resolved = os.path.abspath(exe)
+                    _verify_launcher_file(resolved)
+                    return resolved
+                return ''
             if exe and os.path.isfile(exe):
-                return os.path.abspath(exe)
+                resolved = os.path.abspath(exe)
+                _verify_launcher_file(resolved)
+                return resolved
             return ''
+    except QuickLaunchError:
+        raise
     except Exception as e:
         logger.debug(f'failed to inspect running launcher process: {e}')
     return None
@@ -741,6 +863,7 @@ def discover_launcher_exe(device_exe: str | None = None) -> str | None:
     for candidate in candidates:
         exe = normalize_launcher_exe(candidate)
         if exe:
+            _verify_launcher_file(exe)
             return exe
     return None
 
@@ -762,10 +885,12 @@ def resolve_launcher_exe(device: dict | None = None) -> str:
         exe = normalize_launcher_exe(raw)
         if not exe:
             raise QuickLaunchError(_LAUNCHER_PATH_INVALID.format(path=raw))
+        _verify_launcher_file(exe)
         return exe
     exe = discover_launcher_exe(device_exe=(device or {}).get('full_path'))
     if not exe:
         raise QuickLaunchError(_LAUNCHER_PATH_NOT_FOUND)
+    _verify_launcher_file(exe)
     return exe
 
 
@@ -921,6 +1046,7 @@ def launch_launcher(exe_path: str) -> subprocess.Popen:
     """Start the official launcher bootstrap process."""
     if not os.path.isfile(exe_path):
         raise QuickLaunchError(f'官方启动器不存在：{exe_path}')
+    _verify_launcher_file(exe_path)
     try:
         process = subprocess.Popen(
             [exe_path],

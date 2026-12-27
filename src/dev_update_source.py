@@ -14,6 +14,7 @@ import os
 from ok import Logger
 
 from src.pyappify_contract import EXPECTED_PYAPPIFY_VERSION, dev_update_source_contract_issues
+from src import update_source
 from src.update_versions import mirrorchyan_channel
 
 logger = Logger.get_logger(__name__)
@@ -55,6 +56,13 @@ def _sources():
 
 
 def _selected_source():
+    preference = update_source.saved_preference()
+    if preference == update_source.SOURCE_MIRRORCHYAN:
+        if SOURCE_MIRRORCHYAN in _sources() and _cdk():
+            return SOURCE_MIRRORCHYAN
+        return SOURCE_GITHUB
+    if preference == update_source.SOURCE_GITHUB:
+        return SOURCE_GITHUB
     if SOURCE_MIRRORCHYAN in _sources() and _cdk():
         return SOURCE_MIRRORCHYAN
     return SOURCE_GITHUB
@@ -63,10 +71,11 @@ def _selected_source():
 def get_update_sources():
     """Return the same shape as pyappify.get_update_sources()."""
     sources = _sources()
+    preference = update_source.saved_preference()
     return {
         'sources': sources,
         'selected': _selected_source(),
-        'chosen': False,
+        'chosen': preference != update_source.SOURCE_AUTO,
         'has_mirrorchyan_cdk': bool(_cdk()),
         'mirrorchyan_rid': _rid if SOURCE_MIRRORCHYAN in sources else None,
     }
@@ -160,19 +169,80 @@ def _mirrorchyan_version_list(number_versions=10, timeout=120, exit_event=None, 
 
 
 def _dev_get_version_list(number_versions=10, release_only=True, timeout=120, exit_event=None):
-    if _selected_source() == SOURCE_MIRRORCHYAN:
+    import pyappify.package_update as package_update
+
+    preference = update_source.saved_preference()
+    sources = _sources()
+    has_cdk = bool(_cdk())
+
+    def mirror_list():
+        return _mirrorchyan_version_list(number_versions, timeout, exit_event, release_only)
+
+    def github_list():
+        return _github_version_list(
+            number_versions=number_versions, release_only=release_only,
+            timeout=timeout, exit_event=exit_event,
+        )
+
+    with update_source.tracked_flow('check', preference=preference, has_cdk=has_cdk) as flow:
+        if preference == update_source.SOURCE_MIRRORCHYAN:
+            if SOURCE_MIRRORCHYAN not in sources:
+                flow['error'] = update_source.source_unavailable_error(SOURCE_MIRRORCHYAN)
+                raise package_update.PackageUpdateError(flow['error'])
+            if not has_cdk:
+                flow['error'] = update_source.no_cdk_error()
+                raise package_update.PackageUpdateError(flow['error'])
+            try:
+                result = mirror_list()
+            except Exception as error:
+                update_source.record_attempt(flow, SOURCE_MIRRORCHYAN, error)
+                message = update_source.failure_text(flow, error)
+                flow['error'] = message
+                raise package_update.PackageUpdateError(message) from None
+            update_source.record_attempt(flow, SOURCE_MIRRORCHYAN, None)
+            flow['result_source'] = SOURCE_MIRRORCHYAN
+            return result
+
+        if preference == update_source.SOURCE_GITHUB:
+            if SOURCE_GITHUB not in sources:
+                flow['error'] = update_source.source_unavailable_error(SOURCE_GITHUB)
+                raise package_update.PackageUpdateError(flow['error'])
+            try:
+                result = github_list()
+            except Exception as error:
+                update_source.record_attempt(flow, SOURCE_GITHUB, error)
+                message = update_source.failure_text(flow, error)
+                flow['error'] = message
+                raise package_update.PackageUpdateError(message) from None
+            update_source.record_attempt(flow, SOURCE_GITHUB, None)
+            flow['result_source'] = SOURCE_GITHUB
+            return result
+
+        # Auto: unchanged behaviour.  A saved CD-KEY tries MirrorChyan first
+        # and keeps GitHub as the fallback; without one only GitHub is used.
+        if _selected_source() == SOURCE_MIRRORCHYAN:
+            try:
+                result = mirror_list()
+            except Exception as error:
+                update_source.record_attempt(flow, SOURCE_MIRRORCHYAN, error)
+                flow['fallback_from'] = SOURCE_MIRRORCHYAN
+                safe_error = update_source.sanitize_error_text(str(error))
+                logger.warning('MirrorChyan version query failed in development; '
+                               f'falling back to the Git checkout list: {safe_error}')
+            else:
+                update_source.record_attempt(flow, SOURCE_MIRRORCHYAN, None)
+                flow['result_source'] = SOURCE_MIRRORCHYAN
+                return result
         try:
-            return _mirrorchyan_version_list(number_versions, timeout, exit_event, release_only)
+            result = github_list()
         except Exception as error:
-            # Like the packaged updater, keep the next configured source as a
-            # fallback.  The exception text never contains the CDK: this query
-            # did not send it.
-            logger.warning(f'MirrorChyan version query failed in development; '
-                           f'falling back to the Git checkout list: {error}')
-    return _github_version_list(
-        number_versions=number_versions, release_only=release_only,
-        timeout=timeout, exit_event=exit_event,
-    )
+            update_source.record_attempt(flow, SOURCE_GITHUB, error)
+            message = update_source.failure_text(flow, error)
+            flow['error'] = message
+            raise package_update.PackageUpdateError(message) from None
+        update_source.record_attempt(flow, SOURCE_GITHUB, None)
+        flow['result_source'] = SOURCE_GITHUB
+        return result
 
 
 def _setup_mirrorchyan_for_checkout(config, pyappify_module):

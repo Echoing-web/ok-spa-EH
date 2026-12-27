@@ -150,6 +150,8 @@ INSTALLER_REGISTRY = {
     "install_default_appearance": "src.window_material",
     "install_native_acrylic": "src.window_material",
     "install_hover_help": "src.hover_help",
+    # Invoked by install_update_mirror() after the mirror routing contract passes.
+    "install_update_source_routing": "src.update_source",
     # Window-scoped adapters, invoked through install_window(window).
     "install_admin_mode": "src.admin_mode_ui",
     "install_run_toggle_notifications": "src.run_state_notify",

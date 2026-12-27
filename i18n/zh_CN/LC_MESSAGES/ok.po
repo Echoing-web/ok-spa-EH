@@ -2608,6 +2608,282 @@ msgid ""
 msgstr ""
 "配合游戏内简化战斗并开启进攻辅助：出现战斗界面后，按一次锁定键（默认中键），再按住鼠标左键完成连击。已经锁定的目标不会重复锁定。战斗特效导致界面短暂消失时保持按住，无法确认战斗状态时松开。任务启用期间，出现「化解」提示时按空格，出现「闪避」提示时按闪避键，随后从新画面恢复按住攻击。"
 
+msgid ""
+"Automates the Hilbert Hotel run (Simplified Chinese UI, 16:9 at 1920x1080 "
+"reference): from the open-world HUD open 待办事项 with F2, switch to the 希尔伯特旅馆 "
+"tab, wait for the 每周积分 summary, click the hotel card, then press F at the "
+"entrance. It can also start from an already-open 待办事项 page, the entrance "
+"prompt, lobby, or registration page. Choose the requested difficulty, "
+"register, find battle doors, walk through rooms, fight simplified battles, "
+"confirm the middle post-battle card, choose the configured final lodging "
+"reward (Double x120 by default, Single x60, or Decline for free), close "
+"reward popups, and exit from the settlement summary. When Resume Current Run"
+" is enabled, starting inside a room or fight reads the current level, "
+"difficulty and progress from the top-left HUD and continues that run instead"
+" of registering again. Stops and saves a screenshot on unclear difficulty or"
+" progress, untrusted pages, combat failure, lost focus, or timeout. It never"
+" buys items or stamina, and never retries a failed battle. When Max Rooms is"
+" set to 1, 3, 6 or 12 rooms, the task stops starting new rooms once that "
+"many rooms have been cleared: after the post-battle card selection is "
+"finished and the room is confirmed safe and out of combat, it presses Esc, "
+"clicks Keep Progress in the pause menu to save and leave, and ends. It never"
+" saves or leaves from an unknown page or during a battle."
+msgstr ""
+"自动完成希尔伯特旅馆流程（简体中文界面，16:9，参考分辨率 1920×1080）：在大世界 HUD 按 F2 "
+"打开「待办事项」，切换到「希尔伯特旅馆」页签，等待「每周积分」摘要出现后点击旅馆卡片，到达入口再按 F "
+"进入。也可从已经打开的「待办事项」页面、入口交互提示、大厅或登记页启动。选择目标难度、登记入住、寻找战斗门、穿过各个房间、完成简化战斗、在战后选卡时确认中间一张，按「最终住宿激励」选择领取双倍（默认，120"
+" 精力）、单倍（60 精力）或放弃（免费），关闭奖励弹窗，最后从结算摘要退出。开启「中途继续当前对局」后，在房间或战斗中启动时会读取左上角 HUD "
+"的当前关卡、难度与房号进度并继续这一局，而不是重新登记。遇到难度或进度不明、不在信任范围的页面、战斗失败、失去焦点或超时即停止并保存截图。不会购买物品或精力，也不会在战斗失败后重试。将「最大房间数」设为"
+" 1、3、6 或 12 间时，打够该房间数后任务不再开启新房间：在战后选卡完成并确认房间处于脱战安全状态后，任务按 "
+"Esc，点击暂停菜单中的「保留进度」保存离开并结束。未知页面或战斗进行中绝不会保存或离开。"
+
+msgid "Max Rooms"
+msgstr "最大房间数"
+
+msgid "Off (Full Run)"
+msgstr "关闭（完整一轮）"
+
+msgid "1 Room"
+msgstr "1 间"
+
+msgid "3 Rooms"
+msgstr "3 间"
+
+msgid "6 Rooms"
+msgstr "6 间"
+
+msgid "12 Rooms"
+msgstr "12 间"
+
+msgid ""
+"Off (Full Run) keeps the original behaviour and plays the whole run to the "
+"final settlement. 1 Room, 3 Rooms, 6 Rooms or 12 Rooms sets a maximum number"
+" of cleared rooms for this task: once the quota is reached, no new room or "
+"battle is started; only after the post-battle card selection is complete and"
+" the room is confirmed safe and out of combat does the task press Esc and "
+"click Keep Progress in the pause menu to save and leave. Unknown pages, an "
+"unfinished battle or an unreadable room never trigger the save-exit."
+msgstr ""
+"「关闭（完整一轮）」保持原有行为并打完整轮直至最终结算。「1 间」「3 间」「6 间」或「12 "
+"间」为本任务设置最大清房数：达到该数量后不再开启新房间或新战斗；只有在战后选卡完成并确认房间处于脱战安全状态后，任务才会按 Esc "
+"并点击暂停菜单中的「保留进度」保存离开。未知页面、战斗未结束或房号无法识别时不会触发保存离开。"
+
+msgid ""
+"Max Rooms must be Off (Full Run), 1 Room, 3 Rooms, 6 Rooms, or 12 Rooms."
+msgstr "「最大房间数」必须是「关闭（完整一轮）」、「1 间」、「3 间」、「6 间」或「12 间」。"
+
+msgid "Auto Street Hunt"
+msgstr "自动刷狼人"
+
+msgid ""
+"Foreground-only automatic street werewolf hunt for the Simplified Chinese "
+"game UI with a 16:9 client. Opens the map, travels to patrol points, finds "
+"disguised werewolf, wax corpse or banshee targets, approaches and reveals "
+"them, then hands the fight to the existing automatic combat input. Claims "
+"rewards only when explicitly enabled, within a bounded count, and only for a"
+" recognised cost of 10 or 20 idle-stamina that the remaining balance can "
+"pay; the default is to hunt without claiming. Never buys idle-stamina "
+"refills. Release builds enable a 16:9 resolution profile only after real "
+"calibration samples; source dev builds may trial that profile unverified for"
+" real-device testing."
+msgstr ""
+"面向简体中文界面、16:9 客户端的纯前台自动刷狼人助手。自动打开高危人员地图、前往巡逻点，按街巷圆环与 HUD "
+"提示寻找伪装成路人的狼人、蜡尸或女妖，靠近并揭发目标，再把战斗交给仓库已有的自动战斗输入。默认只抓不领；只有明确开启领奖时，才在次数上限内、且仅当识别到消耗为"
+" 10 或 20 空闲行程并可由剩余余额支付时领取奖励。从不购买空闲行程补充。正式发布版仅在取得真实样本标定后才启用 16:9 "
+"分辨率档；源码开发版可试用未验证的档位进行真机测试，但不代表已完成适配。"
+
+msgid "Hunts Per Run"
+msgstr "每次运行揭发数"
+
+msgid ""
+"Maximum targets to reveal this run (1-99; default 3). The task stops once "
+"that many targets have been revealed."
+msgstr "本次最多揭发并完成战斗的目标数（1–99，默认 3）。达到后任务停止。"
+
+msgid "Patrol Points"
+msgstr "巡逻点"
+
+msgid ""
+"Patrol points to visit (multi-select). Choose by area and target name as "
+"shown on the map; leave empty to visit all 16 points."
+msgstr "要前往的巡逻点（多选）。按地图上的街区和目标名称选择；留空表示依次前往全部 16 个巡逻点。"
+
+msgid ""
+"Claim the reward after a fight. Off by default (hunt only, never claim). "
+"When enabled, each claim must be a recognised claim offer costing 10 or 20 "
+"idle-stamina that the readable remaining balance covers; anything uncertain "
+"stops without claiming."
+msgstr ""
+"战斗结算后领取奖励。默认关闭（只抓不领，绝不点击领取）。开启后，每次领奖必须是识别到的消耗为 10 或 20 "
+"空闲行程、且可读剩余余额足够的领奖界面；任何不确定情况都会停止而不领取。"
+
+msgid "Claim Limit"
+msgstr "领奖次数上限"
+
+msgid ""
+"Maximum confirmed claims per run (0-99; default 0). Only used when Claim "
+"Rewards is enabled and then must be at least 1; stops when used up."
+msgstr "每次运行最多确认到账的领奖次数（0–99，默认 0）。仅在开启领取奖励时生效，开启后至少为 1；用完即停止。"
+
+msgid "Search Window (seconds)"
+msgstr "观察窗口（秒）"
+
+msgid ""
+"Seconds to watch for a disguised target after arriving at a patrol point."
+msgstr "到达巡逻点后寻找伪装目标的秒数。"
+
+msgid "Expose Timeout (seconds)"
+msgstr "揭发等待（秒）"
+
+msgid ""
+"Seconds to wait for the reveal prompt or the battle screen after clicking a "
+"target."
+msgstr "按揭发键后等待进入战斗界面的秒数。"
+
+msgid "Maximum seconds to fight before stopping."
+msgstr "单场战斗的最长秒数，超时后松开鼠标并停止。"
+
+msgid "Settlement Timeout (seconds)"
+msgstr "结算等待（秒）"
+
+msgid ""
+"Seconds to wait for the result/claim page, the claim receipt and leaving the"
+" settlement screen."
+msgstr "等待离开结算/领奖页面、领奖到账回执以及返回大世界的秒数。"
+
+msgid "Street Hunt Poll Interval (seconds)"
+msgstr "街巷轮询间隔（秒）"
+
+msgid "Observation interval in seconds; the minimum is 0.05."
+msgstr "观察间隔秒数，最小 0.05。"
+
+msgid "丰草区的蜡尸"
+msgstr "丰草区的蜡尸"
+
+msgid "临河区的女妖"
+msgstr "临河区的女妖"
+
+msgid "临河区的狼人"
+msgstr "临河区的狼人"
+
+msgid "临河区的蜡尸"
+msgstr "临河区的蜡尸"
+
+msgid "公司分部的女妖"
+msgstr "公司分部的女妖"
+
+msgid "教堂北区的狼人"
+msgstr "教堂北区的狼人"
+
+msgid "教堂北区的蜡尸"
+msgstr "教堂北区的蜡尸"
+
+msgid "教堂南区的女妖"
+msgstr "教堂南区的女妖"
+
+msgid "教堂南区的蜡尸"
+msgstr "教堂南区的蜡尸"
+
+msgid "桥前区的女妖"
+msgstr "桥前区的女妖"
+
+msgid "桥前区的狼人"
+msgstr "桥前区的狼人"
+
+msgid "福荣区的女妖"
+msgstr "福荣区的女妖"
+
+msgid "福荣区的狼人"
+msgstr "福荣区的狼人"
+
+msgid "福荣区的蜡尸"
+msgstr "福荣区的蜡尸"
+
+msgid "金融区的狼人"
+msgstr "金融区的狼人"
+
+msgid "首冠区的蜡尸"
+msgstr "首冠区的蜡尸"
+
+msgid "Axis Reminder"
+msgstr "打轴提醒"
+
+msgid ""
+"Shows what to press next and the following steps of the axis selected on the"
+" Axis page while a fight is on. Manual only: it never sends keys or clicks. "
+"Missing or broken axes, unreadable combat frames/keys, an unreadable team "
+"wheel and a mismatched team stop the hint and explain why."
+msgstr ""
+"战斗进行时按「打轴」页当前选中的轴显示下一步和后续步骤。仅手动提示：从不发送按键或点击。缺少或坏掉的轴、读不清的战斗画面/按键、读不出的队伍轮盘以及队伍不符都会停止提示并说明原因。"
+
+msgid ""
+"First pick or create an axis on the left Axis page. The strip appears when "
+"combat starts and hides after it ends. It only follows the keys you press "
+"and never presses anything for you."
+msgstr "先在左侧「打轴」页选择或创建一套轴。提示条在战斗开始时出现、结束后隐藏。它只跟随你实际按下的键推进，不会替你按任何键。"
+
+msgid "Axis Auto"
+msgstr "自动打轴"
+
+msgid ""
+"Drives the axis selected on the Axis page while a fight is on: holds the "
+"left button for attacks, holds E for long-skill steps and taps switch/skill "
+"keys as shown. Off by default. Only sends while the game is in the "
+"foreground, the task is running, no other task owns the input and the "
+"current team/state is visible; anything unknown or unsafe stops and releases"
+" held keys."
+msgstr ""
+"在战斗进行时按「打轴」页当前选中的轴打轴：普攻按住鼠标左键，长按技能按住 "
+"E，切人与技能/绝技/闪避按轴点按。默认关闭。只有游戏位于前台、任务正在运行、没有其他任务占用输入且当前队伍/状态可见时才会发键；任何未知或不安全的情况都会停手并松开按住的键。"
+
+msgid ""
+"Create or select an axis on the left Axis page, then enable Axis Auto. "
+"Automatic combat is turned off on enable because both drive the same keys. "
+"Pausing, stopping, losing focus or touching the keyboard/mouse stops input "
+"and releases held buttons. Use Axis Reminder for manual guidance only."
+msgstr ""
+"先在左侧「打轴」页创建或选中一套轴，再开启「自动打轴」。开启时会关闭同时抢占输入的自动战斗。暂停、停止、失去焦点或你动键鼠时都会停止发键并松开按住的键。只想看提示请用「打轴提醒」。"
+
+msgid "Inspection Report (Read-Only)"
+msgstr "巡检报告（只读）"
+
+msgid ""
+"Read-only inspection of the sign-in/events hub, mailbox, City Roam daily "
+"rewards, Detective Pass tabs, Stage Plan and City Estate income. It only "
+"navigates and reads each item as already claimed, claimable or unknown, then"
+" saves a report under the logs directory. It never clicks claim, sign-in, "
+"confirm or purchase buttons. An unrecognized page, focus loss or stop ends "
+"input immediately and keeps the statuses read so far. Screen readings only; "
+"they do not prove that rewards arrived. Requires the foreground game window,"
+" Simplified Chinese UI and a 16:9 client."
+msgstr ""
+"只读巡检签到/活动中心、邮箱、漫游日常奖励、侦探通行证各页签、阶段计划和城市地产收益。只进行导航，将各项读取为已领取、可领取或未知，并在日志目录保存报告；不会点击领取、签到、确认或购买按钮。遇到无法识别的页面、失焦或停止时立即停止输入，并保留已经读取的状态。报告仅依据画面读取，不代表确认奖励到账。需要前台游戏窗口、简体中文界面和"
+" 16:9 客户端。"
+
+msgid "Read Timeout (s)"
+msgstr "读取超时（秒）"
+
+msgid "Unknown Page Grace (s)"
+msgstr "未知页面宽限（秒）"
+
+msgid ""
+"Seconds allowed for returning to the main screen or moving between pages. "
+"When it expires, input stops and the report keeps the statuses already read."
+msgstr "返回主界面或在页面间移动的可用秒数；超时后停止输入，报告保留已经读取的状态。"
+
+msgid "Seconds allowed for one page transition after a navigation input."
+msgstr "一次导航输入后等待页面切换的秒数。"
+
+msgid ""
+"Seconds allowed for a status reading to appear and stay stable across "
+"consecutive frames before it is reported as unknown."
+msgstr "等待状态识别出现并在连续帧间保持稳定的秒数，超过后该项记为未知。"
+
+msgid ""
+"Seconds an unrecognized frame may persist (for example during a fade) before"
+" inspection stops without sending more input."
+msgstr "未识别画面（例如过渡动画期间）可持续的秒数；超过后巡检停止，不再发送输入。"
+
 msgid "Daily Stabilizer Limit"
 msgstr "每日稳定剂上限"
 

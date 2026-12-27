@@ -13,7 +13,7 @@ from typing import Any, Callable, Optional, Sequence
 from .approach import BountyApproach
 from .combat import BountyCombatSession
 from .model import Page, ResultKind, TargetPanel
-from .navigation import NavigationError, POSTER_POINTS, GROUND
+from .navigation import NavigationError, POSTER, POSTER_POINTS, GROUND
 from .observation import BountyObservationDriver, ObservationOutcome
 from .rules import (
     STAGES,
@@ -127,6 +127,10 @@ class BountyRunner:
     def _unique_word(obs, token: str):
         matches = [w for w in obs.words if token in w.compact]
         return matches[0] if len(matches) == 1 else None
+
+    @staticmethod
+    def _arrival_page(arrival):
+        return arrival if isinstance(arrival, Page) else getattr(arrival, "page", None)
 
     @staticmethod
     def _action_word(obs):
@@ -322,8 +326,13 @@ class BountyRunner:
                     return self._finish(f"已做到设定的 {self.plan.max_bounties} 个悬赏")
                 # An empty case file is not the board: use its
                 # "前往万事公契栏" shortcut, teleport, then open the booth.
-                self.nav.travel("board", lambda obs: obs.page == Page.CASE)
-                self.nav.open_board()
+                arrival = self.nav.travel("board", lambda obs: obs.page == Page.CASE)
+                arrival_page = self._arrival_page(arrival)
+                if arrival_page == POSTER:
+                    closed = self.nav.close_poster()
+                    arrival_page = self._arrival_page(closed)
+                if arrival_page != Page.BOARD:
+                    self.nav.open_board()
                 picked = self.nav.pick_slot(
                     self.plan,
                     say=lambda left: self._say(f"等告示板刷新，约 {int(left)} 秒"),

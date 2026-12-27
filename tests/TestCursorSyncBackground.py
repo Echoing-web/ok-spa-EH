@@ -1020,5 +1020,54 @@ class TestCursorSyncDiagnosticsLedger(CursorSyncTestBase):
         self.assertEqual(self.real_buttons, [(True, "left"), (False, "left"), (False, "left")])
 
 
+class TestCursorSyncForegroundSwipe(CursorSyncTestBase):
+    def test_foreground_swipe_holds_real_left_button_and_moves_cursor_along_path(self):
+        self.foreground_hwnd = GAME_HWND
+        self.assertTrue(self.interaction.swipe(150, 260, 850, 660, duration=200, settle_time=0.05))
+
+        self.assertEqual(self.real_buttons, [(True, "left"), (False, "left")])
+        self.assertEqual(self.messages_of(
+            win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP), [])
+        self.assertEqual(self.cursor, [(10, 10)])
+        self.assertGreater(len(self.cursor_set_calls), 8)
+        self.assertEqual(self.cursor_set_calls[0], (SCREEN_OFFSET[0] + 150, SCREEN_OFFSET[1] + 260))
+        self.assertIn((SCREEN_OFFSET[0] + 850, SCREEN_OFFSET[1] + 660), self.cursor_set_calls)
+        self.assertEqual(self.interaction.input_ownership().mouse, frozenset())
+
+    def test_swipe_failure_while_button_is_down_releases_and_restores_cursor(self):
+        self.foreground_hwnd = GAME_HWND
+        self.raise_after_real_down = True
+        with self.assertLogs(cursor_sync.logger.logger, level="WARNING"):
+            self.assertIsNone(self.interaction.swipe(150, 260, 850, 660, duration=200))
+
+        self.assertEqual(self.real_buttons, [(True, "left"), (False, "left")])
+        self.assertEqual(self.cursor, [(10, 10)])
+        self.assertEqual(self.interaction.input_ownership().mouse, frozenset())
+
+    def test_swipe_aborts_and_releases_when_user_takes_over(self):
+        self.foreground_hwnd = GAME_HWND
+        with patch.object(
+            cursor_sync, "_user_input_held_except_left",
+            side_effect=lambda: any(down for down, _key in self.real_buttons),
+        ):
+            with self.assertLogs(cursor_sync.logger.logger, level="WARNING"):
+                self.assertIsNone(self.interaction.swipe(150, 260, 850, 660, duration=200))
+
+        self.assertEqual(self.real_buttons, [(True, "left"), (False, "left")])
+        self.assertEqual(self.cursor, [(10, 10)])
+        self.assertEqual(self.interaction.input_ownership().mouse, frozenset())
+
+    def test_swipe_is_not_started_when_start_is_covered(self):
+        self.foreground_hwnd = GAME_HWND
+        self.point_hits = False
+        self.assertIsNone(self.interaction.swipe(150, 260, 850, 660, duration=200))
+
+        self.assertEqual(self.real_buttons, [])
+        self.assertEqual(self.cursor_set_calls, [
+            (SCREEN_OFFSET[0] + 150, SCREEN_OFFSET[1] + 260), (10, 10),
+        ])
+        self.assertEqual(self.cursor, [(10, 10)])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from src import dev_update_source as dev
+from src import update_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -19,6 +20,7 @@ class TestDevUpdateSource(unittest.TestCase):
     def setUp(self):
         self.fake_config = FakeConfig()
         dev._storage = self.fake_config
+        update_source._storage = {update_source.STORAGE_KEY: update_source.SOURCE_AUTO}
         dev._rid = 'yiboTvT_ok-spa'
         env = patch.dict(os.environ, {}, clear=False)
         env.start()
@@ -31,6 +33,8 @@ class TestDevUpdateSource(unittest.TestCase):
         dev._original_setup_mirrorchyan = None
         dev._rid = ''
         dev._storage = None
+        update_source._storage = None
+        update_source.uninstall_update_source_routing()
 
     def test_sources_follow_cdk_presence_and_ignore_manual_choice(self):
         info = dev.get_update_sources()
@@ -170,6 +174,46 @@ class TestDevUpdateSource(unittest.TestCase):
             dev._dev_get_version_list()
         mirror.assert_not_called()
 
+    def test_forced_source_never_falls_back_and_shows_readable_failure(self):
+        from pyappify import package_update
+        dev.set_mirrorchyan_cdk('secret-cdk')
+        dev._github_version_list = Mock(return_value=['git-entry'])
+
+        update_source.save_preference(update_source.SOURCE_GITHUB)
+        with patch.object(dev, '_mirrorchyan_version_list', return_value=['mirror-entry']) as mirror:
+            self.assertEqual(dev._dev_get_version_list(timeout=5), ['git-entry'])
+            mirror.assert_not_called()
+        dev._github_version_list.assert_called_once()
+
+        update_source.save_preference(update_source.SOURCE_MIRRORCHYAN)
+        with patch.object(dev, '_mirrorchyan_version_list', return_value=['mirror-entry']) as mirror:
+            self.assertEqual(dev._dev_get_version_list(), ['mirror-entry'])
+            mirror.assert_called_once()
+        dev._github_version_list.reset_mock()
+        with patch.object(dev, '_mirrorchyan_version_list',
+                          side_effect=package_update.MirrorChyanError(7002, 'bad')):
+            with self.assertRaises(package_update.PackageUpdateError) as caught:
+                dev._dev_get_version_list()
+        message = str(caught.exception)
+        self.assertIn('MirrorChyan', message)
+        self.assertIn('CD-KEY', message)
+        self.assertTrue('No fallback' in message or '未回退' in message)
+        self.assertNotIn('secret-cdk', message)
+        dev._github_version_list.assert_not_called()
+
+    def test_forced_mirrorchyan_without_cdk_is_refused(self):
+        from pyappify import package_update
+        update_source.save_preference(update_source.SOURCE_MIRRORCHYAN)
+        dev._github_version_list = Mock(return_value=['git-entry'])
+        with patch.object(dev, '_mirrorchyan_version_list') as mirror:
+            with self.assertRaises(package_update.PackageUpdateError) as caught:
+                dev._dev_get_version_list()
+            mirror.assert_not_called()
+        self.assertIn('CD-KEY', str(caught.exception))
+        dev._github_version_list.assert_not_called()
+        self.assertEqual(dev.get_update_sources()['selected'], 'github')
+        self.assertTrue(dev.get_update_sources()['chosen'])
+
     def test_install_patches_checkout_ui_but_leaves_package_gate_alone(self):
         # Keep Qt out of this process: TestMain later needs a fresh QApplication,
         # and ok-script's theme singleton cannot be rebuilt after shutdown.
@@ -179,8 +223,10 @@ class TestDevUpdateSource(unittest.TestCase):
             from ok.ui.qt.about import AboutTab as about_tab_ui
             from ok.ui.qt.about import MirrorChyan as mirror_ui
             from src import dev_update_source as dev
+            from src import update_source
 
             app = QApplication([])
+            update_source._storage = {update_source.STORAGE_KEY: update_source.SOURCE_AUTO}
             api_names = ('get_update_sources', 'set_update_source', 'set_mirrorchyan_cdk',
                          'set_mirrorchyan_rid', 'check_mirrorchyan_cdk', 'get_version_list')
             saved_api = {name: pyappify.__dict__[name] for name in api_names if name in pyappify.__dict__}
