@@ -275,6 +275,22 @@ Chunk categories:
 
 `knowledge search` filters categories with `--category` and subcategories with `--topic` (for example `c_zh`, `小丑`, `配置表:p_balatropveleveltable`); `--json` returns full-content records, `knowledge get <chunk id>` fetches one chunk, and `outline` / `stats` summarize the categories and manifest. No full Lua decompiler is implemented: the knowledge base gives line numbers, proto structure, constants, and bytecode disassembly as evidence, so source-level meaning must be inferred from the disassembly rather than guessed. UI blueprints carry no localized text; text is looked up by id in the text tables, and differing variants of one text id are listed without picking a winner. The game prose and UI text in `knowledge/` belong to the game itself; never commit the original assets or build outputs to the repository.
 
+## Offline replay {#offline-replay}
+
+`tools/replay.py` feeds a local image directory or video through the existing readers/runners using fake sessions, recording the recognized pages, key readings and proposed actions. Replay never sends real mouse/keyboard input, launches the game or writes `configs/`; it proves only that recognition and decisions reproduce on the supplied frames, not that the live game behaves the same way.
+
+```powershell
+.\.venv\Scripts\python.exe tools\replay.py frames\ --flow estate --text
+.\.venv\Scripts\python.exe tools\replay.py frames\ --flow rewards --sections roam,pass
+.\.venv\Scripts\python.exe tools\replay.py frames\ --flow extras --sections activity,mail
+.\.venv\Scripts\python.exe tools\replay.py run.mp4 --flow cardgame --mode campaign --output out.json --baseline tests/baselines/cardgame.json
+```
+
+- Input: an image directory is sorted by filename, one image per frame (png/jpg/jpeg/bmp/webp, default 0.5 simulated seconds per frame); a video uses its frame timestamps, and `--video-fps`, `--start-time`, `--start-index`, `--count` and `--frame-interval` control sampling. `--flow` is `estate`, `rewards`, `extras` or `cardgame`; `--sections` chooses starting sections (`roam`, `pass`, `plan`; `activity`, `mail`); `--mode` chooses `campaign`, `single` or `pilot`.
+- Output: JSON with frame number/time, recognized page, key readings and proposed actions (printed by default), written with `--output`, or compact text with `--text`. `--estate-claim`, `--estate-accept-one-extra` and `--cardgame-rewards` only make the runner propose those actions; fake sessions still send no input.
+- Regression baselines: run once on approved, de-identified material with `--output baseline.json`; later runs use `--baseline baseline.json` and exit 1 on any change to pages, readings or proposed actions. After confirming an intentional change, rewrite the baseline with `--update-baseline baseline.json` and commit the reviewed JSON. Commit only baselines, never whole-frame screenshots, recordings or account information; check that the JSON contains no filenames, paths, UIDs or other sensitive data.
+- Privacy: use only a small set of de-identified samples approved for the repository. Do not commit full screenshots, recordings or account information; without checked-in material the tool can still run on frames that exist only on your machine.
+
 ## Debugging with MCP
 
 Source runs enable the built-in MCP server by default; release packages disable it by default. It listens only on `127.0.0.1`. For each launch, the port and a one-time bearer token are written to `logs/mcp/connections/<pid>-<port>.json`; the port can be changed in the main configuration. MCP can read frames, execute code, and send input, so never share its token or connection file with anyone you do not trust.

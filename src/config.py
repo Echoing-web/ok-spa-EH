@@ -157,6 +157,7 @@ config = {
         ['src.tasks.AutoStreetHuntTask', 'AutoStreetHuntTask'],
         ['src.tasks.TaskProfileTask', 'TaskProfileTask'],
         ['src.tasks.DailyAssistanceTask', 'DailyAssistanceTask'],
+        ['src.tasks.AutoInspectTask', 'AutoInspectTask'],
     ],
     'trigger_tasks': [
         ['src.tasks.AutoLoginTask', 'AutoLoginTask'],  # 触发任务：识别到登录界面时点击屏幕进入游戏

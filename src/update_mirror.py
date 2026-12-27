@@ -96,30 +96,16 @@ def rewrite_github_url(url, mirror):
 
 
 def ordered_update_sources(app_dir, sources):
-    """Put the automatic route first and do not try MirrorChyan without a CD-KEY.
+    """Apply the saved update-source preference to pyappify's source list.
 
-    A CD-KEY selects MirrorChyan first, with GitHub as the fallback.  Without a
-    CD-KEY, GitHub is first and MirrorChyan is omitted even as a fallback.
-    Custom HTTP sources keep their relative order after GitHub.
+    Auto keeps the existing rule: a CD-KEY puts MirrorChyan first with GitHub
+    as fallback; without one MirrorChyan is never tried.  A manually selected
+    GitHub/MirrorChyan returns only that source so pyappify cannot silently
+    fall back to another one.
     """
-    from pyappify import package_update
+    from src.update_source import order_update_sources
 
-    sources = list(sources or [])
-    has_cdk = bool(package_update._cdk(app_dir))
-    preferred = (
-        (package_update.SOURCE_MIRRORCHYAN, package_update.SOURCE_GITHUB)
-        if has_cdk else (package_update.SOURCE_GITHUB,)
-    )
-    ordered = [
-        source for source_type in preferred
-        for source in sources if source.get('type') == source_type
-    ]
-    for source in sources:
-        if source.get('type') == package_update.SOURCE_MIRRORCHYAN:
-            continue
-        if not any(source is selected for selected in ordered):
-            ordered.append(source)
-    return ordered
+    return order_update_sources(app_dir, sources)
 
 
 _installed = False
@@ -173,6 +159,9 @@ def install_update_mirror() -> bool:
     package_range.RemoteFile._open = range_open_with_mirror
     _original_ordered_sources = package_update._ordered_sources
     package_update._ordered_sources = ordered_update_sources
+    from src.update_source import install_update_source_routing
+
+    install_update_source_routing(package_update)
     _installed = True
     logger.info('installed automatic update-source routing and GitHub mirror support')
     return True

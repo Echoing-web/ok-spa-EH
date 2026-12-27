@@ -8,10 +8,14 @@ from src import update_mirror as um
 
 class TestUpdateMirror(unittest.TestCase):
     def tearDown(self):
+        from src import update_source
+        if um._installed:
+            update_source.uninstall_update_source_routing()
         if um._original_ordered_sources is not None:
             from pyappify import package_update
             package_update._ordered_sources = um._original_ordered_sources
             um._original_ordered_sources = None
+        update_source._storage = None
         um._installed = False
         um._storage = None
         um._ui_installed = False
@@ -119,6 +123,8 @@ class TestUpdateMirror(unittest.TestCase):
 
     def test_ordered_sources_follow_cdk_and_never_try_mirror_without_it(self):
         from pyappify import package_update
+        from src import update_source
+        update_source._storage = {update_source.STORAGE_KEY: update_source.SOURCE_AUTO}
         github = {'type': package_update.SOURCE_GITHUB}
         mirrorchyan = {'type': package_update.SOURCE_MIRRORCHYAN}
         custom = {'type': 'http', 'url': 'https://updates.example/'}
@@ -130,6 +136,20 @@ class TestUpdateMirror(unittest.TestCase):
         with patch.object(package_update, '_cdk', return_value='saved-cdk'):
             ordered = um.ordered_update_sources('/app', sources)
         self.assertEqual(ordered, [mirrorchyan, github, custom])
+
+    def test_forced_source_never_falls_back(self):
+        from pyappify import package_update
+        from src import update_source
+        github = {'type': package_update.SOURCE_GITHUB}
+        mirrorchyan = {'type': package_update.SOURCE_MIRRORCHYAN}
+        custom = {'type': 'http', 'url': 'https://updates.example/'}
+        sources = [mirrorchyan, custom, github]
+        update_source._storage = {update_source.STORAGE_KEY: update_source.SOURCE_GITHUB}
+        with patch.object(package_update, '_cdk', return_value='saved-cdk'):
+            self.assertEqual(um.ordered_update_sources('/app', sources), [github])
+        update_source._storage = {update_source.STORAGE_KEY: update_source.SOURCE_MIRRORCHYAN}
+        with patch.object(package_update, '_cdk', return_value='saved-cdk'):
+            self.assertEqual(um.ordered_update_sources('/app', sources), [mirrorchyan])
 
     def test_mirror_tooltip_follows_simplified_chinese_ui(self):
         with patch.object(um, '_uses_simplified_chinese_ui', return_value=True):

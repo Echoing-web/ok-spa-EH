@@ -34,6 +34,7 @@ NESTED_INSTALLERS = {
     "install_default_appearance",
     "install_native_acrylic",
     "install_hover_help",
+    "install_update_source_routing",
 }
 
 

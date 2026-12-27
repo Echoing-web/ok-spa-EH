@@ -30,6 +30,7 @@ TASK_ICON_KEYS = {
     "AutoBountyTask": "bounty",
     "AutoMapTravelTask": "travel",
     "AutoQteAssistTask": "qte",
+    "AutoInspectTask": "inspect",
 }
 
 

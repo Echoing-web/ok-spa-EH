@@ -275,6 +275,22 @@ ok-script 3.0.31 没有公开的子会话扩展点，`src/child_session_python.p
 
 `knowledge search` 的 `--category` 过滤类别，`--topic` 过滤子类别（如 `c_zh`、`小丑`、`配置表:p_balatropveleveltable`），`--json` 输出含完整正文的 JSON 列表；`knowledge get <分块 id>` 取单块原文，`outline` / `stats` 查看分类统计与 manifest。脚本没有实现完整 Lua 反编译器：知识库给出行号、原型结构、常量与字节码反汇编作为证据，源码级语义需结合反汇编推断，不做臆测；界面蓝图不含本地化文案，文案通过文本 ID 在文本表中查；同一文本 ID 的异文不做取舍。`knowledge/` 里的游戏文案与界面文本属于游戏本体，原始素材与构建产物都不要提交到仓库。
 
+## 离线回放 {#offline-replay}
+
+`tools/replay.py` 把本机的截图目录或视频逐帧交给现有 reader / runner，用假会话记录识别到的页面、关键读数和“本来会执行的动作”。回放不会发送真实键鼠、启动游戏或改写 `configs/`；它只能证明识别与决策在给定画面上可复现，不等于实机验证。
+
+```powershell
+.\.venv\Scripts\python.exe tools\replay.py frames\ --flow estate --text
+.\.venv\Scripts\python.exe tools\replay.py frames\ --flow rewards --sections roam,pass
+.\.venv\Scripts\python.exe tools\replay.py frames\ --flow extras --sections activity,mail
+.\.venv\Scripts\python.exe tools\replay.py run.mp4 --flow cardgame --mode campaign --output out.json --baseline tests/baselines/cardgame.json
+```
+
+- 输入：图片目录按文件名排序，每张图是一帧（支持 png/jpg/jpeg/bmp/webp，默认每帧模拟 0.5 秒）；视频文件读取帧时间，可用 `--video-fps`、`--start-time`、`--start-index`、`--count` 和 `--frame-interval` 控制采样。`--flow` 可选 `estate`、`rewards`、`extras`、`cardgame`，`--sections` 选择起始段落（`roam`、`pass`、`plan`；`activity`、`mail`），`--mode` 选择 `campaign`、`single` 或 `pilot`。
+- 输出：默认打印带帧号/时间、识别页面、关键读数和拟执行动作的 JSON，可用 `--output` 写入文件、用 `--text` 打印紧凑文本。`--estate-claim`、`--estate-accept-one-extra`、`--cardgame-rewards` 只让 runner 提出相应动作，假会话仍不会发送输入。
+- 回归基线：用审批过的脱敏素材运行一次并加 `--output baseline.json`；以后用 `--baseline baseline.json`，页面、读数或拟执行动作任何变化都会以退出码 1 失败。确认变化符合预期后，用 `--update-baseline baseline.json` 重写基线并提交审阅过的 JSON；只提交基线，不提交整帧截图、录像或账号信息。提交前人工确认 JSON 里没有文件名、路径、UID 等敏感内容。
+- 隐私：只使用已脱敏且获准入库的少量样例帧。完整截图、录像和账号信息不要提交到仓库；素材缺失时仍可对仅存在于本机的日志帧运行。
+
 ## 使用 MCP 调试
 
 源码运行默认启用内置 MCP 服务，发布包默认关闭。它只监听 `127.0.0.1`，每次启动的端口和一次性 bearer token 会写入 `logs/mcp/connections/<pid>-<port>.json`，端口可在主配置中修改。MCP 能读取画面、执行代码和发送输入，请勿把 token 或连接文件交给不可信的人。

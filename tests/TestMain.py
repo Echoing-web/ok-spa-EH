@@ -95,6 +95,7 @@ class TestOkSpaTasks(TaskTestCase):
                 ['src.tasks.AutoStreetHuntTask', 'AutoStreetHuntTask'],
                 ['src.tasks.TaskProfileTask', 'TaskProfileTask'],
                 ['src.tasks.DailyAssistanceTask', 'DailyAssistanceTask'],
+                ['src.tasks.AutoInspectTask', 'AutoInspectTask'],
             ],
         )
         self.assertEqual(

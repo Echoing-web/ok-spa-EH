@@ -2843,3 +2843,43 @@ msgid ""
 "and releases held buttons. Use Axis Reminder for manual guidance only."
 msgstr ""
 "先在左侧「打轴」页创建或选中一套轴，再开启「自动打轴」。开启时会关闭同时抢占输入的自动战斗。暂停、停止、失去焦点或你动键鼠时都会停止发键并松开按住的键。只想看提示请用「打轴提醒」。"
+
+msgid "Inspection Report (Read-Only)"
+msgstr "巡检报告（只读）"
+
+msgid ""
+"Read-only inspection of the sign-in/events hub, mailbox, City Roam daily "
+"rewards, Detective Pass tabs, Stage Plan and City Estate income. It only "
+"navigates and reads each item as already claimed, claimable or unknown, then"
+" saves a report under the logs directory. It never clicks claim, sign-in, "
+"confirm or purchase buttons. An unrecognized page, focus loss or stop ends "
+"input immediately and keeps the statuses read so far. Screen readings only; "
+"they do not prove that rewards arrived. Requires the foreground game window,"
+" Simplified Chinese UI and a 16:9 client."
+msgstr ""
+"只读巡检签到/活动中心、邮箱、漫游日常奖励、侦探通行证各页签、阶段计划和城市地产收益。只进行导航，将各项读取为已领取、可领取或未知，并在日志目录保存报告；不会点击领取、签到、确认或购买按钮。遇到无法识别的页面、失焦或停止时立即停止输入，并保留已经读取的状态。报告仅依据画面读取，不代表确认奖励到账。需要前台游戏窗口、简体中文界面和"
+" 16:9 客户端。"
+
+msgid "Read Timeout (s)"
+msgstr "读取超时（秒）"
+
+msgid "Unknown Page Grace (s)"
+msgstr "未知页面宽限（秒）"
+
+msgid ""
+"Seconds allowed for returning to the main screen or moving between pages. "
+"When it expires, input stops and the report keeps the statuses already read."
+msgstr "返回主界面或在页面间移动的可用秒数；超时后停止输入，报告保留已经读取的状态。"
+
+msgid "Seconds allowed for one page transition after a navigation input."
+msgstr "一次导航输入后等待页面切换的秒数。"
+
+msgid ""
+"Seconds allowed for a status reading to appear and stay stable across "
+"consecutive frames before it is reported as unknown."
+msgstr "等待状态识别出现并在连续帧间保持稳定的秒数，超过后该项记为未知。"
+
+msgid ""
+"Seconds an unrecognized frame may persist (for example during a fade) before"
+" inspection stops without sending more input."
+msgstr "未识别画面（例如过渡动画期间）可持续的秒数；超过后巡检停止，不再发送输入。"

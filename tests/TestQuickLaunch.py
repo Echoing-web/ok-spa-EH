@@ -63,6 +63,13 @@ class _FakeUiaModule:
 class TestQuickLaunch(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        # Path-shape tests use tiny placeholder files rather than signed
+        # binaries; signature policy itself is covered by TestLauncherTrust.
+        self._launcher_trust = patch.object(ql, '_verify_launcher_file')
+        self._launcher_trust.start()
+        self.addCleanup(self._launcher_trust.stop)
+        ql._launcher_trust_cache.clear()
+        self.addCleanup(ql._launcher_trust_cache.clear)
         self.install = os.path.join(self.temp.name, 'SilverPalaceLauncherCN')
         self.version_dir = os.path.join(self.install, '1.2.8.2416')
         os.makedirs(self.version_dir)
