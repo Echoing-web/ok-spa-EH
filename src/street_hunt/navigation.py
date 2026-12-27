@@ -250,8 +250,15 @@ class StreetSession(ForegroundSession):
     def hotel_steer(self, step, guard):
         self.view_turn(int(step), guard)
 
-    def drag(self, x1, y1, x2, y2, guard, duration=0.3, steps=12):
-        """Left-button drag in reference coordinates, releasing in ``finally``."""
+    def drag(self, x1, y1, x2, y2, guard, duration=0.6, settle_time=0.2):
+        """Swipe the map with the framework's foreground pointer gesture.
+
+        A hand-rolled press/move/release sequence leaves CursorSyncBackground
+        holding the real cursor at the screen centre while its moves only post
+        window messages, so the map appears not to move.  ``swipe_relative`` is
+        the framework's single gesture implementation and reliably releases
+        the button in ``perform_drag`` even when the gesture raises.
+        """
         guard()
         sx, sy = map_reference_point(
             float(x1), float(y1), (REFERENCE_WIDTH, REFERENCE_HEIGHT), self._frame_geometry,
@@ -259,22 +266,12 @@ class StreetSession(ForegroundSession):
         ex, ey = map_reference_point(
             float(x2), float(y2), (REFERENCE_WIDTH, REFERENCE_HEIGHT), self._frame_geometry,
         )
-        self.task.move_relative(sx, sy)
-        self.sleep(0.02)
+        # Re-check immediately before the press; the task can stop while the
+        # start point is being moved into place.
         guard()
-        self.task.mouse_down(key="left")
-        self._down_buttons.add("left")
-        try:
-            for index in range(1, steps + 1):
-                guard()
-                t = index / steps
-                self.task.move_relative(sx + (ex - sx) * t, sy + (ey - sy) * t)
-                self.sleep(max(0.0, float(duration) / steps))
-        finally:
-            try:
-                self.mouse_up("left")
-            except Exception:
-                pass
+        self.task.swipe_relative(
+            sx, sy, ex, ey, duration=float(duration), settle_time=float(settle_time),
+        )
         guard()
         self.sleep(CLICK_AFTER_SLEEP)
 

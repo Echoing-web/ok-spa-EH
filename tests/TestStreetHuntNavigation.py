@@ -101,6 +101,13 @@ class FakeForegroundTask:
     def mouse_up(self, name=None, key="left"):
         self.events.append(("mouse_up", key))
 
+    def swipe_relative(self, from_x, from_y, to_x, to_y, duration=0.5, settle_time=0):
+        self.events.append((
+            "swipe", round(float(from_x), 4), round(float(from_y), 4),
+            round(float(to_x), 4), round(float(to_y), 4),
+            float(duration), float(settle_time),
+        ))
+
 
 def make_frame(width=1920, height=1080):
     return np.zeros((height, width, 3), dtype=np.uint8)
@@ -397,22 +404,31 @@ class TestStreetSession(unittest.TestCase):
         self.assertIs(kwargs["interaction"], self.task.interaction)
         self.assertTrue(callable(kwargs["stopped"]))
 
-    def test_drag_releases_mouse_when_guard_denies(self):
+    def test_drag_uses_framework_swipe_then_rechecks_guard(self):
         calls = {"n": 0}
 
         def decide():
             calls["n"] += 1
-            if calls["n"] >= 4:
+            if calls["n"] >= 3:
                 return GuardDecision.deny("stopped", "任务已停止")
             return GuardDecision.allow()
 
         self.task._input_guard_check = decide
         with self.assertRaises(HuntExit):
             self.session.drag(500, 400, 600, 500, self.session.check_input)
+        events = [e for e in self.task.events if e[0] == "swipe"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0][5:], (0.6, 0.2))
         names = [e[0] for e in self.task.events]
-        self.assertIn("mouse_down", names)
-        self.assertIn("mouse_up", names)
+        self.assertNotIn("mouse_down", names)
+        self.assertNotIn("mouse_up", names)
         self.assertEqual(self.session._down_buttons, set())
+
+    def test_drag_sends_no_input_when_guard_denies_before_swipe(self):
+        self.task._input_guard_check = lambda: GuardDecision.deny("stopped", "任务已停止")
+        with self.assertRaises(HuntExit):
+            self.session.drag(500, 400, 600, 500, self.session.check_input)
+        self.assertNotIn("swipe", [e[0] for e in self.task.events])
 
 
 # ---------------------------------------------------------------- navigator
