@@ -93,10 +93,12 @@ class FakeForegroundTask:
     def send_key_up(self, name):
         self.events.append(("key_up", name))
 
-    def mouse_down(self, key="left"):
+    def mouse_down(self, x=-1, y=-1, name=None, key="left"):
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            raise TypeError("mouse_down x/y must be numeric")
         self.events.append(("mouse_down", key))
 
-    def mouse_up(self, key="left"):
+    def mouse_up(self, name=None, key="left"):
         self.events.append(("mouse_up", key))
 
 
@@ -440,7 +442,11 @@ def _make_vision():
         return SPOTS[int(parts[1]) - 1]
 
     def ready(token, shown):
-        return "locked" not in token and spot(token) is shown
+        if "locked" in token:
+            return False
+        if shown is None:
+            return token.startswith("map") and "closed" in token
+        return spot(token) is shown
 
     def onward(token, here):
         return (321, 654) if here == street_ui.MENU and token == "menu" else None
@@ -451,9 +457,12 @@ def _make_vision():
             return None
         return int(parts[1]) if parts[1].isdigit() else None
 
-    def travel_confirm(token):
+    def travel_dialog(token):
+        prompt = street_ui.TRAVEL_CONFIRM_PROMPTS[1]
         if token == "map:5:confirm":
-            return (1132, 641)
+            return prompt, (1132, 641)
+        if token == "map:5:confirm-text-lost":
+            return prompt, None
         return None
 
     def words(token, area):
@@ -469,7 +478,7 @@ def _make_vision():
     vision.onward = onward
     vision.balance = balance
     vision.words = words
-    vision.travel_confirm = travel_confirm
+    vision.travel_dialog = travel_dialog
     return vision
 
 
@@ -588,8 +597,8 @@ class TestStreetNavigator(unittest.TestCase):
         self.assertIs(result, SPOTS[4])
         clicks = [e for e in session.events if e[0] == "click"]
         self.assertEqual(len(clicks), 1)
-        gx, gy = street_ui.GRIP
-        self.assertEqual(clicks[0][1:], (gx + 50, gy - 30))
+        cx, cy = street_ui.CENTRE
+        self.assertEqual(clicks[0][1:], (cx + 50, cy - 30))
 
     def test_select_wrong_spot_after_click_stops_without_retry(self):
         nav, session = self._nav(["map:1", "map:1", "map:7"])
@@ -611,7 +620,7 @@ class TestStreetNavigator(unittest.TestCase):
         self.assertEqual(len(clicks), StreetNavigator.CLICK_ATTEMPTS)
 
     def test_select_drags_then_clicks(self):
-        frames = ["map:1", "map:1", "map:1", "map:5"]
+        frames = ["map:1", "map:closed", "map:closed", "map:5"]
         nav, session = self._nav(frames)
         with patch.object(street_ui, "offset", return_value=(-200, 0)), \
                 patch.object(street_ui, "DRAG", (100, 100)), \
@@ -620,9 +629,21 @@ class TestStreetNavigator(unittest.TestCase):
         self.assertIs(result, SPOTS[4])
         gx, gy = street_ui.GRIP
         drags = [e for e in session.events if e[0] == "drag"]
-        self.assertEqual(drags, [("drag", gx, gy, gx - 100, gy)])
+        self.assertEqual(drags, [("drag", gx - 50, gy, gx + 50, gy)])
         clicks = [e for e in session.events if e[0] == "click"]
-        self.assertEqual(clicks, [("click", gx - 100, gy)])
+        cx, cy = street_ui.CENTRE
+        self.assertEqual(clicks, [("click", cx - 100, cy)])
+
+    def test_select_uses_real_map_offsets_for_drag_and_click(self):
+        frames = ["map:1", "map:closed", "map:closed", "map:5"]
+        nav, session = self._nav(frames)
+        result = nav.select(SPOTS[0], SPOTS[4])
+        self.assertIs(result, SPOTS[4])
+        drags = [e for e in session.events if e[0] == "drag"]
+        self.assertEqual(drags, [("drag", 120, 915, 1220, 215)])
+        clicks = [e for e in session.events if e[0] == "click"]
+        cx, cy = street_ui.CENTRE
+        self.assertEqual(clicks, [("click", cx - 755, cy + 274)])
 
     def test_depart_clicks_unique_travel_button_and_waits_for_world(self):
         nav, session = self._nav(["map:5:travel", "world"])
@@ -643,6 +664,24 @@ class TestStreetNavigator(unittest.TestCase):
         clicks = [e for e in session.events if e[0] == "click"]
         confirms = [e for e in clicks if e[1:] == (1132, 641)]
         self.assertEqual(len(confirms), StreetNavigator.CLICK_ATTEMPTS)
+
+    def test_depart_retries_remembered_confirmation_when_button_text_drops(self):
+        frames = ["map:5:travel", "map:5:confirm", "map:5:confirm-text-lost"]
+        nav, session = self._nav(frames)
+        with self.assertRaises(HuntExit) as ctx:
+            nav.depart(SPOTS[4])
+        self.assertIn("未能确认抵达目的地", str(ctx.exception))
+        clicks = [e for e in session.events if e[0] == "click"]
+        confirms = [e for e in clicks if e[1:] == (1132, 641)]
+        self.assertEqual(len(confirms), StreetNavigator.CLICK_ATTEMPTS)
+
+    def test_depart_stops_retrying_once_a_different_dialog_is_shown(self):
+        frames = ["map:5:travel", "map:5:confirm", "map:5:unrecognized-dialog"]
+        nav, session = self._nav(frames)
+        with self.assertRaises(HuntExit):
+            nav.depart(SPOTS[4])
+        clicks = [e for e in session.events if e[0] == "click"]
+        self.assertEqual(clicks, [("click", 1500, 900), ("click", 1132, 641)])
 
     def test_depart_stops_before_confirmation_when_user_denies_input(self):
         nav, session = self._nav(["map:5:travel", "map:5:confirm", "world"], stop_after=1)
@@ -707,10 +746,21 @@ class TestStreetRealPageAndDialogRecognition(unittest.TestCase):
         words = [("是否快速移动到距离最近的思维图钉处并追踪目标?", (958, 538)),
                  ("取消", (787, 641)), ("确认", (1132, 641))]
         for prompt in ("是否快速移动到距离最近的思维图钉处并追踪目标?",
-                       "是否快速移动到距离最近的思维图钉处并追踪目标？"):
+                       "是否快速移动到距离最近的思维图钉处并追踪目标？",
+                       "当前位置更接近目标点,是否确认使用快速移动？",
+                       "当前位置更接近目标点,是否确认使用快速移动?"):
             with self.subTest(prompt=prompt), \
                     patch.object(street_ui, "read", return_value=[(prompt, (958, 538)), *words[1:]]):
                 self.assertEqual(street_ui.travel_confirm(make_frame(), object()), (1132, 641))
+
+    def test_travel_dialog_keeps_prompt_identity_when_confirm_label_is_missed(self):
+        prompt = "当前位置更接近目标点,是否确认使用快速移动?"
+        words = [(prompt, (958, 538)), ("取消", (787, 641))]
+        with patch.object(street_ui, "read", return_value=words):
+            self.assertEqual(street_ui.travel_dialog(make_frame(), object()), (prompt, None))
+            self.assertIsNone(street_ui.travel_confirm(make_frame(), object()))
+        with patch.object(street_ui, "read", return_value=words[:1]):
+            self.assertIsNone(street_ui.travel_dialog(make_frame(), object()))
 
     def test_confirm_fails_closed_on_partial_or_ambiguous_dialog(self):
         base = [("是否快速移动到距离最近的思维图钉处并追踪目标?", (958, 538)),
@@ -718,6 +768,8 @@ class TestStreetRealPageAndDialogRecognition(unittest.TestCase):
         cases = {
             "no prompt": base[1:],
             "different prompt": [("是否传送？", (958, 538)), *base[1:]],
+            "closer prompt without question": [("当前位置更接近目标点，是否确认使用快速移动", (958, 538)), *base[1:]],
+            "closer prompt truncated": [("当前位置更接近目标点", (958, 538)), *base[1:]],
             "no cancel": base[:1] + base[2:],
             "no confirm": base[:2],
             "two confirms": [*base, ("确认", (900, 641))],

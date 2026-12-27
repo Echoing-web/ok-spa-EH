@@ -25,8 +25,11 @@ WAY = {MENU: (CITY, (300, 560, 620, 640), 0), CITY: (AFFAIRS, (820, 360, 1100, 4
        AFFAIRS: ('侦破高危人员', (900, 745, 1280, 825), -183)}
 # 12-27 真机点「快速移动」后出现的确认弹窗（1920×1080）。它盖住地图说明，
 # 所以先认它，再认地图；只认完整提示与唯一的「确认」，其他弹窗一律不点。
+# 当前位置离目标点更近时，游戏会改问第二条提示（客户端文本 1010500020），
+# 按钮仍是同一组「确认 / 取消」，确认后同样走完快速移动流程。
 TRAVEL_CONFIRM_AREA = (650, 480, 1280, 700)
-TRAVEL_CONFIRM_PROMPT = '是否快速移动到距离最近的思维图钉处并追踪目标'
+TRAVEL_CONFIRM_PROMPTS = ('是否快速移动到距离最近的思维图钉处并追踪目标',
+                          '当前位置更接近目标点,是否确认使用快速移动')
 TRAVEL_CONFIRM_LABELS = ('确认',)
 
 METRES = .3824                          # 这张地图打开时每像素多少米：五次打开都一样；拖多少像素，图就动多少像素
@@ -100,15 +103,26 @@ def onward(frame, task, here):
     return point and (point[0], point[1]+up)
 
 
-def travel_confirm(frame, task):
-    """快速移动的确认弹窗里唯一的「确认」；提示或按钮不符、有歧义时为 None。"""
+def travel_dialog(frame, task):
+    """返回 (完整匹配的提示, 唯一的「确认」位置)；确认文字暂未读出时位置为 None。
+
+    提示、取消按钮或确认按钮有歧义时整体为 None。确认文字单独丢失而提示与
+    「取消」仍原样在画面上时，调用方可以对同一提示复用已经实测过的确认点。
+    """
     words = read(frame, task, TRAVEL_CONFIRM_AREA)
-    prompts = [text for text, _ in words if re.fullmatch(TRAVEL_CONFIRM_PROMPT + r'[?？]?', text)]
+    prompts = [text for text, _ in words if any(re.fullmatch(re.escape(prompt) + r'[?？]?', text)
+                                                 for prompt in TRAVEL_CONFIRM_PROMPTS)]
     confirms = [point for text, point in words if text in TRAVEL_CONFIRM_LABELS]
     cancels = [point for text, point in words if text == '取消']
-    if len(prompts) != 1 or len(confirms) != 1 or len(cancels) != 1:
+    if len(prompts) != 1 or len(confirms) > 1 or len(cancels) != 1:
         return None
-    return confirms[0]
+    return prompts[0], confirms[0] if confirms else None
+
+
+def travel_confirm(frame, task):
+    """快速移动的确认弹窗里唯一的「确认」；提示或按钮不符、有歧义时为 None。"""
+    dialog = travel_dialog(frame, task)
+    return dialog[1] if dialog is not None else None
 
 
 def balance(frame, task, area=BALANCE_AREA):

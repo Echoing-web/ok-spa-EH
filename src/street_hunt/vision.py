@@ -138,5 +138,9 @@ class StreetVision:
         ref = self.reference(frame)
         return street_ui.travel_confirm(ref, self.task) if ref is not None else None
 
+    def travel_dialog(self, frame):
+        ref = self.reference(frame)
+        return street_ui.travel_dialog(ref, self.task) if ref is not None else None
+
 
 __all__ = ["StreetVision", "PAGE_UNKNOWN", "PAGE_WORLD"]

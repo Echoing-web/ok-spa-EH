@@ -131,19 +131,19 @@ class StreetSession(ForegroundSession):
     def release_held(self):
         for key in list(self._down_buttons):
             try:
-                self.task.mouse_up(key)
+                self.task.mouse_up(key=key)
             finally:
                 self._down_buttons.discard(key)
         self.release_keys()
 
     def mouse_down(self, key="left"):
         self._input_guard()
-        self.task.mouse_down(key)
+        self.task.mouse_down(key=key)
         self._down_buttons.add(key)
 
     def mouse_up(self, key="left"):
         try:
-            self.task.mouse_up(key)
+            self.task.mouse_up(key=key)
         finally:
             self._down_buttons.discard(key)
 
@@ -162,7 +162,7 @@ class StreetSession(ForegroundSession):
     def click_mouse(self, key, guard, seconds=CLICK_HOLD_SECONDS):
         """Short guarded button press for quick-time actions (not a UI click)."""
         guard()
-        self.task.mouse_down(key)
+        self.task.mouse_down(key=key)
         try:
             self.sleep(seconds)
         finally:
@@ -262,7 +262,7 @@ class StreetSession(ForegroundSession):
         self.task.move_relative(sx, sy)
         self.sleep(0.02)
         guard()
-        self.task.mouse_down("left")
+        self.task.mouse_down(key="left")
         self._down_buttons.add("left")
         try:
             for index in range(1, steps + 1):
@@ -436,30 +436,42 @@ class StreetNavigator:
     def select(self, here, goal):
         """Drag the map and click ``goal``'s patrol icon, reading the panel back."""
         if here == goal:
-            return
-        left, right = street_ui.offset(here, goal)
+            return here
+        right, down = street_ui.offset(here, goal)
         shown = here
-        gx, gy = street_ui.GRIP
+        x, y = street_ui.CENTRE
         self._panel_ready(shown)
         for _ in range(self.MAX_STEPS):
-            if (left, right) == (0, 0) or street_ui.clear(gx + left, gy + right, True):
+            # The panel is open before the first drag and closes once the map
+            # moves, which widens the area that can be clicked on the right.
+            if (right, down) == (0, 0) or street_ui.clear(x + right, y + down, bool(shown)):
                 break
             dx, dy = street_ui.DRAG
-            move_x = max(-dx, min(dx, left))
-            move_y = max(-dy, min(dy, right))
-            if move_x == 0 and move_y == 0:
+            step_right = max(-dx, min(dx, right))
+            step_down = max(-dy, min(dy, down))
+            if step_right == 0 and step_down == 0:
                 raise HuntExit(f"前往巡逻点「{goal}」需要超出地图可拖动范围，未继续拖动。")
-            self.session.drag(gx, gy, gx + move_x, gy + move_y, self._guard)
-            left -= move_x
-            right -= move_y
+            # A positive offset means the icon lies right/below the centre, so
+            # the finger travels the opposite way to pull it toward the centre.
+            self._drag(step_right, step_down)
+            right -= step_right
+            down -= step_down
+            shown = None
             self._panel_ready(shown)
         else:
             raise HuntExit(f"多次拖动地图后仍未到达巡逻点「{goal}」，未再点击。")
-        if (left, right) == (0, 0):
+        if (right, down) == (0, 0):
             return here
-        if not street_ui.clear(gx + left, gy + right, True):
+        if not street_ui.clear(x + right, y + down, bool(shown)):
             raise HuntExit(f"巡逻点「{goal}」的图标不在可点击区域内，未点击。")
-        return self._click_spot((gx + left, gy + right), shown, goal)
+        return self._click_spot((x + right, y + down), shown, goal)
+
+    def _drag(self, right, down):
+        """Drag the map to pull an icon offset right/down by ``right``/``down`` toward the centre."""
+        gx, gy = street_ui.GRIP
+        start = (gx + right // 2, gy + down // 2)
+        end = (gx + (-right) // 2, gy + (-down) // 2)
+        self.session.drag(start[0], start[1], end[0], end[1], self._guard)
 
     def _panel_ready(self, shown):
         self._wait(
@@ -509,6 +521,7 @@ class StreetNavigator:
         """Click travel, confirm the whitelisted travel dialog and wait for the world."""
         deadline = self.clock() + self.TRAVEL_TIMEOUT
         travel_clicks = confirm_clicks = 0
+        seen_prompt = seen_confirmation = None
         while self.clock() <= deadline:
             self._guard()
             current = self.session.screen()
@@ -517,7 +530,18 @@ class StreetNavigator:
                 return
             # The dialog dims and covers the map panel, so page() may be None.
             # Its complete prompt and two real buttons are the confirmation.
-            confirmation = self.vision.travel_confirm(current)
+            dialog = self.vision.travel_dialog(current)
+            if dialog is not None:
+                prompt, confirmation = dialog
+                if confirmation is None and prompt == seen_prompt:
+                    # The confirm click was not acknowledged and OCR lost the
+                    # button text, but the same full prompt and Cancel are
+                    # still on screen: retry the button measured earlier.
+                    confirmation = seen_confirmation
+                elif confirmation is not None:
+                    seen_prompt, seen_confirmation = prompt, confirmation
+            else:
+                confirmation = None
             if confirmation is not None:
                 if confirm_clicks >= self.CLICK_ATTEMPTS:
                     break

@@ -22,13 +22,13 @@ QUEST, BOUNTY, PATROL = 'quest', 'bounty', 'patrol'
 
 ICON_X = 68.6                       # 任务栏图标的中心；第一条 y 为 254.3，往下每条 +171
 PANEL = (40, 220, 98, 760)          # 在这一竖条里找图标
-WORLD, MAP = .91, .61               # 画面里、小地图上的图标相对任务栏图标的大小
-STAR, STAR_MAP = .5, .335           # 画面里、小地图上的悬赏标记相对 4K 原图的大小
+WORLD = .91                         # 画面里的图标相对任务栏图标的大小
+STAR = .5                           # 画面里的悬赏标记相对 4K 原图的大小
 BORDER, BORDER_MAP = .96, .88       # 画面里、小地图上的巡逻点白边相对 _border 的大小
 RING = (960, 497, 701, 324)         # 目标在画面外时标记贴着的椭圆：中心和半径
 MAP_AT = (190, 141, 66)             # 小地图中心，以及远处目标的图标所在的外圈半径
 FOCAL = 975                         # 画面内偏移换算成角度用的焦距
-PITCH = .25                         # 默认镜头俯角的正弦，只在小地图认不出时用来估计画面外目标的方向
+PITCH = .25                         # 默认镜头俯角的正弦，只用来估计画面外（贴边）目标的方向
 BADGE = (124, 88, 76)               # 悬赏标记底牌的颜色（BGR）
 DIAMOND, GLYPH, TINT = 60, .8, 25   # 轮廓或白线的反差、图案相似度、颜色差的界限
 WHITE, NEUTRAL = 140, 10            # 巡逻点白边至少这么亮、三个颜色最多差这么多：实测最多差 9，任务标记最少差 11
@@ -220,18 +220,12 @@ def _similar(frame, box, glyph):
 
 
 def screen_bearing(x, y, edge):
-    """只凭标记在画面里的位置估计目标方位。edge 时按默认俯角粗估，目标很高、很低或镜头俯角变过时会前后颠倒。"""
-    return degrees(atan2(x-RING[0], (RING[1]-y)/PITCH) if edge else atan2(x-960, FOCAL))
+    """只凭标记在画面里的位置估计目标方位。edge 时按默认俯角粗估，目标很高、很低或镜头俯角变过时会前后颠倒。
 
-
-def _on_map(frame, glyph):
-    """小地图上同款图标相对正前方的角度。认不出为 None：被自己的箭头盖住，或用的是另一种图标（例如对决强敌）。"""
-    cx, cy, rim = MAP_AT
-    reach = rim+20
-    best, other, (x, y) = _similar(frame, (cx-reach, cy-reach, cx+reach+1, cy+reach+1), glyph)
-    if best < .7 or best-other < .1 or not 6 <= hypot(x-cx, y-cy) <= rim+5:
-        return None
-    return degrees(atan2(x-cx, cy-y))
+    小地图固定北向，上面的图标方位是相对北而不是相对镜头，不能拿来这里用。贴边标记常在镜头中心下方，
+    竖向偏移只取大小，否则会把近处的目标误判到身后。
+    """
+    return degrees(atan2(x-RING[0], abs(RING[1]-y)/PITCH) if edge else atan2(x-960, FOCAL))
 
 
 def _metres(frame, task, box):
@@ -255,31 +249,30 @@ def _quests(frame, box, panel):
 
 
 def _patrol(frame, task, box):
-    """正在追踪的巡逻点。方位只看小地图；远处的图标贴着外圈，距离要看画面里的标记，它贴着画面边缘时下方没有数字。"""
+    """正在追踪的巡逻点。方位只取画面里唯一的白色标记（含贴边标记），小地图只用来算距离。
+
+    小地图固定北向，不随镜头转，图标方位不是相对镜头的角度。画面里看不到或分不清时返回 None，
+    让 Walker 先侧移/转向找出来，不能拿地图的北向角度当正前方。距离优先按小地图离中心多远算；
+    图标贴着外圈、或地图上有多个巡逻点时，才读画面标记下方的数字（贴边标记下方没有数字）。
+    """
     cx, cy, rim = MAP_AT
     reach = rim+20
     spots = [(degrees(atan2(x-cx, cy-y)), hypot(x-cx, y-cy), x, y) for x, y in
              _whites(frame, (cx-reach, cy-reach, cx+reach+1, cy+reach+1), BORDER_MAP, WHITE_RISE_MAP)
              if hypot(x-cx, y-cy) <= rim+5]
-    if len(spots) == 1 and spots[0][1] <= rim-4:
-        bearing, far, x, y = spots[0]
-        return Marker(x, y, False, bearing, False, round(far*MAP_METRES), 1.)
-    if not spots or len(spots) == 1 and (task is None or abs(spots[0][0]) >= 45):
-        world = []
-    else:
-        world = _whites(frame, box, BORDER, WHITE_RISE)
-    if len(spots) > 1 and len(world) == 1:      # 路过别的巡逻点时它也在小地图上，画面里却只标追踪的那个：取同一方向的图标
-        x, y = world[0]
-        way = screen_bearing(x, y, hypot((x-RING[0])/RING[2], (y-RING[1])/RING[3]) >= .985)
-        spots = [min(spots, key=lambda spot: abs((spot[0]-way+180) % 360-180))]
-    if len(spots) != 1:
+    world = _whites(frame, box, BORDER, WHITE_RISE)
+    if len(world) != 1:
         return None
-    bearing, _, x, y = spots[0]
-    metres = None
-    if world and task and abs(bearing) < 45:
-        wx, wy = world[0]
-        metres = _metres(frame, task, (wx-48, wy+20, wx+49, wy+50)) if len(world) == 1 else None
-    return Marker(x, y, False, bearing, False, metres, 1.)
+    x, y = world[0]
+    edge = hypot((x-RING[0])/RING[2], (y-RING[1])/RING[3]) >= .985
+    bearing = screen_bearing(x, y, edge)
+    if len(spots) == 1 and spots[0][1] <= rim-4:
+        metres = round(spots[0][1]*MAP_METRES)
+    elif task and not edge:
+        metres = _metres(frame, task, (x-48, y+20, x+49, y+50))
+    else:
+        metres = None
+    return Marker(x, y, edge, bearing, edge, metres, 1.)
 
 
 def find_marker(frame, task=None, name='', kind=QUEST):
@@ -305,11 +298,9 @@ def find_marker(frame, task=None, name='', kind=QUEST):
     if len(hits) != 1:
         return None
     score, (x, y) = hits[0]
-    around, edge = None, hypot((x-cx)/rx, (y-cy)/ry) >= .985
-    if edge:
-        around = _on_map(frame, _star(STAR_MAP) if kind == BOUNTY else _glyph(frame, icons[0], MAP))
+    edge = hypot((x-cx)/rx, (y-cy)/ry) >= .985
     text = (x-48, y+20, x+49, y+50) if kind == BOUNTY else (88, icons[0]+55, 210, icons[0]+88)
-    return Marker(x, y, edge, screen_bearing(x, y, edge) if around is None else around, edge and around is None,
+    return Marker(x, y, edge, screen_bearing(x, y, edge), edge,
                   _metres(frame, task, text) if task else None, round(score, 3))
 
 
