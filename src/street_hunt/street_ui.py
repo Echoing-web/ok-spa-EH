@@ -23,6 +23,11 @@ BALANCE_AREA = (1590, 38, 1720, 84)     # 城中动向页右上角的空闲行�
 # 从哪一页点哪几个字去下一页；高危人员那张卡片点字上方的图
 WAY = {MENU: (CITY, (300, 560, 620, 640), 0), CITY: (AFFAIRS, (820, 360, 1100, 450), 0),
        AFFAIRS: ('侦破高危人员', (900, 745, 1280, 825), -183)}
+# 12-27 真机点「快速移动」后出现的确认弹窗（1920×1080）。它盖住地图说明，
+# 所以先认它，再认地图；只认完整提示与唯一的「确认」，其他弹窗一律不点。
+TRAVEL_CONFIRM_AREA = (650, 480, 1280, 700)
+TRAVEL_CONFIRM_PROMPT = '是否快速移动到距离最近的思维图钉处并追踪目标'
+TRAVEL_CONFIRM_LABELS = ('确认',)
 
 METRES = .3824                          # 这张地图打开时每像素多少米：五次打开都一样；拖多少像素，图就动多少像素
 CENTRE = (960, 540)                     # 打开时，说明里的那个巡逻点就在这里
@@ -61,10 +66,17 @@ SPOTS = (Spot('狼人', '福荣区', 1229.5, 450.3, 12), Spot('蜡尸', '丰草�
 
 
 def page(frame, task):
-    """城中动向、万能事务或高危人员地图；其他画面为 None。"""
+    """城中动向、万能事务、高危人员地图或城中主菜单；其他画面为 None。"""
     words = ''.join(text for text, _ in read(frame, task, TITLE_AREA))
     found = next((name for name in (AFFAIRS, CITY) if name in words), None)      # 万能事务页上两个名字都有
-    return found or (MAP if '探索度' in words or panel_open(frame) else None)
+    if found:
+        return found
+    if '探索度' in words or panel_open(frame):
+        return MAP
+    # 主菜单没有页名标题；「城中动向」入口与 onward 使用同一块实际文字区域。
+    if any(text == CITY for text, _ in read(frame, task, WAY[MENU][1])):
+        return MENU
+    return None
 
 
 def lit(frame, area):
@@ -86,6 +98,17 @@ def onward(frame, task, here):
     name, area, up = WAY[here]
     point = find(frame, task, area, name)
     return point and (point[0], point[1]+up)
+
+
+def travel_confirm(frame, task):
+    """快速移动的确认弹窗里唯一的「确认」；提示或按钮不符、有歧义时为 None。"""
+    words = read(frame, task, TRAVEL_CONFIRM_AREA)
+    prompts = [text for text, _ in words if re.fullmatch(TRAVEL_CONFIRM_PROMPT + r'[?？]?', text)]
+    confirms = [point for text, point in words if text in TRAVEL_CONFIRM_LABELS]
+    cancels = [point for text, point in words if text == '取消']
+    if len(prompts) != 1 or len(confirms) != 1 or len(cancels) != 1:
+        return None
+    return confirms[0]
 
 
 def balance(frame, task, area=BALANCE_AREA):

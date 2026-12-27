@@ -10,9 +10,9 @@ never talks to the mouse device directly).
 
 ``StreetNavigator`` walks the real pages with ``street_ui``: Esc back to the
 street, main menu -> 城中动向 -> 万能事务 -> 侦破高危人员 map, drag/select a
-patrol spot, then click the travel button and wait for the open world again.
-Every click is read back before the next input; an unknown page receives no
-input at all.
+patrol spot, click the travel button, confirm the observed quick-travel dialog
+and wait for the open world again. Every click is read back before the next
+input; an unknown page or dialog receives no input at all.
 """
 from __future__ import annotations
 
@@ -506,25 +506,36 @@ class StreetNavigator:
         return last
 
     def depart(self, goal, frame=None):
-        """Click the unique travel button for ``goal`` and wait for the world."""
+        """Click travel, confirm the whitelisted travel dialog and wait for the world."""
         deadline = self.clock() + self.TRAVEL_TIMEOUT
+        travel_clicks = confirm_clicks = 0
         while self.clock() <= deadline:
             self._guard()
             current = self.session.screen()
-            if self.vision.page(current) == PAGE_WORLD:
+            here = self.vision.page(current)
+            if here == PAGE_WORLD:
                 return
-            if self.vision.spot(current) == goal:
+            # The dialog dims and covers the map panel, so page() may be None.
+            # Its complete prompt and two real buttons are the confirmation.
+            confirmation = self.vision.travel_confirm(current)
+            if confirmation is not None:
+                if confirm_clicks >= self.CLICK_ATTEMPTS:
+                    break
+                self.session.click(confirmation[0], confirmation[1])
+                confirm_clicks += 1
+                self._sleep(self.SETTLE_SECONDS)
+                continue
+            if here == street_ui.MAP and self.vision.spot(current) == goal:
                 point = self._travel_point(current)
                 if point is not None:
+                    if travel_clicks >= self.CLICK_ATTEMPTS:
+                        break
                     self.session.click(point[0], point[1])
+                    travel_clicks += 1
                     self._sleep(self.SETTLE_SECONDS)
-                    break
+                    continue
             self._sleep()
-        self._wait(
-            lambda current: self.vision.page(current) == PAGE_WORLD,
-            self.TRAVEL_TIMEOUT,
-            f"选择巡逻点「{goal}」后未能确认抵达目的地，未继续发送输入。",
-        )
+        raise HuntExit(f"选择巡逻点「{goal}」后未能确认抵达目的地，未继续发送输入。")
 
     def _travel_point(self, frame):
         words = self.vision.words(frame, TRAVEL_AREA)

@@ -451,6 +451,11 @@ def _make_vision():
             return None
         return int(parts[1]) if parts[1].isdigit() else None
 
+    def travel_confirm(token):
+        if token == "map:5:confirm":
+            return (1132, 641)
+        return None
+
     def words(token, area):
         if area == TRAVEL_AREA and "twotravel" in token:
             return [("快速移动", (1500, 900)), ("前往", (1560, 930))]
@@ -464,6 +469,7 @@ def _make_vision():
     vision.onward = onward
     vision.balance = balance
     vision.words = words
+    vision.travel_confirm = travel_confirm
     return vision
 
 
@@ -623,6 +629,28 @@ class TestStreetNavigator(unittest.TestCase):
         nav.depart(SPOTS[4])
         self.assertIn(("click", 1500, 900), session.events)
 
+    def test_depart_confirms_observed_travel_dialog_then_waits_for_world(self):
+        nav, session = self._nav(["map:5:travel", "map:5:confirm", "world"])
+        nav.depart(SPOTS[4])
+        clicks = [e for e in session.events if e[0] == "click"]
+        self.assertEqual(clicks, [("click", 1500, 900), ("click", 1132, 641)])
+
+    def test_depart_retries_unacknowledged_confirmation_a_bounded_number_of_times(self):
+        nav, session = self._nav(["map:5:travel", "map:5:confirm"])
+        with self.assertRaises(HuntExit) as ctx:
+            nav.depart(SPOTS[4])
+        self.assertIn("未能确认抵达目的地", str(ctx.exception))
+        clicks = [e for e in session.events if e[0] == "click"]
+        confirms = [e for e in clicks if e[1:] == (1132, 641)]
+        self.assertEqual(len(confirms), StreetNavigator.CLICK_ATTEMPTS)
+
+    def test_depart_stops_before_confirmation_when_user_denies_input(self):
+        nav, session = self._nav(["map:5:travel", "map:5:confirm", "world"], stop_after=1)
+        with self.assertRaises(HuntExit):
+            nav.depart(SPOTS[4])
+        clicks = [e for e in session.events if e[0] == "click"]
+        self.assertEqual(clicks, [("click", 1500, 900)])
+
     def test_depart_returns_immediately_when_world_visible(self):
         nav, session = self._nav(["world"])
         nav.depart(SPOTS[4])
@@ -650,6 +678,55 @@ class TestStreetNavigator(unittest.TestCase):
         with self.assertRaises(HuntExit):
             nav.open_map()
         self.assertFalse([e for e in session.events if e[0] in ("click", "press", "drag")])
+
+
+class TestStreetRealPageAndDialogRecognition(unittest.TestCase):
+    """Responses measured from the real error captures; no full frame is committed."""
+
+    def test_main_menu_is_recognised_from_its_actual_city_trends_label(self):
+        seen = []
+
+        def fake_read(frame, task, area, **options):
+            seen.append(area)
+            return [("城中动向", (457, 587))] if area == street_ui.WAY[street_ui.MENU][1] else []
+
+        with patch.object(street_ui, "read", side_effect=fake_read):
+            self.assertEqual(street_ui.page(make_frame(), object()), street_ui.MENU)
+        self.assertIn(street_ui.WAY[street_ui.MENU][1], seen)
+
+    def test_title_area_still_takes_priority_over_menu_probe(self):
+        def fake_read(frame, task, area, **options):
+            if area == street_ui.TITLE_AREA:
+                return [("万能事务", (380, 60))]
+            return [("城中动向", (457, 587))]
+
+        with patch.object(street_ui, "read", side_effect=fake_read):
+            self.assertEqual(street_ui.page(make_frame(), object()), street_ui.AFFAIRS)
+
+    def test_confirm_requires_measured_prompt_two_real_buttons_and_unique_confirm(self):
+        words = [("是否快速移动到距离最近的思维图钉处并追踪目标?", (958, 538)),
+                 ("取消", (787, 641)), ("确认", (1132, 641))]
+        for prompt in ("是否快速移动到距离最近的思维图钉处并追踪目标?",
+                       "是否快速移动到距离最近的思维图钉处并追踪目标？"):
+            with self.subTest(prompt=prompt), \
+                    patch.object(street_ui, "read", return_value=[(prompt, (958, 538)), *words[1:]]):
+                self.assertEqual(street_ui.travel_confirm(make_frame(), object()), (1132, 641))
+
+    def test_confirm_fails_closed_on_partial_or_ambiguous_dialog(self):
+        base = [("是否快速移动到距离最近的思维图钉处并追踪目标?", (958, 538)),
+                ("取消", (787, 641)), ("确认", (1132, 641))]
+        cases = {
+            "no prompt": base[1:],
+            "different prompt": [("是否传送？", (958, 538)), *base[1:]],
+            "no cancel": base[:1] + base[2:],
+            "no confirm": base[:2],
+            "two confirms": [*base, ("确认", (900, 641))],
+            "unmeasured label": [*base[:2], ("确定", (1132, 641))],
+            "empty": [],
+        }
+        for label, words in cases.items():
+            with self.subTest(label=label), patch.object(street_ui, "read", return_value=words):
+                self.assertIsNone(street_ui.travel_confirm(make_frame(), object()))
 
 
 class TestStreetVisionFailClosed(unittest.TestCase):
