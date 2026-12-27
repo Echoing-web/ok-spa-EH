@@ -25,9 +25,11 @@ from src.street_hunt.model import (
 )
 from src.street_hunt.settings import (
     PATROL_POINT_OPTIONS,
+    canonical_patrol_selection,
     parse_hunt_settings,
     parse_patrol_points,
 )
+from src.street_hunt.street_ui import SPOTS
 from src.tasks.AutoStreetHuntTask import AutoStreetHuntTask
 
 
@@ -42,10 +44,32 @@ class TestStreetHuntSettings(unittest.TestCase):
         self.assertEqual(parse_patrol_points([]), ALL_PATROL_POINTS)
         self.assertEqual(parse_patrol_points(None), ALL_PATROL_POINTS)
         self.assertEqual(parse_patrol_points(["Patrol Point 2", "巡逻点 5", 9, "福荣区的狼人"]), (1, 2, 5, 9))
+        self.assertEqual(parse_patrol_points(["丰草区的蜡尸", "首冠区的蜡尸"]), (2, 5))
         self.assertEqual(parse_patrol_points({"Patrol Point 3": True}), (3,))
         for bad in (["Patrol Point 0"], ["Patrol Point 17"], [-1], [True], "3", [2.5], ["某地"]):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 parse_patrol_points(bad)
+
+    def test_patrol_options_are_upstream_spot_names(self):
+        expected = tuple(sorted(str(spot) for spot in SPOTS))
+        self.assertEqual(PATROL_POINT_OPTIONS, expected)
+        self.assertEqual(len(PATROL_POINT_OPTIONS), 16)
+        self.assertIn("福荣区的狼人", PATROL_POINT_OPTIONS)
+        self.assertIn("首冠区的蜡尸", PATROL_POINT_OPTIONS)
+        self.assertNotIn("Patrol Point 1", PATROL_POINT_OPTIONS)
+        self.assertEqual(parse_patrol_points(list(expected)), ALL_PATROL_POINTS)
+
+    def test_legacy_patrol_selection_migrates_to_names(self):
+        self.assertEqual(canonical_patrol_selection([]), [])
+        self.assertEqual(
+            canonical_patrol_selection(["Patrol Point 1", "巡逻点 5"]),
+            ["福荣区的狼人", "首冠区的蜡尸"],
+        )
+        self.assertEqual(
+            canonical_patrol_selection(["丰草区的蜡尸", "首冠区的蜡尸"]),
+            ["丰草区的蜡尸", "首冠区的蜡尸"],
+        )
+        self.assertEqual(canonical_patrol_selection(["某地"]), ["某地"])
 
     def test_claim_disabled_forces_zero_limit(self):
         s = parse_hunt_settings({"Claim Rewards": False, "Claim Limit": 5})
@@ -212,7 +236,17 @@ class TestStreetHuntTaskMetadata(unittest.TestCase):
         self.assertIn('"Claim Rewards": False', source)
         self.assertIn('"Claim Limit": 0', source)
         self.assertEqual(len(PATROL_POINT_OPTIONS), 16)
+        self.assertIn("PATROL_POINT_OPTIONS", source)
         self.assertTrue(issubclass(AutoStreetHuntTask, object))
+
+    def test_load_config_migrates_legacy_numbered_selection(self):
+        from ok.task.task import BaseTask
+
+        task = AutoStreetHuntTask.__new__(AutoStreetHuntTask)
+        task.config = {"Patrol Points": ["Patrol Point 1", "巡逻点 5"]}
+        with mock.patch.object(BaseTask, "load_config", lambda self: None):
+            task.load_config()
+        self.assertEqual(task.config["Patrol Points"], ["福荣区的狼人", "首冠区的蜡尸"])
 
     def test_validate_config_per_key(self):
         task = AutoStreetHuntTask.__new__(AutoStreetHuntTask)

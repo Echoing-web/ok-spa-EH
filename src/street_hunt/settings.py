@@ -14,6 +14,7 @@ from .model import (
     MAX_HUNT_LIMIT,
     PATROL_POINT_COUNT,
 )
+from .street_ui import SPOTS
 
 # Task config keys are gettext msgids (English), like the other tasks.
 CONFIG_KEYS = {
@@ -31,7 +32,7 @@ CONFIG_KEYS = {
 # Help text rendered by config_description (i18n snippets are in the report).
 CONFIG_DESCRIPTION = {
     "Hunts Per Run": "本轮最多揭发的目标数量（0 表示不限），达到后停止。",
-    "Patrol Points": "要巡查的巡逻点（1-16，可多选）；不选择时巡查全部 16 个点。",
+    "Patrol Points": "要巡查的巡逻点（按街区与目标名称多选）；不选择时巡查全部 16 个点。",
     "Claim Rewards": "战斗后是否领取掉落的奖励；默认关闭（只抓不领）。",
     "Claim Limit": "本轮最多领奖次数（0-99）；仅勾选领奖时生效，每次消耗 10 或 20 点空闲行程，次数用完即停止。",
     "Search Window (seconds)": "到达巡逻点或外圈变红后，在目标附近寻找/等待的最长时间（秒）。",
@@ -48,12 +49,10 @@ MAX_COMBAT_SECONDS = 900.0
 MAX_SETTLE_SECONDS = 60.0
 MAX_POLL_SECONDS = 2.0
 
-# Options offered by the task's Patrol Points multi-selection editor; an empty
-# selection means "all 16 points".
-PATROL_OPTION_PREFIX = "Patrol Point "
-PATROL_POINT_OPTIONS: Tuple[str, ...] = tuple(
-    f"{PATROL_OPTION_PREFIX}{point}" for point in ALL_PATROL_POINTS
-)
+# Options offered by the task's Patrol Points multi-selection editor.  Keep the
+# same sorted location names as upstream so users can tell the map points
+# apart; an empty selection still means "all 16 points".
+PATROL_POINT_OPTIONS: Tuple[str, ...] = tuple(sorted(str(spot) for spot in SPOTS))
 _PATROL_TEXT_RE = re.compile(r"^(?:patrol\s+point|巡逻点)?\s*(\d{1,2})$", re.IGNORECASE)
 
 
@@ -120,19 +119,36 @@ def _seconds(name: str, value: Any, *, minimum: float = 0.05, maximum: float = 3
 
 
 def _spot_number(text: str) -> Optional[int]:
-    from .street_ui import SPOTS
-
     for index, spot in enumerate(SPOTS, start=1):
         if text == str(spot):
             return index
     return None
 
 
+def canonical_patrol_selection(value: Any) -> Any:
+    """Return the upstream spot names for a saved Patrol Points selection.
+
+    Empty stays empty (all points).  Legacy ``Patrol Point N`` / ``巡逻点 N``
+    / integer selections are converted to their canonical display names.
+    Invalid or non-list values are returned unchanged for validation to reject.
+    """
+    if not value:
+        return []
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        return value
+    try:
+        numbers = parse_patrol_points(value)
+    except ValueError:
+        return value
+    return [str(SPOTS[number - 1]) for number in numbers]
+
+
 def parse_patrol_points(value: Any) -> Tuple[int, ...]:
     """Accept a multiselect value (list, tuple, set or mapping keys).
 
-    Items may be ``Patrol Point N`` / ``巡逻点 N`` / ``N`` or a spot name such
-    as ``福荣区的狼人``.  An empty selection means "all 16 patrol points".
+    Items may be an upstream spot name such as ``福荣区的狼人`` or a legacy
+    ``Patrol Point N`` / ``巡逻点 N`` / ``N`` entry.  An empty selection means
+    "all 16 patrol points".
     """
     if value is None or value == "":
         return ALL_PATROL_POINTS
@@ -156,7 +172,7 @@ def parse_patrol_points(value: Any) -> Tuple[int, ...]:
             number = int(item)
         if number is None or number < 1 or number > PATROL_POINT_COUNT:
             raise ValueError(
-                f"巡逻点编号必须在 1-{PATROL_POINT_COUNT} 之间，当前值：{item!r}。"
+                f"巡逻点必须为地图上的巡逻点名称或 1-{PATROL_POINT_COUNT} 的旧编号，当前值：{item!r}。"
             )
         points.add(number)
     if not points:

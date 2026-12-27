@@ -29,7 +29,7 @@
 | Setting (config key) | Default | Meaning |
 | --- | --- | --- |
 | `Hunts Per Run` | 3 | Maximum targets revealed and fought this run (1–99) |
-| `Patrol Points` | empty (all 16) | Multi-select (`Patrol Point 1`…`Patrol Point 16` in map data order for the 16 real patrol points); empty (or none selected) = all 16 points in order |
+| `Patrol Points` | empty (all 16) | Multi-select using the same area-and-target names as upstream and the in-game map (for example `福荣区的狼人` and `首冠区的蜡尸`); selected points run in map data order. Empty (or none selected) = all 16 points. Legacy numbered selections are migrated to names automatically |
 | `Claim Rewards` | off | Hunt only by default; when off the claim count is always 0, "Claim Limit" is ignored and the claim button is never clicked |
 | `Claim Limit` | 0 | Maximum confirmed claims per run (0–99); only effective with "Claim Rewards" enabled, where it must be at least 1 |
 | `Search Window (seconds)` | 20 | Time to look for a target after arriving at a patrol point (1–120) |

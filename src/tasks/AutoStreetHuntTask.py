@@ -16,6 +16,8 @@ from src.street_hunt.flow import StreetHuntFlow
 from src.street_hunt.model import HuntExit
 from src.street_hunt.navigation import StreetNavigator, StreetSession
 from src.street_hunt.settings import (
+    PATROL_POINT_OPTIONS,
+    canonical_patrol_selection,
     parse_hunt_settings,
     parse_patrol_points,
 )
@@ -25,26 +27,6 @@ from src.tasks.foreground import ForegroundGuard
 from src.tasks.MyBaseTask import MyBaseTask
 
 logger = Logger.get_logger(__name__)
-
-_PATROL_OPTIONS = [
-    "Patrol Point 1",
-    "Patrol Point 2",
-    "Patrol Point 3",
-    "Patrol Point 4",
-    "Patrol Point 5",
-    "Patrol Point 6",
-    "Patrol Point 7",
-    "Patrol Point 8",
-    "Patrol Point 9",
-    "Patrol Point 10",
-    "Patrol Point 11",
-    "Patrol Point 12",
-    "Patrol Point 13",
-    "Patrol Point 14",
-    "Patrol Point 15",
-    "Patrol Point 16",
-]
-
 
 class AutoStreetHuntTask(ForegroundGuard, MyBaseTask):
     """Hunt disguised street werewolves and hand fights to automatic combat."""
@@ -82,7 +64,8 @@ class AutoStreetHuntTask(ForegroundGuard, MyBaseTask):
                 "once that many targets have been revealed."
             ),
             "Patrol Points": (
-                "Patrol points to visit (multi-select). Leave empty to visit all 16 points."
+                "Patrol points to visit (multi-select). Choose by area and target name "
+                "as shown on the map; leave empty to visit all 16 points."
             ),
             "Claim Rewards": (
                 "Claim the reward after a fight. Off by default (hunt only, never claim). "
@@ -112,9 +95,16 @@ class AutoStreetHuntTask(ForegroundGuard, MyBaseTask):
         })
         self.config_type.update({
             "Patrol Points": {
-                "options": _PATROL_OPTIONS,
+                "options": list(PATROL_POINT_OPTIONS),
             },
         })
+
+    def load_config(self):
+        super().load_config()
+        selected = self.config.get("Patrol Points")
+        migrated = canonical_patrol_selection(selected)
+        if migrated != selected:
+            self.config["Patrol Points"] = migrated
 
     def validate_config(self, key, value):
         try:

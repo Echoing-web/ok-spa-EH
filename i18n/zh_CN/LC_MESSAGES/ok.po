@@ -2704,8 +2704,9 @@ msgid "Patrol Points"
 msgstr "巡逻点"
 
 msgid ""
-"Patrol points to visit (multi-select). Leave empty to visit all 16 points."
-msgstr "要前往的巡逻点（多选）。留空表示依次前往全部 16 个巡逻点。"
+"Patrol points to visit (multi-select). Choose by area and target name as "
+"shown on the map; leave empty to visit all 16 points."
+msgstr "要前往的巡逻点（多选）。按地图上的街区和目标名称选择；留空表示依次前往全部 16 个巡逻点。"
 
 msgid ""
 "Claim the reward after a fight. Off by default (hunt only, never claim). "
@@ -2756,53 +2757,53 @@ msgstr "街巷轮询间隔（秒）"
 msgid "Observation interval in seconds; the minimum is 0.05."
 msgstr "观察间隔秒数，最小 0.05。"
 
-msgid "Patrol Point 1"
-msgstr "巡逻点 1"
+msgid "丰草区的蜡尸"
+msgstr "丰草区的蜡尸"
 
-msgid "Patrol Point 2"
-msgstr "巡逻点 2"
+msgid "临河区的女妖"
+msgstr "临河区的女妖"
 
-msgid "Patrol Point 3"
-msgstr "巡逻点 3"
+msgid "临河区的狼人"
+msgstr "临河区的狼人"
 
-msgid "Patrol Point 4"
-msgstr "巡逻点 4"
+msgid "临河区的蜡尸"
+msgstr "临河区的蜡尸"
 
-msgid "Patrol Point 5"
-msgstr "巡逻点 5"
+msgid "公司分部的女妖"
+msgstr "公司分部的女妖"
 
-msgid "Patrol Point 6"
-msgstr "巡逻点 6"
+msgid "教堂北区的狼人"
+msgstr "教堂北区的狼人"
 
-msgid "Patrol Point 7"
-msgstr "巡逻点 7"
+msgid "教堂北区的蜡尸"
+msgstr "教堂北区的蜡尸"
 
-msgid "Patrol Point 8"
-msgstr "巡逻点 8"
+msgid "教堂南区的女妖"
+msgstr "教堂南区的女妖"
 
-msgid "Patrol Point 9"
-msgstr "巡逻点 9"
+msgid "教堂南区的蜡尸"
+msgstr "教堂南区的蜡尸"
 
-msgid "Patrol Point 10"
-msgstr "巡逻点 10"
+msgid "桥前区的女妖"
+msgstr "桥前区的女妖"
 
-msgid "Patrol Point 11"
-msgstr "巡逻点 11"
+msgid "桥前区的狼人"
+msgstr "桥前区的狼人"
 
-msgid "Patrol Point 12"
-msgstr "巡逻点 12"
+msgid "福荣区的女妖"
+msgstr "福荣区的女妖"
 
-msgid "Patrol Point 13"
-msgstr "巡逻点 13"
+msgid "福荣区的狼人"
+msgstr "福荣区的狼人"
 
-msgid "Patrol Point 14"
-msgstr "巡逻点 14"
+msgid "福荣区的蜡尸"
+msgstr "福荣区的蜡尸"
 
-msgid "Patrol Point 15"
-msgstr "巡逻点 15"
+msgid "金融区的狼人"
+msgstr "金融区的狼人"
 
-msgid "Patrol Point 16"
-msgstr "巡逻点 16"
+msgid "首冠区的蜡尸"
+msgstr "首冠区的蜡尸"
 
 msgid "Axis Reminder"
 msgstr "打轴提醒"
