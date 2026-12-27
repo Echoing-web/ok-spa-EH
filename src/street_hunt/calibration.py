@@ -3,10 +3,11 @@
 The four glyph templates shipped under ``assets/street_hunt/templates``
 (AGPL-3.0-or-later, see the licence note next to the assets) are cropped
 1920x1080 glyph patches, not native full-frame captures.  No profile has a
-native 16:9 full-frame street-hunt sample, so every profile stays unverified
-and fails closed before any input; enabling a profile requires real native
-full-frame evidence for that resolution (rescaled or synthetic composites do
-not count).
+native 16:9 full-frame street-hunt sample, so every profile stays unverified.
+Release runs fail closed before any input; explicitly opted-in source/dev runs
+may attempt an unverified registered profile for real-device trial without
+turning it into a verified release profile (rescaled or synthetic composites
+never count as evidence).
 """
 from __future__ import annotations
 
@@ -172,10 +173,28 @@ def load_calibration(path: Optional[Path] = None) -> Calibration:
     return Calibration(aspect=aspect, profiles=profiles)
 
 
+def unverified_attempts_allowed() -> bool:
+    """Only source checkouts (``version == 'dev'``) may trial unverified profiles.
+
+    The packaged release keeps ``verified`` as a hard runtime gate.  The dev
+    trial does not rewrite calibration data or claim real-device support.
+    """
+    # Import lazily: packaged ``src.config`` resolves the real release version.
+    import src.config as runtime_config
+
+    return getattr(runtime_config, "version", None) == "dev"
+
+
 def resolve_profile(
     width: int, height: int, calibration: Optional[Calibration] = None,
+    *, allow_unverified: bool = False,
 ) -> ProfileSpec:
-    """Return the verified profile for a captured frame, or fail closed."""
+    """Return a registered, complete profile, or fail closed.
+
+    Unverified profiles remain refused unless the caller explicitly passes
+    ``allow_unverified=True`` for a development trial.  Template completeness
+    and geometry checks still apply to those trials.
+    """
     table = calibration if calibration is not None else load_calibration()
     profile = table.profile_for(int(width), int(height))
     if profile is None:
@@ -184,11 +203,6 @@ def resolve_profile(
             f"当前游戏画面 {width}x{height} 不在已登记的 16:9 标定档（{known}）内，"
             "未开始自动刷狼人，也未发送任何输入。"
         )
-    if not profile.verified:
-        raise HuntExit(
-            f"分辨率档 {profile.name} 尚未取得原生 16:9 实机整帧样本（裁剪模板与合成画面不算验证），"
-            "按未验证处理，不启动自动刷狼人，也未发送任何输入。"
-        )
     missing = profile.missing_template_keys()
     if missing:
         raise HuntExit(f"分辨率档 {profile.name} 缺少模板登记：{', '.join(missing)}，不启动自动刷狼人。")
@@ -196,5 +210,10 @@ def resolve_profile(
     if missing_files:
         raise HuntExit(
             f"分辨率档 {profile.name} 缺少真实模板文件：{missing_files[0].name}，不启动自动刷狼人。"
+        )
+    if not profile.verified and not allow_unverified:
+        raise HuntExit(
+            f"分辨率档 {profile.name} 尚未取得原生 16:9 实机整帧样本（裁剪模板与合成画面不算验证），"
+            "按未验证处理，不启动自动刷狼人，也未发送任何输入。"
         )
     return profile

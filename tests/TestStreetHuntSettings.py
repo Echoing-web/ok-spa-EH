@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from src.street_hunt.calibration import (
     ActionBindings,
@@ -15,6 +16,7 @@ from src.street_hunt.calibration import (
     TEMPLATE_ROOT,
     load_calibration,
     resolve_profile,
+    unverified_attempts_allowed,
 )
 from src.street_hunt.model import (
     ALL_PATROL_POINTS,
@@ -131,6 +133,31 @@ class TestStreetHuntCalibration(unittest.TestCase):
         table = Calibration("16:9", (p2,))
         with self.assertRaises(HuntExit):
             resolve_profile(1920, 1080, table)
+
+    def test_explicit_dev_trial_allows_unverified_profiles_without_marking_them_verified(self):
+        cal = load_calibration()
+        for width, height in ((2304, 1296), (1920, 1080), (1280, 720)):
+            profile = resolve_profile(width, height, cal, allow_unverified=True)
+            self.assertEqual((profile.width, profile.height), (width, height))
+            self.assertFalse(profile.verified)
+        # The opt-in loosens only the native-evidence gate: geometry and
+        # complete real template files are still mandatory.
+        full = dict(STREET_TEMPLATES)
+        full["aim"] = "missing.png"
+        broken = ProfileSpec(
+            "1920x1080", 1920, 1080, False, True, ActionBindings(), templates=full,
+        )
+        with self.assertRaises(HuntExit):
+            resolve_profile(1920, 1080, Calibration("16:9", (broken,)), allow_unverified=True)
+        with self.assertRaises(HuntExit):
+            resolve_profile(1920, 1200, cal, allow_unverified=True)
+
+    def test_only_source_dev_version_turns_on_the_unverified_trial(self):
+        with mock.patch("src.config.version", "dev"):
+            self.assertTrue(unverified_attempts_allowed())
+        for release_version in ("1.0.30", "packaged", ""):
+            with mock.patch("src.config.version", release_version):
+                self.assertFalse(unverified_attempts_allowed())
 
     def test_malformed_calibration_files_are_rejected(self):
         base = {"aspect": "16:9", "profiles": [{"width": 1920, "height": 1080, "verified": True}]}

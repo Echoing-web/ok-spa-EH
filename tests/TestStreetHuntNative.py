@@ -3,13 +3,15 @@
 The shipped calibration ships only upstream *cropped* 1920x1080 glyph/combat
 templates.  No native full-frame 16:9 game capture has been collected yet, so
 every profile must stay ``verified: false`` and the task must refuse to start
-(no input at all) on 2304x1296, 1920x1080 and 1280x720 alike.  Rescaled or
-composited synthetic frames are never accepted as native evidence; these tests
-pin that fail-closed behaviour until real native frames are captured.
+(no input at all) on 2304x1296, 1920x1080 and 1280x720 alike in packaged
+releases.  Source/dev builds explicitly opt into trying an unverified profile
+without changing its status.  Rescaled or composited synthetic frames are never
+accepted as native evidence; these tests pin release fail-closed behaviour.
 """
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -113,7 +115,11 @@ class StubStreetTask:
 
 def _run_task(frame):
     task = StubStreetTask(frame)
-    result = AutoStreetHuntTask.run(task)
+    # The unit suite runs from a source checkout (config.version == "dev").
+    # Pin the packaged-release version here so these tests keep guarding the
+    # released task's fail-closed path.
+    with mock.patch("src.config.version", "1.0.30"):
+        result = AutoStreetHuntTask.run(task)
     return task, result
 
 
