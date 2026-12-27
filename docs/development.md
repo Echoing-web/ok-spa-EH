@@ -235,7 +235,7 @@ ok-script 3.0.31 没有公开的子会话扩展点，`src/child_session_python.p
 .\.venv\Scripts\python.exe -m tools.game_kb export-cardgame
 ```
 
-`build` 解析资源包并写入版本目录下的 `kb.sqlite`；CLI 还提供 `tables`、`table`、`text`、`search`、`script`、`widgets`、`assets` 等只读查询子命令，参数见 `-m tools.game_kb --help`。
+`build` 默认解包资源包内全部分组并写入版本目录下的 `kb.sqlite`；`manifest.json` 记录 `scope: all`、全部分组与文件数。CLI 还提供 `tables`、`table`、`text`、`search`、`script`、`widgets`、`assets` 等只读查询子命令，参数见 `-m tools.game_kb --help`。
 
 `export-cardgame` 产出两份文件：
 
@@ -246,7 +246,9 @@ ok-script 3.0.31 没有公开的子会话扩展点，`src/child_session_python.p
 
 #### 全量对话知识库（knowledge） {#conversation-knowledge}
 
-`knowledge build` 在 `kb.sqlite` 与解包目录 `raw/` 的基础上，为对话检索整理出完整语料，写到版本目录下的 `knowledge/`（同样不进入版本库）：`chunks.jsonl`（每行一个分块：id、category、subcategory、title、source、content、meta）、`index.sqlite`（SQLite FTS5 索引，只读查询）、`docs/`（分类 Markdown 文档）、`disasm/`（每个脚本模块的完整反汇编文本），以及 `manifest.json` 与 `README.md`。构建过程只读原始包、`raw/` 和 `kb.sqlite`，不复制图片与脚本二进制进知识库。
+`knowledge build` 在 `kb.sqlite` 与全量解包目录 `raw/` 的基础上，为对话检索整理出完整语料，写到版本目录下的 `knowledge/`（同样不进入版本库）：`chunks.jsonl`（每行一个分块：id、category、subcategory、title、source、content、meta）、`index.sqlite`（SQLite FTS5 索引，只读查询）、`docs/`（分类 Markdown 文档）、`disasm/`（每个脚本模块的完整反汇编文本），以及 `manifest.json` 与 `README.md`。构建过程只读原始包、`raw/` 和 `kb.sqlite`，不复制图片与脚本二进制进知识库；全量模式会为所有文件建立目录分块，并为非红藤脚本、界面蓝图、配置/文本原文与图片模板候选建立检索入口。
+
+若把第三方整理资料解压到 `<版本目录>/supplements/`（子目录名以 `希尔伯特旅馆_完整资料库` 开头、含 `00_素材索引.csv`），`knowledge build` 会自动发现并写入 `hotel` 类别，无需改代码；`knowledge build --supplements-dir <目录>` 可指定解压目录或 `supplements` 根目录，显式指定但未找到资料会直接报错。当前《希尔伯特旅馆_完整资料库_20261224.zip》含 1,661 个文件，17 份精选 CSV 共 7,656 行，加 2 份说明，共 7,658 个分块、19 个 `docs/hotel/` 页面；这些数字随实际归档变化，并记录在 `knowledge/manifest.json` 的 `supplements` 中（含归档名、SHA-256 与文件数，来自解压时生成的 `.source.json`）。
 
 ```powershell
 # 生成/重建全量知识库（默认读 <版本目录>/kb.sqlite 与 raw/，写 <版本目录>/knowledge/）
@@ -260,6 +262,17 @@ ok-script 3.0.31 没有公开的子会话扩展点，`src/child_session_python.p
 .\.venv\Scripts\python.exe -m tools.game_kb knowledge get text/c_zh/1211403002
 .\.venv\Scripts\python.exe -m tools.game_kb knowledge outline
 .\.venv\Scripts\python.exe -m tools.game_kb knowledge stats
+# 检索《希尔伯特旅馆》补充资料（17 份 CSV 逐行成块，另有 2 份说明）
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge search "红玉珠" --category hotel --limit 5
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge search "希尔伯特旅馆" --category hotel --topic 玩法文本
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge get hotel/catalyst/1001
+# 全量资源：按路径或逻辑名找图片模板候选、文件目录和配置/文本原文
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge search "角色立绘" --category image --limit 10
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge get image/08_角色与队伍/图片/<文件名>.png --json
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge search "技能配置" --category source --limit 5
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge search "UMG_Battle" --category ui
+# 资料不在默认位置时显式指定（解压目录或其 supplements 根目录）
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge build --supplements-dir D:\path\to\supplements
 ```
 
 分块类别：
@@ -271,9 +284,15 @@ ok-script 3.0.31 没有公开的子会话扩展点，`src/child_session_python.p
 - `ui`：UMG 界面蓝图的控件树、绑定属性与嵌套子界面。
 - `protocol`：`cs_balatro.proto` 的总览与逐条 message 定义。
 - `assets`：PNG 图片清单（逻辑名、尺寸、体积、包内相对路径）。
+- `file`：全量解包文件目录，每个包内文件一块（`file/<包内相对路径>`），记录逻辑名、分组、子目录、扩展名、体积、哈希与原图尺寸。
+- `image`：PNG 图片模板候选，每个文件一块（`image/<包内相对路径>`）；`meta.raw_path` 指向本地原始图片，`meta.width`/`height` 来自索引，`meta.template_candidate` 为 `true`。模板是否适配 16:9、是否重复与实机效果仍需按项目视觉约定验证；知识库不复制原图。
+- `source`：未进入结构化 `cardgame` 表的配置/文本原文（JSON、CSV、JS、JSONL），按文件与约 100,000 字符切块（`source/<包内相对路径>/<序号>`）；`meta.raw_path` 指向原文件，`meta.chunk`/`chunks` 给出分块序号，`meta.variants` 列出同逻辑名变体。`00_资源总览`、`92_中文文本`、脚本/界面目录与红藤配置表不走原文分块。
+- `hotel`：《希尔伯特旅馆》第三方整理资料，17 份 CSV 每行一块，2 份说明各一块，覆盖素材索引、催化剂（卡池引用、等级参数、重塑来源）、随机事件（目录、选项、节点、对白）、礼宾卡、纪念品、层级入口与步骤、商店商品、会员特权和玩法文本。分块 ID 为 `hotel/<对象>/<主键>`（如 `hotel/catalyst/1001`、`hotel/level-step/10101-1`；素材索引按 CSV 行号 `hotel/asset/<行号>`），`outline` / `stats` 可查看全部主题。
 - `overview`：资源包总览与检索说明。
 
 `knowledge search` 的 `--category` 过滤类别，`--topic` 过滤子类别（如 `c_zh`、`小丑`、`配置表:p_balatropveleveltable`），`--json` 输出含完整正文的 JSON 列表；`knowledge get <分块 id>` 取单块原文，`outline` / `stats` 查看分类统计与 manifest。脚本没有实现完整 Lua 反编译器：知识库给出行号、原型结构、常量与字节码反汇编作为证据，源码级语义需结合反汇编推断，不做臆测；界面蓝图不含本地化文案，文案通过文本 ID 在文本表中查；同一文本 ID 的异文不做取舍。`knowledge/` 里的游戏文案与界面文本属于游戏本体，原始素材与构建产物都不要提交到仓库。
+
+`hotel` 分块以资料库的“一行 = 一个事实”为粒度，不跨表合并、不换算单位，也不替同名对象做归并（两个事件 ID 共享标题时仍各占一块）。`content` 仅方便阅读：去掉 `<color>` 等富文本标签并统一换行；原始值原样保存在 `meta.fields`（键为 CSV 原表头）；玩法文本的 `TransInfo` 若为 JSON 字符串，解析结果另存在 `meta.decoded_fields`，`content` 中保留解码后的展示值。主键重复、文件缺失或表头缺列会让构建失败，旧索引保持不变；原始 PNG 不复制进知识库。解压目录、归档与索引均是本地资料，仍不提交到仓库；资料库是整理结果，不代表实机验收。
 
 ## 离线回放 {#offline-replay}
 

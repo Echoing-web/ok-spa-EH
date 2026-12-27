@@ -20,11 +20,13 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from ok.core.plugin_staging import apply_pending_plugin_changes, finish_plugin_update, pending_plugin_changes
+from ok.ui.qt.common.config import Language, cfg
 from src.workshop_client import Client
 from src.workshop_install import WorkshopInstaller, read_workshop_record
 from src.workshop_mock import MockWorkshopService, plugin_archive, work_row
 from src.workshop_page import ENV_ORIGIN, WorkshopPage
 
+cfg.language = Language.CHINESE_SIMPLIFIED
 APP = "1.0.3"
 
 def marker_source(marker):

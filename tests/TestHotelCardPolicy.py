@@ -37,6 +37,45 @@ class CardOcrView:
         return tuple(text_words)
 
 
+class RealFrameCardOcr:
+    """OCR stub for a real 1920x1080 FrameView crop.
+
+    It only returns words when the frame crop has the enlarged physical size
+    implied by the upstream 1280x720 boxes.  Coordinates are returned relative
+    to the resized crop, as ok-script's task.ocr does.
+    """
+
+    def __init__(self, *, gift=(), card=(), levels=(), badges=()):
+        self.rows = {
+            (2608, 120): (205, 265, 2.0, [*gift]),
+            (2282, 161): (205, 264, 1.75, [*levels, *card]),
+            (2282, 189): (205, 420, 1.75, [*badges]),
+        }
+        self.crops = []
+
+    def ocr(self, *, frame, threshold, log, screenshot):
+        height, width = frame.shape[:2]
+        self.crops.append((width, height))
+        spec = self.rows.get((width, height))
+        if spec is None:
+            return ()
+        left, top, scale, words = spec
+        left_px = round(left * 1.5)
+        top_px = round(top * 1.5)
+        result = []
+        for text, x, y in words:
+            # The word centre is at (x, y) in the upstream 1280x720 frame.
+            result.append(SimpleNamespace(
+                name=text,
+                x=((x - 20) * 1.5 - left_px) * scale,
+                y=((y - 10) * 1.5 - top_px) * scale,
+                width=40 * 1.5 * scale,
+                height=20 * 1.5 * scale,
+                confidence=.99,
+            ))
+        return result
+
+
 class HotelCardPolicyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -57,6 +96,27 @@ class HotelCardPolicyTests(unittest.TestCase):
         self.assertIsNone(offers_for_view("cards", view, self.data))
         view2 = CardOcrView(levels=[("Lv1>Lv3", 331, 281)], card=[("沸腾矾", 331, 305)])
         self.assertIsNone(offers_for_view("cards", view2, self.data))
+
+    def test_real_1920_frame_scales_upstream_boxes_before_ocr(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = RealFrameCardOcr(
+            levels=[("Lv1>Lv2", 331, 281), ("Lv1>Lv2", 640, 281), ("Lv2>Lv3", 949, 281)],
+            card=[("沸腾矾", 331, 305), ("透绿柱", 640, 304), ("斜长晶", 949, 305)],
+            badges=[("高频", 901, 443), ("直伤", 999, 443), ("低频", 283, 473),
+                    ("直伤", 381, 473), ("持续", 592, 473), ("直伤", 690, 474)],
+        )
+        offers = offers_for_view("cards", FrameView(frame, task), self.data)
+        self.assertEqual([(o.cid, o.level, o.previous) for o in offers],
+                         [("10009", 2, 1), ("10027", 2, 1), ("10002", 3, 2)])
+        self.assertIn((2282, 161), task.crops)
+        self.assertIn((2282, 189), task.crops)
+
+        gift_task = RealFrameCardOcr(
+            gift=[("火海流淌", 344, 285), ("火中锻剑", 643, 285), ("独舞之人", 941, 285)],
+        )
+        gift = offers_for_view("gift", FrameView(frame, gift_task), self.data)
+        self.assertEqual([o.name for o in gift], ["火海流淌", "火中锻剑", "独舞之人"])
+        self.assertEqual(gift_task.crops, [(2608, 120)])
 
     def test_real_team_changes_choice_and_unknown_or_duplicate_team_does_not_score(self):
         view = CardOcrView(

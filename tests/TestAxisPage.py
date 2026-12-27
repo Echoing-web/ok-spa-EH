@@ -12,10 +12,12 @@ SCRIPT = r'''
 import tempfile
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
+from ok.ui.qt.common.config import Language, cfg
 from src.axis import model
 from src.axis.page import AxisPage
 from src.axis.model import Store
 
+cfg.language = Language.CHINESE_SIMPLIFIED
 app = QApplication.instance() or QApplication([])
 tmp = tempfile.TemporaryDirectory()
 store = Store(Path(tmp.name) / 'axes')

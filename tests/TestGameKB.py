@@ -1,5 +1,6 @@
 """Tests for the offline game-data knowledge base and the official card facts."""
 
+import csv
 import hashlib
 import io
 import json
@@ -7,13 +8,17 @@ import sqlite3
 import struct
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from src.cardgame import market, name_check
 from tools.game_kb import cli as kb_cli
+from tools.game_kb import build as gb
 from tools.game_kb import conversation_kb as ck
 from tools.game_kb import export_knowledge as ek
+from tools.game_kb import hotel_supplement as hs
 from tools.game_kb.textutil import clean_rich_text, normalize_newlines
 
 REPO = Path(__file__).resolve().parents[1]
@@ -512,6 +517,60 @@ def _conversation_fixture(tmp: Path) -> tuple[Path, Path]:
     return db, raw
 
 
+def _full_conversation_fixture(tmp: Path) -> tuple[Path, Path]:
+    """在旧 fixture 上补一份 scope=all 与非红藤目录的最小全量样本。"""
+    db, raw = _conversation_fixture(tmp)
+    ui_rel = "06_战斗与技能/界面与配置/UMG_Battle__x_0.json"
+    cfg_rel = "06_战斗与技能/配置表/技能配置__x_0.json"
+    png_rel = "08_角色与队伍/图片/角色立绘__x_0.png"
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('scope', 'all')")
+        conn.executemany(
+            "INSERT INTO files(id, group_name, rel_path, logical_name, ext, variant, size_bytes, width, height) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            [
+                (706, "06_战斗与技能", cfg_rel, "技能配置", "json", 0, 120, None, None),
+                (707, "06_战斗与技能", ui_rel, "UMG_Battle", "json", 0, 200, None, None),
+                (708, "08_角色与队伍", png_rel, "角色立绘", "png", 0, 4, 1280, 720),
+            ],
+        )
+        conn.execute(
+            "INSERT INTO scripts(id, file_id, logical_name, source_path, n_protos, n_instructions) "
+            "VALUES(4, 4, 'BattleScript', '06_战斗与技能/脚本/BattleScript__x_0.luac', 1, 2)"
+        )
+        conn.execute(
+            "INSERT INTO script_protos(id, file_id, path, parent_path, line_defined, last_line_defined, "
+            "num_params, is_vararg, max_stack, n_instructions, code, locals_json, upnames_json) "
+            "VALUES(4, 4, '0', '', 0, 0, 0, 0, 2, 2, ?, '[]', '[]')",
+            (struct.pack("<2I", 0, 0),),
+        )
+        conn.execute(
+            "INSERT INTO script_consts(proto_id, idx, kind, text, num) VALUES(4, 1, 'str', 'BattleConst', NULL)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    (raw / cfg_rel).parent.mkdir(parents=True)
+    (raw / cfg_rel).write_text(
+        json.dumps({"Rows": {"1": {"ID": 1, "Name": "火焰斩", "Desc": "造成 12 点伤害"}}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (raw / ui_rel).parent.mkdir(parents=True)
+    (raw / ui_rel).write_text(
+        json.dumps({
+            "widgetBlueprintPath": "/Game/UI/UMG_Battle",
+            "extensions": [{"type": "SP.UserWidgetParser", "data": {"Widgets": [
+                {"Name": "Btn_Attack", "ClassPath": "/Script/UMG.Button"}
+            ]}}],
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (raw / png_rel).parent.mkdir(parents=True)
+    (raw / png_rel).write_bytes(b"\x89PNG")
+    return db, raw
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -521,6 +580,116 @@ def _run_cli(argv: list[str]) -> tuple[int, str, str]:
     with redirect_stdout(out), redirect_stderr(err):
         code = kb_cli.main(argv)
     return code, out.getvalue(), err.getvalue()
+
+
+def _hotel_fixture(tmp: Path) -> Path:
+    """在 <tmp>/supplements 下生成一份最小的《希尔伯特旅馆》资料库。"""
+    root = tmp / "supplements" / f"{hs.HOTEL_DIR_PREFIX}_20261224"
+    root.mkdir(parents=True)
+    tip_a = "每日限定 <H_Yellow_30_A>特惠</>商品"
+    data: dict[str, tuple[list[str], list[list[str]]]] = {
+        "00_素材索引.csv": (
+            ["类型", "原资料相对路径", "内层路径", "字节数", "说明"],
+            [
+                ["png", "07_原始配置与素材/通用/Test__0.png", "Test", "3", "测试图片"],
+                ["json", "07_原始配置与素材/配置/a.json", "a", "2", "测试配置"],
+            ],
+        ),
+        "01_催化剂/01_全部催化剂_269条.csv": (
+            ["卡片ID", "名称", "简介", "效果", "Format"],
+            [
+                ["1001", "发烟硫", "<H_Red_30_A>旧版简介</>", "造成 {0} 点伤害", "F1"],
+                ["1002", "同名催化剂", "同名但不同 ID", "获得 {0} 点护盾", "F2"],
+            ],
+        ),
+        "01_催化剂/02_卡池直接引用_78条.csv": (
+            ["卡片ID", "名称", "卡池"], [["1001", "发烟硫", "卡池A"]],
+        ),
+        "01_催化剂/03_等级参数原始表.csv": (
+            ["Key", "ID", "GemID", "Index", "F", "Value"],
+            [["1", "1001", "9001", "0", "F1", "10"]],
+        ),
+        "01_催化剂/04_重塑熔铸来源关系.csv": (
+            ["卡片ID", "名称", "来源"], [["1001", "发烟硫", "重塑"]],
+        ),
+        "01_催化剂/05_卡池原始映射.csv": (
+            ["Key", "ID", "GroupID", "GemID", "Weight"],
+            [["1", "1001", "G1", "9001", "100"]],
+        ),
+        "02_随机事件及对白/01_事件目录.csv": (
+            ["事件ID", "名称", "摘要"], [["3001", "地狱厨神", "测试事件"]],
+        ),
+        "02_随机事件及对白/02_事件选项与结果对白.csv": (
+            ["选项ID", "事件名称", "选项", "结果摘要"],
+            [
+                ["2001", "地狱厨神", "拿走奖励", "获得金币"],
+                ["2002", "地狱厨神", "离开", "无事发生"],
+            ],
+        ),
+        "02_随机事件及对白/03_事件节点关系.csv": (
+            ["节点ID", "事件名称", "节点类型", "下一节点"],
+            [["4001", "地狱厨神", "事件", "4002"]],
+        ),
+        "02_随机事件及对白/04_完整对白.csv": (
+            ["对白ID", "说话者", "文本"], [["5001", "厨神", "来一份特惠套餐？"]],
+        ),
+        "03_礼宾卡/01_礼宾卡名称效果.csv": (
+            ["礼宾卡ID", "名称", "效果"], [["6001", "门童", "开局获得金币"]],
+        ),
+        "04_纪念品/01_纪念品名称效果.csv": (
+            ["纪念品ID", "名称", "效果"], [["7001", "钥匙扣", "打开一扇门"]],
+        ),
+        "05_旅馆层级房间路线/01_层级入口和难度.csv": (
+            ["入口ID", "层级", "难度", "房间数"], [["10101", "1", "普通", "8"]],
+        ),
+        "05_旅馆层级房间路线/02_分步奖励和怪物.csv": (
+            ["入口ID", "步数", "层级", "难度", "奖励", "怪物"],
+            [
+                ["10101", "1", "1", "普通", "金币", "史莱姆"],
+                ["10101", "2", "1", "普通", "宝箱", "Boss"],
+            ],
+        ),
+        "06_商店奖励和会员特权/01_商品原始价格与候选名称.csv": (
+            ["商品ID", "商店类型", "组", "价格", "候选名称"],
+            [["8001", "旅馆商店", "1", "10", "特惠礼包"]],
+        ),
+        "06_商店奖励和会员特权/02_会员特权节点.csv": (
+            ["节点ID", "名称", "效果"], [["9001", "会员一级", "额外奖励"]],
+        ),
+        "08_玩法中文文本/旅馆相关中文文本.csv": (
+            ["Key", "ID", "TransInfo"],
+            [
+                ["TIP_A", "TIP_A", json.dumps(tip_a, ensure_ascii=False)],
+                ["TIP_B", "TIP_B", json.dumps("第二段\n文本", ensure_ascii=False)],
+            ],
+        ),
+    }
+    expected = {spec.rel_path for spec in hs._DATASETS}
+    assert set(data) == expected, (expected - set(data), set(data) - expected)
+    for spec in hs._DATASETS:
+        header, rows = data[spec.rel_path]
+        path = root / spec.rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(header)
+            writer.writerows(rows)
+    (root / "00_阅读我.txt").write_text(
+        "旅馆资料说明\r\n原始素材仅供参考\r\n", encoding="utf-8", newline=""
+    )
+    catalyst_readme = root / "01_催化剂" / "README.txt"
+    catalyst_readme.write_text(
+        "催化剂说明：同名不同 ID 不合并。\r\n", encoding="utf-8", newline=""
+    )
+    raw_png = root / "07_原始配置与素材" / "通用" / "Test__0.png"
+    raw_png.parent.mkdir(parents=True)
+    raw_png.write_bytes(b"png")
+    (root / ".source.json").write_text(json.dumps({
+        "archive": "希尔伯特旅馆_完整资料库_20261224.zip",
+        "archive_sha256": "a" * 64,
+        "files": 3,
+    }, ensure_ascii=False), encoding="utf-8")
+    return root
 
 
 class ConversationTokenizeTests(unittest.TestCase):
@@ -711,6 +880,89 @@ class ConversationBuildTests(unittest.TestCase):
             ck.build_conversation_kb(self.tmp / "nope.sqlite", self.tmp / "k2")
 
 
+class ExtractionScopeTests(unittest.TestCase):
+    def test_default_extracts_all_groups_and_selected_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "pack.zip"
+            entries = {
+                "版本_test/01_红藤秘弈/文本/a.txt": "a",
+                "版本_test/06_战斗与技能/配置表/b.json": "{}",
+                "版本_test/08_角色与队伍/图片/c.png": "png",
+                "版本_test/13_剧情与对话/配置表/d.csv": "id",
+            }
+            with zipfile.ZipFile(archive, "w") as zf:
+                for name, text in entries.items():
+                    zf.writestr(name, text)
+
+            out, manifest = gb.ensure_extracted(archive, root / "all")
+            self.assertEqual(manifest["scope"], "all")
+            self.assertEqual(manifest["total_files"], 4)
+            self.assertEqual(manifest["group_counts"], {
+                "01_红藤秘弈": 1, "06_战斗与技能": 1, "08_角色与队伍": 1, "13_剧情与对话": 1,
+            })
+            for name in entries:
+                self.assertTrue((out / "raw" / name.split("/", 1)[1]).is_file())
+
+            out, manifest = gb.ensure_extracted(archive, root / "selected", groups=gb.GROUPS)
+            self.assertEqual(manifest["scope"], "selected")
+            self.assertEqual(manifest["total_files"], 1)
+            self.assertTrue((out / "raw" / "01_红藤秘弈/文本/a.txt").is_file())
+            self.assertFalse((out / "raw" / "06_战斗与技能").exists())
+
+
+class FullConversationBuildTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db, self.raw = _full_conversation_fixture(self.tmp)
+        self.out = self.tmp / "knowledge"
+        with mock.patch.object(ck, "_SOURCE_CHUNK_CHARS", 40):
+            self.result = ck.build_conversation_kb(self.db, self.out)
+        self.index = self.out / "index.sqlite"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_full_scope_indexes_files_images_sources_scripts_and_ui(self):
+        coverage = self.result["coverage"]
+        self.assertEqual(coverage["resource_files"], 8)
+        self.assertEqual(coverage["image_chunks"], 3)
+        self.assertEqual(coverage["source_files"], 1)
+        self.assertGreater(coverage["source_chunks"], 1)
+        self.assertEqual(coverage["scripts_files"], 4)
+        self.assertEqual(coverage["ui_screens"], 2)
+
+        image = ck.get_chunk(self.index, "image/08_角色与队伍/图片/角色立绘__x_0.png")
+        self.assertIsNotNone(image)
+        self.assertTrue(image["meta"]["template_candidate"])
+        self.assertIn("1280x720", image["content"])
+        self.assertEqual(Path(image["meta"]["raw_path"]), (self.raw / "08_角色与队伍/图片/角色立绘__x_0.png").resolve())
+        self.assertTrue(Path(image["meta"]["raw_path"]).is_file())
+
+        file_chunk = ck.get_chunk(self.index, "file/06_战斗与技能/界面与配置/UMG_Battle__x_0.json")
+        self.assertIsNotNone(file_chunk)
+        self.assertEqual(file_chunk["meta"]["group_name"], "06_战斗与技能")
+
+        hits = ck.search_knowledge(self.index, "火焰斩", category="source", all_terms=True)
+        self.assertEqual(hits[0]["id"], "source/06_战斗与技能/配置表/技能配置__x_0.json/1")
+        self.assertTrue(Path(hits[0]["meta"]["raw_path"]).is_file())
+        second = ck.get_chunk(self.index, "source/06_战斗与技能/配置表/技能配置__x_0.json/2")
+        self.assertIsNotNone(second)
+        self.assertEqual(second["meta"]["chunks"], coverage["source_chunks"])
+
+        script = ck.get_chunk(self.index, "script/06_战斗与技能/BattleScript")
+        self.assertEqual(script["meta"]["group"], "06_战斗与技能")
+        self.assertIn("BattleConst", script["content"])
+        self.assertTrue((self.out / "disasm" / "06_战斗与技能__BattleScript.txt").is_file())
+        ui = ck.get_chunk(self.index, "ui/06_战斗与技能/UMG_Battle")
+        self.assertEqual(ui["meta"]["widgets"], 1)
+
+        templates = (self.out / "docs" / "resources" / "image_templates.md").read_text(encoding="utf-8")
+        self.assertIn("角色立绘__x_0.png", templates)
+        self.assertIn("1280x720", templates)
+
+
 class ConversationSearchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -886,6 +1138,208 @@ class KnowledgeCliTests(unittest.TestCase):
             self.assertTrue((tmp / "knowledge" / "index.sqlite").is_file())
         finally:
             other_tmp.cleanup()
+
+
+class HotelSupplementTests(unittest.TestCase):
+    BASE_COVERAGE = {
+        "text_rows": 6, "text_conflicts": 2, "conflict_variants": 3, "cfg_tables": 11,
+        "cfg_rows": 14, "cfg_row_chunks": 1, "scripts_files": 3, "scripts_canonical": 2,
+        "script_protos": 3, "ui_screens": 1, "ui_widgets": 2, "protocol_files": 1,
+        "protocol_definitions": 2, "assets_png": 2,
+    }
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db, self.raw = _conversation_fixture(self.tmp)
+        self.root = _hotel_fixture(self.tmp)
+        self.out = self.tmp / "knowledge"
+        self.result = ck.build_conversation_kb(self.db, self.out)
+        self.index = self.out / "index.sqlite"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_build_indexes_every_csv_row_and_info_doc(self):
+        r = self.result
+        self.assertEqual(r["coverage"], {
+            **self.BASE_COVERAGE,
+            "hotel_chunks": 24, "hotel_csv_rows": 22, "hotel_info_docs": 2,
+        })
+        self.assertEqual(r["stats"]["categories"], {
+            "cardgame": 26, "text": 6, "text-conflict": 3, "script": 5,
+            "ui": 1, "protocol": 3, "assets": 1, "hotel": 24, "overview": 1,
+        })
+        self.assertEqual(r["stats"]["chunks"], 70)
+        lines = (self.out / "chunks.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 70)
+        self.assertEqual(sum(1 for line in lines if json.loads(line)["category"] == "hotel"), 24)
+        manifest = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["stats"]["chunks"], 70)
+        self.assertEqual(manifest["coverage"], r["coverage"])
+        self.assertEqual(manifest["supplements"], [{
+            "name": self.root.name,
+            "chunks": 24,
+            "rows": 22,
+            "info_docs": 2,
+            "archive": "希尔伯特旅馆_完整资料库_20261224.zip",
+            "archive_sha256": "a" * 64,
+            "archive_files": 3,
+        }])
+        self.assertFalse(any(self.out.rglob("*.png")))
+
+    def test_rows_keep_primary_keys_raw_fields_and_cleaned_display(self):
+        catalyst = ck.get_chunk(self.index, "hotel/catalyst/1001")
+        self.assertEqual(catalyst["category"], "hotel")
+        self.assertEqual(catalyst["subcategory"], "催化剂")
+        self.assertEqual(catalyst["title"], "催化剂 · 发烟硫 · 1001")
+        self.assertIn("简介: 旧版简介", catalyst["content"])
+        self.assertIn("效果: 造成 {0} 点伤害", catalyst["content"])
+        self.assertNotIn("H_Red", catalyst["content"])
+        self.assertEqual(catalyst["meta"]["fields"]["简介"], "<H_Red_30_A>旧版简介</>")
+        self.assertEqual(catalyst["meta"]["fields"]["卡片ID"], "1001")
+        self.assertEqual(catalyst["meta"]["dataset"], "01_催化剂/01_全部催化剂_269条.csv")
+        self.assertIsNotNone(ck.get_chunk(self.index, "hotel/catalyst/1002"))
+        self.assertIsNotNone(ck.get_chunk(self.index, "hotel/event-option/2001"))
+
+        step1 = ck.get_chunk(self.index, "hotel/level-step/10101-1")
+        step2 = ck.get_chunk(self.index, "hotel/level-step/10101-2")
+        self.assertIn("奖励: 金币", step1["content"])
+        self.assertIn("奖励: 宝箱", step2["content"])
+        self.assertIn("步数: 2", step2["content"])
+
+        text = ck.get_chunk(self.index, "hotel/game-text/TIP_A")
+        self.assertEqual(text["title"], "玩法文本 · TIP_A · 每日限定 特惠商品")
+        self.assertIn("TransInfo: 每日限定 特惠商品", text["content"])
+        self.assertNotIn("H_Yellow", text["content"])
+        self.assertEqual(text["meta"]["decoded_fields"], {"TransInfo": True})
+        self.assertEqual(
+            text["meta"]["fields"]["TransInfo"],
+            json.dumps("每日限定 <H_Yellow_30_A>特惠</>商品", ensure_ascii=False),
+        )
+
+        asset = ck.get_chunk(self.index, "hotel/asset/1")
+        self.assertEqual(asset["title"], "素材索引 · 1 · png · 07_原始配置与素材/通用/Test__0.png")
+        self.assertEqual(asset["meta"]["row"], 1)
+        self.assertEqual(asset["meta"]["fields"]["类型"], "png")
+
+        info = ck.get_chunk(self.index, "hotel/info/readme")
+        self.assertEqual(info["subcategory"], "说明")
+        self.assertEqual(info["content"], "旅馆资料说明\n原始素材仅供参考")
+        self.assertEqual(info["source"], f"{self.root.name}/00_阅读我.txt")
+        self.assertIsNotNone(ck.get_chunk(self.index, "hotel/info/catalyst-readme"))
+
+    def test_hotel_search_docs_overview_and_manifest_note(self):
+        hits = ck.search_knowledge(self.index, "发烟硫", category="hotel")
+        self.assertIn("hotel/catalyst/1001", {item["id"] for item in hits})
+        hits = ck.search_knowledge(self.index, "特惠", category="hotel", topic="玩法文本")
+        self.assertTrue(hits)
+        self.assertTrue(all(item["subcategory"] == "玩法文本" for item in hits))
+
+        docs = self.out / "docs" / "hotel"
+        index_md = (docs / "_index.md").read_text(encoding="utf-8")
+        self.assertIn("# 希尔伯特旅馆补充资料文档索引", index_md)
+        self.assertIn("| 催化剂 | 2 | [催化剂.md](催化剂.md) |", index_md)
+        self.assertIn("原始字段值", index_md)
+        catalyst_md = (docs / "催化剂.md").read_text(encoding="utf-8")
+        self.assertTrue(catalyst_md.startswith("# 希尔伯特旅馆 · 催化剂\n"))
+        self.assertIn("## 催化剂 · 发烟硫 · 1001", catalyst_md)
+        self.assertIn("分块 `hotel/catalyst/1001`", catalyst_md)
+        self.assertTrue((docs / "说明.md").is_file())
+
+        readme = (self.out / "README.md").read_text(encoding="utf-8")
+        self.assertIn("## 补充资料", readme)
+        self.assertIn(f"| {self.root.name} | 24 | 22 | 2 | 希尔伯特旅馆_完整资料库_20261224.zip | 3 |", readme)
+        self.assertIn("a" * 64, readme)
+        self.assertIn("不随 ok-spa 仓库发布", readme)
+        overview_doc = (self.out / "docs" / "00-概览.md").read_text(encoding="utf-8")
+        self.assertIn("## 补充资料", overview_doc)
+        overview = ck.get_chunk(self.index, "overview/pack")
+        self.assertIn("hotel: 24", overview["content"])
+        self.assertIn("补充资料库:", overview["content"])
+        self.assertIn("hotel_chunks: 24", overview["content"])
+        self.assertIn(self.root.name, overview["content"])
+
+    def test_explicit_dir_missing_file_and_duplicate_key(self):
+        self.assertEqual(ck.build_conversation_kb(
+            self.db, self.tmp / "direct", supplements_dir=self.root
+        )["stats"]["chunks"], 70)
+        self.assertEqual(ck.build_conversation_kb(
+            self.db, self.tmp / "parent", supplements_dir=self.root.parent
+        )["stats"]["chunks"], 70)
+        with self.assertRaisesRegex(FileNotFoundError, "未找到《希尔伯特旅馆》资料库"):
+            ck.build_conversation_kb(
+                self.db, self.tmp / "missing", supplements_dir=self.tmp / "no-such-dir"
+            )
+        self.assertFalse((self.tmp / "missing").exists())
+
+        before = _sha256(self.index)
+        (self.root / "05_旅馆层级房间路线" / "01_层级入口和难度.csv").unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "旅馆补充资料缺少数据文件"):
+            ck.build_conversation_kb(self.db, self.out)
+        self.assertEqual(_sha256(self.index), before)
+        self.assertFalse((self.tmp / "knowledge.tmp").exists())
+
+        self.root = _hotel_fixture(Path(tempfile.mkdtemp(dir=self.tmp)))
+        pool = self.root / "01_催化剂" / "02_卡池直接引用_78条.csv"
+        with pool.open("a", encoding="utf-8", newline="") as handle:
+            csv.writer(handle).writerow(["1001", "重复主键", "卡池A"])
+        with self.assertRaisesRegex(ValueError, "主键重复"):
+            ck.build_conversation_kb(self.db, self.tmp / "bad", supplements_dir=self.root)
+        self.assertFalse((self.tmp / "bad").exists())
+
+
+class HotelSupplementCliTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.tmp = Path(cls._tmp.name)
+        cls.db, cls.raw = _conversation_fixture(cls.tmp)
+        cls.root = _hotel_fixture(cls.tmp)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_build_auto_discovers_hotel_and_cli_searches_it(self):
+        out_dir = self.tmp / "auto-knowledge"
+        code, out, err = _run_cli([
+            "knowledge", "build", "--db", str(self.db), "--out", str(out_dir),
+        ])
+        self.assertEqual((code, err), (0, ""))
+        result = json.loads(out)
+        self.assertEqual(result["stats"]["chunks"], 70)
+        self.assertEqual(result["coverage"]["hotel_csv_rows"], 22)
+        index = out_dir / "index.sqlite"
+        code, out, err = _run_cli([
+            "knowledge", "search", "--index", str(index), "发烟硫",
+            "--category", "hotel", "--json",
+        ])
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("hotel/catalyst/1001", {item["id"] for item in json.loads(out)})
+        code, out, err = _run_cli(["knowledge", "outline", "--index", str(index)])
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("对话知识库共 70 个分块", out)
+        self.assertIn("[hotel] 24", out)
+
+    def test_explicit_supplements_dir_and_missing_dir_error(self):
+        out_dir = self.tmp / "explicit-knowledge"
+        code, out, err = _run_cli([
+            "knowledge", "build", "--db", str(self.db), "--out", str(out_dir),
+            "--raw-dir", str(self.raw), "--supplements-dir", str(self.root),
+        ])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["stats"]["chunks"], 70)
+        self.assertTrue((out_dir / "docs" / "hotel" / "_index.md").is_file())
+
+        code, out, err = _run_cli([
+            "knowledge", "build", "--db", str(self.db), "--out", str(self.tmp / "bad"),
+            "--supplements-dir", str(self.tmp / "missing"),
+        ])
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("未找到《希尔伯特旅馆》资料库", err)
+        self.assertFalse((self.tmp / "bad").exists())
 
 
 if __name__ == "__main__":

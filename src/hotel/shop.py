@@ -29,8 +29,6 @@ import numpy as np
 # ---- MAA layout, mapped from 1280x720 to the local 1920x1080 reference ----
 MAA_REFERENCE_SIZE = (1280, 720)
 HOTEL_REFERENCE_SIZE = (1920, 1080)
-_MAA_COURTESY_SLOTS = ((80, 380), (195, 380))
-_MAA_CATALYST_SLOTS = ((80, 195), (195, 195), (310, 195))
 _MAA_BUY_BUTTON = (1105, 658)
 _MAA_DESC_BOX = (920, 95, 340, 250)  # x, y, width, height
 
@@ -40,8 +38,16 @@ def _maay(value: int) -> int:
     return int(math.floor(value * 1.5 + 0.5))
 
 
-COURTESY_SLOTS = tuple((_maay(x), _maay(y)) for x, y in _MAA_COURTESY_SLOTS)
-CATALYST_SLOTS = tuple((_maay(x), _maay(y)) for x, y in _MAA_CATALYST_SLOTS)
+# The pinned MAA revision only lists the first two courtesy and three catalyst
+# columns.  The live 1920x1080 shop (logs/ok_templates/74.png) has seven and
+# four respectively; these are the centres of those visible cards.  Keep the
+# same per-slot policy for every column instead of stopping after the old
+# prefix.
+COURTESY_SLOTS = (
+    (120, 570), (295, 570), (470, 570), (645, 570),
+    (817, 570), (991, 570), (1166, 570),
+)
+CATALYST_SLOTS = ((119, 293), (294, 293), (468, 293), (643, 293))
 BUY_BUTTON = (_maay(_MAA_BUY_BUTTON[0]), _maay(_MAA_BUY_BUTTON[1]))
 SHOP_DESC_BOX = (
     _maay(_MAA_DESC_BOX[0]),
