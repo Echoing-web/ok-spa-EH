@@ -2,8 +2,9 @@
 
 The flow drives the real-frame ``StreetVision`` decisions: recognised pages are
 the only pages that receive input, navigation goes through the real map pages
-in ``StreetNavigator``, targets are approached along the red minimap-ring
-pointer / patrol marker, observed and exposed with the shipped 1920x1080 glyph
+in ``StreetNavigator``, targets are found by moving on foot until the minimap
+shows a red ring and are then approached along that ring pointer, observed and
+exposed with the shipped 1920x1080 glyph
 detectors, and the fight is handed to the repository's existing automatic
 combat coordinator (``StreetCombat``).  Rewards are never claimed unless the
 user enabled claims; when enabled, every claim goes through ``StreetClaim``'s
@@ -27,9 +28,11 @@ from .model import (
     WORTH,
 )
 
-SCAN_UNITS = 3000
-SCAN_SPAN_UNITS = 29000
-SCAN_PAUSE = 0.3
+ROAM_LEG_SECONDS = (1.2, 1.5, 1.0, 1.4, 1.1)
+ROAM_TURN_DEGREES = 80.0
+ROAM_PAUSE = 0.12
+ROAM_ALARM_POLL_SECONDS = 0.08
+CHASE_SECONDS = 45.0
 SWEEP_DEGREES = 12.0
 AIM_DEAD_ANGLE = 1.5
 EXPOSE_HOLD_SECONDS = 0.08
@@ -39,7 +42,6 @@ EXHAUSTED_REASON = "领奖次数已用完"
 CLAIM_PENDING_MESSAGE = "领奖后未能确认到账（未见过账提示且余额不符合），已保留待核销记录并停止。"
 CLAIM_UNREADABLE_MESSAGE = "未能从领奖窗口读到剩余空闲行程，未点击领奖。"
 SETTLE_TIMEOUT_MESSAGE = "战斗结束后未确认结算窗口或返回大世界，已停止。"
-WALK_FAILED_MESSAGE = "跟随巡逻点标记未能到达目标附近，已停止。"
 
 
 class StreetHuntFlow:
@@ -68,8 +70,8 @@ class StreetHuntFlow:
         self.clock = clock or session.now
         self.task = task if task is not None else getattr(vision, "task", None)
         self._paused = getattr(session, "sleep", None)
-        self._scan_dir = 1
-        self._scan_units = 0
+        self._roam_leg = 0
+        self._roam_alarm = None
         self.balance: Optional[int] = None
 
     # -- small helpers --------------------------------------------------
@@ -148,7 +150,7 @@ class StreetHuntFlow:
     # -- searching at a patrol spot -------------------------------------
     def _visit(self, spot) -> str:
         deadline = self._now() + float(self.settings.search_seconds)
-        while self._now() <= deadline:
+        while self._now() < deadline:
             self._guard()
             frame = self.session.screen()
             page = self.vision.page(frame)
@@ -166,31 +168,60 @@ class StreetHuntFlow:
                     if self._catch(frame):
                         return "caught"
                     continue
-                # A visible patrol marker is a route toward the target, not
-                # something to look at only after the red ring appears.  Walk
-                # it down first; the alarm/red ring means hand over to _catch.
-                if self.vision.marker(frame) is not None:
-                    if self._approach_marker(deadline):
-                        continue
-                self._sweep()
+                alarmed = self._roam_once(deadline)
+                if alarmed is not None and self._catch(alarmed):
+                    return "caught"
             else:
                 # Unknown/menu/map pages receive no input; just wait.
                 self._sleep()
         return "none"
 
-    def _sweep(self):
-        step = round(SCAN_UNITS * self._scan_dir)
-        self.session.view_turn(step, self._guard, observing=False)
-        self._scan_units += SCAN_UNITS
-        if self._scan_units >= SCAN_SPAN_UNITS:
-            self._scan_units = 0
-            self._scan_dir = -self._scan_dir
-        self.session.sleep(SCAN_PAUSE)
+    def _roam_once(self, deadline):
+        """Run one short leg on foot, stopping at once if the red ring appears.
+
+        The upstream hunt does not wait for the patrol marker to walk to the
+        suspect.  It keeps moving around the patrol area in short legs and
+        turns, watching the minimap ring while moving; a red ring points at a
+        nearby disguised target and is the cue to hand over to ``_catch``.
+        """
+        remaining = float(deadline) - self._now()
+        if remaining <= 0:
+            return None
+        leg = ROAM_LEG_SECONDS[self._roam_leg % len(ROAM_LEG_SECONDS)]
+        last_check = None
+
+        def interrupted():
+            nonlocal last_check
+            now = self._now()
+            if last_check is not None and now - last_check < ROAM_ALARM_POLL_SECONDS:
+                return False
+            last_check = now
+            self._guard()
+            frame = self.session.screen()
+            if self.vision.alarmed(frame):
+                self._roam_alarm = frame
+                return True
+            return False
+
+        self.session.activity_keys(
+            ("w",), min(leg, remaining), self._guard, release_when=interrupted,
+        )
+        if self._roam_alarm is not None:
+            frame, self._roam_alarm = self._roam_alarm, None
+            return frame
+        if self._now() >= deadline:
+            return None
+        units = turn_rate.TURN.units(ROAM_TURN_DEGREES)
+        if units:
+            self.session.view_turn(units, self._guard, observing=False)
+        self._roam_leg += 1
+        self.session.sleep(min(ROAM_PAUSE, max(0.0, float(deadline) - self._now())))
+        return None
 
     # -- approaching, observing, exposing -------------------------------
     def _catch(self, first_frame) -> bool:
         """Approach and expose the alarmed target; ``True`` when a fight was handed off."""
-        deadline = self._now() + float(self.settings.expose_seconds)
+        deadline = self._now() + CHASE_SECONDS
         frame = first_frame
         while self._now() <= deadline:
             self._guard()
@@ -201,11 +232,6 @@ class StreetHuntFlow:
                 break
             if self.vision.watching(frame) == street_vision.LOCK:
                 break
-            marker = self.vision.marker(frame)
-            if marker is not None:
-                self._walk_marker()
-                frame = self.session.screen()
-                continue
             ring = self.vision.ring(frame)
             if ring is None or ring.color != street_vision.RED:
                 return False
@@ -220,6 +246,8 @@ class StreetHuntFlow:
                 self._guard()
                 self.session.activity_keys(("w",), 0.25, self._guard)
             frame = self.session.screen()
+        if self._now() > deadline:
+            return False
         self._guard()
         frame = self.session.screen()
         if self.vision.page(frame) != PAGE_WORLD or not self.vision.can_expose(frame):
@@ -236,51 +264,6 @@ class StreetHuntFlow:
             if not self._await_provoke():
                 return False
         return self._fight()
-
-    def _walk_marker(self):
-        from .marker_walk import ARRIVED
-
-        result = self._follow_marker(float(self.settings.expose_seconds))
-        if result != ARRIVED:
-            raise HuntExit(WALK_FAILED_MESSAGE)
-
-    def _approach_marker(self, deadline) -> bool:
-        """Walk toward the visible patrol marker within the search window.
-
-        The red ring is the cue to switch to the close-range chase; a walking
-        stop (blocked, lost or timeout) simply returns to normal searching so
-        the task still reports a skipped patrol instead of failing the run.
-        """
-        from .marker_walk import ARRIVED
-
-        remaining = float(deadline) - self._now()
-        if remaining <= 0:
-            return False
-        return self._follow_marker(remaining, stop_on_alarm=True) == ARRIVED
-
-    def _follow_marker(self, total, *, stop_on_alarm=False):
-        from .marker_vision import PATROL
-        from .marker_walk import ARRIVED, Eyes, Limits, Walker, walk_to
-
-        def capture():
-            self._guard()
-            return self.vision.reference(self.session.screen())
-
-        def arrived(sight):
-            picture = getattr(sight, "picture", None)
-            if picture is None:
-                return False
-            ring = self.vision.ring(picture)
-            return bool(
-                (stop_on_alarm and self.vision.alarmed(picture))
-                or self.vision.can_expose(picture)
-                or self.vision.watching(picture) == street_vision.LOCK
-                or (ring is not None and ring.reach == street_vision.BESIDE)
-            )
-
-        eyes = Eyes(capture, self.task, kind=PATROL, clock=self.clock)
-        walker = Walker(Limits(total=float(total)))
-        return walk_to(self.session, eyes, self._guard, walker, arrived=arrived)
 
     def _observe_and_expose(self, first_frame) -> bool:
         """Hold the observe button while aiming; return True when the expose prompt is seen."""
@@ -409,4 +392,4 @@ class StreetHuntFlow:
         return False
 
 
-__all__ = ["StreetHuntFlow", "EXHAUSTED_REASON", "SCAN_UNITS"]
+__all__ = ["StreetHuntFlow", "EXHAUSTED_REASON"]

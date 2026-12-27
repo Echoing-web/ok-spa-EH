@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from src.pending_charges import PendingChargeError
 from src.street_hunt import street_vision as sv
+from src.street_hunt import turn_rate
 from src.street_hunt.claim import StreetClaim
 from src.street_hunt import marker_walk
 from src.street_hunt.flow import EXHAUSTED_REASON, StreetHuntFlow
@@ -19,7 +20,10 @@ from src.street_hunt.model import HuntExit, HuntResult
 from src.street_hunt.settings import parse_hunt_settings
 from src.street_hunt.street_ui import SPOTS
 
-WORLD_TOKENS = ("world_plain", "world_marker", "alarmed", "prompt", "battle", "targeted")
+WORLD_TOKENS = (
+    "world_plain", "world_marker", "world_roam", "alarmed", "prompt", "battle", "targeted",
+    "offset_ring", "aligned_ring",
+)
 RED_RING = sv.Ring(sv.RED, sv.NEAR, 0.0)
 
 
@@ -66,7 +70,7 @@ class FlowLedger:
 class FlowSession:
     """Scripted screen + input journal.
 
-    ``world_plain`` (sweep) -> ``alarmed`` -> activity_keys -> ``prompt`` ->
+    ``world_plain`` (roam on foot) -> ``alarmed`` -> activity_keys -> ``prompt`` ->
     click_mouse(expose) -> ``battle`` -> combat -> ``results`` -> ``world``.
     When a claim offer is shown, clicking the claim/give-up points switches to
     ``claim_clicked`` / ``world``.
@@ -82,6 +86,9 @@ class FlowSession:
         self.result_calls = 0
         self.claim_point = (1000, 700)
         self.give_up_point = (1100, 700)
+        self.alarm_after_turns = 1
+        self.turns = 0
+        self.holds = []
 
     def now(self):
         return self.clock.now
@@ -113,18 +120,29 @@ class FlowSession:
         guard()
         self.events.append(("view_turn", units, observing))
         if self.mode == "world_plain":
-            self.mode = "alarmed"
+            self.turns += 1
+            if self.turns >= self.alarm_after_turns:
+                self.mode = "alarmed"
+        elif self.mode == "offset_ring":
+            self.mode = "aligned_ring"
 
     def activity_keys(self, keys, seconds, guard, release_when=None):
         guard()
         self.events.append(("activity_keys", tuple(keys), seconds))
-        if callable(release_when) and self.mode == "world_marker":
-            # Simulate the camera/key reader delivering new frames while W is
-            # held: walking into range reveals the red wanted ring.
+        if callable(release_when) and self.mode in ("world_marker", "world_roam"):
+            # Simulate the key loop delivering a new frame while W is held:
+            # moving into range reveals the red wanted ring before the leg ends.
+            self.clock.now += 0.35
+            self.holds.append(0.35)
             self.mode = "alarmed"
-            self.clock.now += 0.05
             release_when()
             return
+        self.clock.now += float(seconds)
+        self.holds.append(float(seconds))
+        if callable(release_when):
+            release_when()
+        if self.mode == "aligned_ring":
+            self.mode = "prompt"
         if self.mode == "alarmed":
             self.mode = "prompt"
 
@@ -163,10 +181,12 @@ class FakeVision:
         return None if frame == "unknown" else frame
 
     def alarmed(self, frame):
-        return frame in ("alarmed", "prompt")
+        return frame in ("alarmed", "prompt", "offset_ring", "aligned_ring")
 
     def ring(self, frame):
-        return RED_RING if frame in ("alarmed", "prompt") else None
+        if frame == "offset_ring":
+            return sv.Ring(sv.RED, sv.NEAR, 20.0)
+        return RED_RING if frame in ("alarmed", "prompt", "aligned_ring") else None
 
     def watching(self, frame):
         return None
@@ -244,7 +264,7 @@ def make_settings(**overrides):
     base = {
         "Hunts Per Run": 1,
         "Patrol Points": [1],
-        "Search Window (seconds)": 1.0,
+        "Search Window (seconds)": 5.0,
         "Expose Timeout (seconds)": 3.0,
         "Combat Timeout (seconds)": 10.0,
         "Settlement Timeout (seconds)": 5.0,
@@ -283,33 +303,74 @@ class TestStreetHuntFlow(unittest.TestCase):
         self.assertIn("home", nav.events)
         self.assertNotIn("ensure_balance", nav.events)
 
-    def test_world_patrol_marker_walks_toward_target_before_sweeping(self):
-        """A plain-world patrol icon must start movement, not only trigger turns."""
+    def test_patrol_marker_is_not_chased_when_red_ring_drives_the_chase(self):
+        """The red minimap ring, not a visible patrol marker, is the chase cue."""
         flow, session, vision, nav, combat, _ = self._build(start="world_marker")
+        original_marker = vision.marker
+        vision.marker = lambda frame: (
+            SimpleNamespace(bearing=120.0, metres=2)
+            if frame in ("world_marker", "alarmed") else original_marker(frame)
+        )
 
-        class MarkerEyes:
-            def __init__(self, capture, task, kind=None, clock=None):
-                self.capture, self.clock, self.count = capture, clock, 0
-
-            def __call__(self):
-                self.count += 1
-                picture = self.capture()
-                return marker_walk.Sight(
-                    self.clock(), self.count, 0.0, 21, picture=picture,
-                )
-
-        with patch.object(marker_walk, "Eyes", MarkerEyes):
+        with patch.object(marker_walk, "walk_to",
+                          side_effect=AssertionError("must not chase the patrol marker")) as walk:
             result = flow.run()
 
         self.assertEqual(result.caught, 1)
+        walk.assert_not_called()
         held = [event for event in session.events
                 if event[0] == "activity_keys" and event[1] == ("w",)]
         self.assertGreaterEqual(len(held), 2, "must walk first, then enter close-range catch")
         first_walk = session.events.index(held[0])
         self.assertFalse(
             any(event[0] == "view_turn" for event in session.events[:first_walk]),
-            "the visible marker must be approached before an idle sweep",
+            "searching must start on foot; the ring appears while moving",
         )
+
+    def test_no_ring_roams_on_foot_and_releases_w_when_red_ring_appears(self):
+        """Teleport arrival must not stand still; W stops early once RED appears."""
+        flow, session, vision, nav, combat, _ = self._build(start="world_roam")
+        result = flow.run()
+
+        self.assertEqual(result.caught, 1)
+        self.assertEqual(session.events[0], ("activity_keys", ("w",), 1.2))
+        self.assertEqual(session.holds[0], 0.35)
+        self.assertLess(session.holds[0], 1.2, "red ring must interrupt the walking leg")
+        self.assertFalse(
+            any(event[0] == "view_turn" for event in session.events[:1]),
+            "the first leg must be on foot, not a standing camera sweep",
+        )
+
+    def test_no_ring_keeps_roaming_in_short_legs_instead_of_standing_still(self):
+        """Without RED it walks and turns repeatedly across the search window."""
+        flow, session, vision, nav, combat, _ = self._build(start="world_plain")
+        session.alarm_after_turns = 3
+        result = flow.run()
+
+        self.assertEqual(result.caught, 1)
+        turn_indexes = [
+            index for index, event in enumerate(session.events) if event[0] == "view_turn"
+        ]
+        first_alarm = turn_indexes[2]
+        before_alarm = session.events[:first_alarm]
+        walks = [event for event in before_alarm if event[0] == "activity_keys"]
+        self.assertEqual([event[2] for event in walks], [1.2, 1.5, 1.0])
+        self.assertTrue(all(event[1] == ("w",) for event in walks))
+
+    def test_red_ring_tip_turns_camera_then_walks_toward_target(self):
+        """The red ring angle steers the camera before the first chase step."""
+        flow, session, vision, nav, combat, _ = self._build(start="offset_ring")
+        result = flow.run()
+
+        self.assertEqual(result.caught, 1)
+        turns = [event for event in session.events if event[0] == "view_turn"]
+        self.assertEqual(turns[0], ("view_turn", turn_rate.TURN.units(20.0), False))
+        turn_index = session.events.index(turns[0])
+        first_chase_walk = next(
+            i for i, event in enumerate(session.events)
+            if event[0] == "activity_keys" and event[1] == ("w",) and i > turn_index
+        )
+        self.assertGreater(first_chase_walk, turn_index)
 
     def test_claim_disabled_by_default_declines_offer_and_never_registers(self):
         flow, session, vision, nav, combat, _ = self._build(next_mode="claim")
