@@ -24,7 +24,12 @@ import numpy as np
 from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, click_sequence
 from src.camera_control import turn_view
 from src.combat_input import send_lock_click
-from src.compat.ok_script.navigation import ensure_navigation_foreground, uses_foreground_navigation
+from src.compat.ok_script.navigation import (
+    ensure_navigation_foreground,
+    press_navigation_key,
+    release_navigation_key,
+    uses_foreground_navigation,
+)
 from src.frame_geometry import (
     FrameGeometryError,
     attach_geometry,
@@ -44,6 +49,7 @@ TRAVEL_LABELS = ("快速移动", "前往")
 TRAVEL_AREA = (1380, 820, 1900, 1040)
 TURN_CHUNK = 120
 KEY_WHITELIST = ("w", "a", "s", "d")
+FOREGROUND_NAVIGATION_MESSAGE = "未能将游戏切回前台，未发送自动刷狼人移动按键"
 
 
 class StreetSession(ForegroundSession):
@@ -59,6 +65,7 @@ class StreetSession(ForegroundSession):
         super().__init__(task)
         self._down_buttons = set()
         self._down_keys = set()
+        self._release_keys_on_ready = False
 
     def _normalize_frame(self, frame):
         try:
@@ -82,9 +89,18 @@ class StreetSession(ForegroundSession):
         """Public input guard used by flow and combat before each input/frame."""
         self._input_guard()
 
-    def _on_foreground_ready(self):
-        # Focus came back; never keep a key held across a focus loss.
-        if self._down_keys:
+    def _ensure_running(self):
+        try:
+            super()._ensure_running()
+        except self.EXIT_ERROR:
+            # Pause/focus loss may release held keys outside this session while
+            # _down_keys still remembers them. Clean them only after the task
+            # is genuinely ready again, not on every normal guard check.
+            if self._down_keys:
+                self._release_keys_on_ready = True
+            raise
+        if self._release_keys_on_ready:
+            self._release_keys_on_ready = False
             self.release_keys()
 
     def _drag_point(self, x, y):
@@ -125,9 +141,15 @@ class StreetSession(ForegroundSession):
     def release_keys(self):
         for key in list(self._down_keys):
             try:
-                self.task.send_key_up(key)
+                self._release_key(key)
             finally:
                 self._down_keys.discard(key)
+
+    def _release_key(self, key):
+        if uses_foreground_navigation(self.task):
+            release_navigation_key(key, owner=self.task)
+        else:
+            self.task.send_key_up(key)
 
     def release_held(self):
         for key in list(self._down_buttons):
@@ -184,7 +206,15 @@ class StreetSession(ForegroundSession):
         try:
             for key in keys:
                 guard()
-                self.task.send_key_down(key)
+                if uses_foreground_navigation(self.task):
+                    # CursorSyncBackground 的键盘仍走后台 PostMessage，游戏会
+                    # 忽略移动键；行走必须切回真实前台并使用真实键盘按下。
+                    try:
+                        press_navigation_key(self.task, key, FOREGROUND_NAVIGATION_MESSAGE)
+                    except RuntimeError as exc:
+                        raise self.EXIT_ERROR(str(exc)) from exc
+                else:
+                    self.task.send_key_down(key)
                 self._down_keys.add(key)
                 pressed.append(key)
             while self.now() - started < float(seconds):
@@ -194,8 +224,10 @@ class StreetSession(ForegroundSession):
                 self.sleep(min(0.02, max(0.0, float(seconds) - (self.now() - started))))
         finally:
             for key in reversed(pressed):
+                if key not in self._down_keys:
+                    continue
                 try:
-                    self.task.send_key_up(key)
+                    self._release_key(key)
                 finally:
                     self._down_keys.discard(key)
 

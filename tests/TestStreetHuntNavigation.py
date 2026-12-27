@@ -244,6 +244,43 @@ class TestStreetSession(unittest.TestCase):
         self.assertEqual(names.count("key_up"), 1)
         self.assertLess(names.index("key_down"), names.index("key_up"))
 
+    def test_cursor_sync_hold_uses_real_foreground_navigation_keys(self):
+        with patch.object(nav_module, "uses_foreground_navigation", return_value=True), \
+                patch.object(nav_module, "press_navigation_key") as press, \
+                patch.object(nav_module, "release_navigation_key") as release:
+            self.session.hold_keys(("w",), 0.06, self.session.check_input)
+        press.assert_called_once_with(
+            self.task, "w", nav_module.FOREGROUND_NAVIGATION_MESSAGE,
+        )
+        release.assert_called_once_with("w", owner=self.task)
+        names = [e[0] for e in self.task.events]
+        self.assertNotIn("key_down", names)
+        self.assertNotIn("key_up", names)
+
+    def test_cursor_sync_navigation_failure_stops_before_input(self):
+        with patch.object(nav_module, "uses_foreground_navigation", return_value=True), \
+                patch.object(
+                    nav_module, "press_navigation_key",
+                    side_effect=RuntimeError(nav_module.FOREGROUND_NAVIGATION_MESSAGE),
+                ), patch.object(nav_module, "release_navigation_key") as release:
+            with self.assertRaises(HuntExit) as ctx:
+                self.session.hold_keys(("w",), 0.2, self.session.check_input)
+        self.assertEqual(str(ctx.exception), nav_module.FOREGROUND_NAVIGATION_MESSAGE)
+        release.assert_not_called()
+        self.assertEqual([e for e in self.task.events if e[0] in ("key_down", "key_up")], [])
+
+    def test_foreground_recovery_releases_real_navigation_keys(self):
+        self.session._down_keys.add("w")
+        self.task.foreground = False
+        with self.assertRaises(HuntExit):
+            self.session._ensure_running()
+        self.task.foreground = True
+        with patch.object(nav_module, "uses_foreground_navigation", return_value=True), \
+                patch.object(nav_module, "release_navigation_key") as release:
+            self.session._ensure_running()
+        release.assert_called_once_with("w", owner=self.task)
+        self.assertEqual(self.session._down_keys, set())
+
     def test_activity_keys_clamps_walk_durations_and_rejects_combos(self):
         self.task.on_sleep = None
         self.session.activity_keys(("w",), 99.0, self.session.check_input)
@@ -380,11 +417,21 @@ class TestStreetSession(unittest.TestCase):
         self.assertEqual(self.session._down_buttons, set())
         self.assertEqual(self.session._down_keys, set())
 
-    def test_foreground_ready_releases_stale_held_keys(self):
+    def test_foreground_recovery_releases_stale_held_keys(self):
         self.session._down_keys.add("a")
-        self.session._on_foreground_ready()
+        self.task.foreground = False
+        with self.assertRaises(HuntExit):
+            self.session._ensure_running()
+        self.task.foreground = True
+        self.session._ensure_running()
         self.assertIn(("key_up", "a"), self.task.events)
         self.assertEqual(self.session._down_keys, set())
+
+    def test_normal_guard_does_not_release_freshly_held_key(self):
+        self.session._down_keys.add("w")
+        self.session._ensure_running()
+        self.assertNotIn(("key_up", "w"), self.task.events)
+        self.assertEqual(self.session._down_keys, {"w"})
 
     def test_unusable_frame_geometry_stops_session(self):
         self.task.frame = np.zeros((300, 400, 3), dtype=np.uint8)
