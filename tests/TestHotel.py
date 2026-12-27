@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import json
 import unittest
 from unittest.mock import Mock, call, patch
 from pathlib import Path
@@ -168,6 +169,18 @@ def card_view(title="催化剂选择", *, selected=False, tooltip=False):
         texts=texts,
         frame=frame,
     )
+
+
+def policy_card_view(title, rows, *, selected=False):
+    """A scripted card page with the three OCR bands consumed by CardPolicy."""
+    view = card_view(title, selected=selected)
+    for top, bottom in ((265, 305), (264, 325), (420, 492)):
+        words = []
+        for text, x, y in rows.get(top, ()):
+            width, height = 40, 20
+            words.append(OcrWord(text, round(x - width / 2), round(y - height / 2), width, height))
+        view.locs[(205, top, 1075, bottom)] = tuple(words)
+    return view
 
 
 def bonus_modal_view(*, single=True, double=True, abandon=True, stamina=None):
@@ -1138,6 +1151,27 @@ class TestHotelVision(unittest.TestCase):
         self.assertEqual(result("战斗失败"), "defeat")
         self.assertEqual(result("住宿中止"), "aborted")
         self.assertIsNone(result("选择一扇门"))
+        # A victory can skip the centred banner and land directly on a
+        # post-battle card-selection page; the result box may read a counter
+        # such as "1/3" there.
+        for title in ("催化剂选择", "礼宾卡选择", "纪念品选择"):
+            self.assertEqual(
+                vision.battle_result(StubView(texts={
+                    vision.BATTLE_RESULT: "1/3", vision.ROOM_TITLE: title,
+                })),
+                "victory",
+                title,
+            )
+        # Explicit failure banners still win over a card-selection title.
+        self.assertEqual(
+            vision.battle_result(StubView(texts={
+                vision.BATTLE_RESULT: "战斗失败", vision.ROOM_TITLE: "催化剂选择",
+            })),
+            "defeat",
+        )
+        self.assertIsNone(
+            vision.battle_result(StubView(texts={vision.ROOM_TITLE: "选择一扇门"})),
+        )
 
     def _door_template_frame(self):
         path = Path(__file__).resolve().parent / "images" / "hotel_door_36.png"
@@ -2551,6 +2585,55 @@ class TestHotelEngine(unittest.TestCase):
             result = engine.run()
         self.assertFalse(result.ok)
         self.assertIn("与已确认进度不符", result.message)
+        self.assertIn(
+            f"连续 {hotel_engine.ROOM_MISMATCH_FRAMES} 帧", result.message,
+        )
+        self.assertEqual([a for a in session.actions if a[0] == "turn"], [("turn", "right")])
+
+    def test_transient_conflicting_room_counter_waits_and_recovers(self):
+        session = FakeSession()
+        state = {"after_turn": 0, "actions_in_wait": None, "actions_after_wait": None}
+
+        def reader(frame):
+            if not any(a[0] == "turn" for a in session.actions):
+                return room_view(2, 3, "I", doors=())
+            state["after_turn"] += 1
+            if state["after_turn"] == 1:
+                state["actions_in_wait"] = len(session.actions)
+                return room_view(1, 3, "I", doors=())
+            if state["after_turn"] == 2:
+                return room_view(1, 3, "I", doors=())
+            if state["after_turn"] == 3:
+                state["actions_after_wait"] = len(session.actions)
+                return room_view(2, 3, "I", doors=())
+            return StubView(texts={vision.MODAL_TITLE: "客房寻珍"})
+
+        engine = HotelEngine(session, reader=reader, hit_factory=lambda f: None)
+        with patch.object(hotel_engine, "turn_view", side_effect=self.fake_turn):
+            result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertIn("客房寻珍", result.message)
+        self.assertNotIn("与已确认进度不符", result.message)
+        self.assertEqual(state["actions_in_wait"], state["actions_after_wait"])
+
+    def test_unreadable_frames_after_room_conflict_timeout_instead_of_guessing(self):
+        session = FakeSession()
+        state = {"after_turn": 0}
+
+        def reader(frame):
+            if not any(a[0] == "turn" for a in session.actions):
+                return room_view(2, 3, "I", doors=())
+            state["after_turn"] += 1
+            if state["after_turn"] == 1:
+                return room_view(1, 3, "I", doors=())
+            return StubView(texts={})
+
+        engine = HotelEngine(session, reader=reader, hit_factory=lambda f: None)
+        with patch.object(hotel_engine, "turn_view", side_effect=self.fake_turn):
+            result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertIn("与已确认进度不符后", result.message)
+        self.assertIn("未能再次确认", result.message)
         self.assertEqual([a for a in session.actions if a[0] == "turn"], [("turn", "right")])
 
     def test_special_page_stops_before_any_input_and_saves_frame(self):
@@ -4341,6 +4424,78 @@ class TestHotelEngine(unittest.TestCase):
         self.assertEqual(session.actions.count(("press", "2")), 3)
         self.assertEqual(session.actions.count(("press", "f")), 1)
 
+    def test_engine_uses_scored_keys_and_credits_only_verified_card_changes(self):
+        from src.hotel.card_policy import CardPolicy, POLICY_PATH
+
+        policy = CardPolicy(json.loads(POLICY_PATH.read_text(encoding="utf-8")))
+        party = [SimpleNamespace(char_id=s, hit=True) for s in ("ashley", "alf", "feys", "grimm")]
+        self.assertFalse(policy.observe_party(party))
+        self.assertTrue(policy.observe_party(party))
+        session = FakeSession()
+        snapshots = []
+        baseline = []
+        card_rows = {
+            264: [("Lv1>Lv2", 331, 281), ("Lv1>Lv2", 640, 281), ("Lv2>Lv3", 949, 281),
+                  ("沸腾矾", 331, 305), ("透绿柱", 640, 304), ("斜长晶", 949, 305)],
+            420: [("高频", 901, 443), ("直伤", 999, 443), ("低频", 283, 473),
+                  ("直伤", 381, 473), ("持续", 592, 473), ("直伤", 690, 474)],
+        }
+        gift_rows = {265: [("火海流淌", 344, 285), ("火中锻剑", 643, 285), ("独舞之人", 941, 285)]}
+
+        def reader(frame):
+            presses = [key for kind, key in session.actions if kind == "press"]
+            confirms = presses.count("f")
+            chosen = presses.count("1")
+            if confirms == 0:
+                if chosen >= 1 and not baseline:
+                    # choose() already records upgrades that were visibly held
+                    # before the choice. F itself must not raise this baseline.
+                    baseline.append(dict(policy.buffs))
+                return policy_card_view("催化剂选择", card_rows, selected=chosen >= 1)
+            if confirms == 1:
+                snapshots.append(dict(policy.buffs))
+                return policy_card_view("礼宾卡选择", gift_rows, selected=chosen >= 2)
+            return StubView(texts={vision.ROOM_TITLE: "城中漫游", vision.HOME_TRANSITION: "重归白银城"})
+
+        engine = HotelEngine(session, mode="lowest", reader=reader)
+        engine._card_policy = policy
+        engine._exit_clicked_at = 0.0
+        result = engine.run()
+        self.assertTrue(result.ok, f"{result.message} actions={session.actions} logs={session.logs}")
+        # With the recognized real party the score picks column 1 for both
+        # pages; a fixed middle fallback would have produced two presses of 2.
+        self.assertEqual([key for kind, key in session.actions if kind == "press"], ["1", "f", "1", "f"])
+        # F alone did not credit the first choice; the different verified card
+        # title did. The second choice stays pending until another recognized page.
+        self.assertEqual(len(baseline), 1)
+        self.assertEqual(snapshots[0], baseline[0])
+        self.assertEqual(policy.buffs[("cards", "10009")], 2)
+        self.assertEqual(policy.buffs[("gift", "150101")], 1)
+        self.assertIsNone(policy._confirmed)
+        self.assertIsNone(policy._confirmed)
+
+    def test_engine_middle_fallback_with_unreadable_policy_page_records_nothing(self):
+        from src.hotel.card_policy import CardPolicy
+
+        policy = CardPolicy()
+        session = FakeSession()
+
+        def reader(frame):
+            confirms = sum(1 for action in session.actions if action == ("press", "f"))
+            if confirms:
+                return home_view()
+            selects = sum(1 for action in session.actions if action == ("press", "2"))
+            return card_view("催化剂选择", selected=selects >= 1)
+
+        engine = HotelEngine(session, mode="lowest", reader=reader)
+        engine._card_policy = policy
+        engine._exit_clicked_at = 0.0
+        result = engine.run()
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual([key for kind, key in session.actions if kind == "press"], ["2", "f"])
+        self.assertEqual(policy.buffs, {})
+        self.assertIsNone(policy._confirmed)
+
     def test_souvenir_selection_uses_number_key_then_confirms(self):
         session = FakeSession()
 
@@ -5628,6 +5783,47 @@ class TestHotelCombat(unittest.TestCase):
         self.assertEqual(session.actions, [
             ("down", "left"),
             ("up", "left"),
+            ("down", "left"),
+            ("up", "left"),
+        ])
+
+    def test_post_battle_card_selection_counts_as_victory_and_releases_left(self):
+        def reader(frame):
+            texts = {}
+            if frame.get("result"):
+                texts[vision.BATTLE_RESULT] = frame["result"]
+            if frame.get("title"):
+                texts[vision.ROOM_TITLE] = frame["title"]
+            return StubView(texts=texts)
+
+        frames = [
+            {"hud": True, "locked": True},
+            {"hud": True, "locked": True},
+        ] + [
+            {"hud": False, "result": "1/3", "title": "催化剂选择"}
+            for _ in range(10)
+        ]
+        outcome, session = self._run(frames, reader=reader)
+        self.assertTrue(outcome.ok, outcome.message)
+        self.assertEqual(outcome.message, "战斗胜利。")
+        self.assertEqual(outcome.result, "victory")
+        self.assertEqual(session.actions, [
+            ("down", "left"),
+            ("up", "left"),
+        ])
+
+    def test_unrecognised_page_after_hud_disappears_still_times_out(self):
+        def reader(frame):
+            return StubView(texts={vision.ROOM_TITLE: "选择一扇门"})
+
+        frames = [
+            {"hud": True, "locked": True},
+            {"hud": True, "locked": True},
+        ] + [{"hud": False}]
+        outcome, session = self._run(frames, reader=reader)
+        self.assertFalse(outcome.ok)
+        self.assertIn("未确认战斗胜利", outcome.message)
+        self.assertEqual(session.actions, [
             ("down", "left"),
             ("up", "left"),
         ])

@@ -127,7 +127,9 @@ REGISTER_DIFFICULTY = (1430, 132, 1565, 174)
 REGISTER_BUTTON = (1539, 953, 1742, 1026)
 REGISTER_BUTTON_WINGS = ((1510, 970, 1575, 1006), (1700, 970, 1765, 1006))
 REGISTER_UNLOCK_NOTICE = (1430, 965, 1860, 1015)
-ROOM_HUD = (30, 108, 395, 281)
+# Keep x=0: starting at x=30 clipped the left half of glyphs such as "8",
+# which OCR then consistently misread as "3" ("8/12" -> "3/12") in the room HUD.
+ROOM_HUD = (0, 108, 395, 281)
 ROOM_HUD_LINE = (28, 235, 410, 280)
 ROOM_HUD_TIGHT = (30, 240, 290, 275)
 ROOM_HUD_MID = (50, 238, 370, 276)
@@ -324,12 +326,13 @@ class FrameView:
     _valid = valid
 
     def locate(
-        self, box, *, scale: int | None = None, threshold: float = .80,
+        self, box, *, scale: float | None = None, threshold: float = .80,
     ) -> tuple[OcrWord, ...]:
         if not self._valid():
             return ()
         l, t, r, b = (int(v) for v in box)
-        scale = self.door_scale if scale is None else int(scale)
+        # 卡的读牌沿用上游小数倍率（催化剂 1.75x）；其它调用方的整数倍率不变。
+        scale = float(self.door_scale if scale is None else scale)
         threshold = float(threshold)
         key = (l, t, r, b, scale, threshold)
         if key in self._cache:
@@ -970,6 +973,24 @@ def fifth_room_waypoint(view: FrameView) -> tuple[int, int] | None:
 
 SHOP_PURCHASE_LABEL = "商店：按 MAA 顺序购买后离店"
 SHOP_EXIT_LABEL = "商店：购买流程完成后按 Esc 离店"
+SHOP_ENTRY_LABEL = "商店：补给商店 NPC 交互提示为 F，进入按 MAA 顺序购买"
+
+
+def shop_entry_prompt(view: FrameView) -> str | None:
+    """Recognise the world-space F prompt for the merchant, not just the modal.
+
+    The shop room title only exists after the entry interaction.  Approaching
+    the merchant in-world shows ``F 购买`` (the heal point shares the crest but
+    shows ``恢复生命值``).  Only return an action for an F prompt whose exact
+    text is a shop entry verb; other F prompts (heal, battle, ...) return None.
+    """
+    key = view.text(INTERACTION_KEY, scale=view.text_scale)
+    if key != "F":
+        return None
+    prompt = view.text(INTERACTION, scale=view.text_scale)
+    if prompt != "购买":
+        return None
+    return HotelAction("press", f"{SHOP_ENTRY_LABEL}（{prompt}）", key="f")
 
 
 def shop_action(view: FrameView) -> HotelAction | None:
@@ -1318,7 +1339,13 @@ def entry_action(
 
 
 def battle_result(view: FrameView) -> str | None:
-    """Return the positive battle outcome shown on the centred result banner."""
+    """Return the battle outcome shown by the result banner or a reward page.
+
+    After a normal victory the game may skip the centred result banner and go
+    straight to post-battle card selection.  Recognising the card-selection
+    pages as a victory lets the combat driver release input and hand control
+    back to the main loop, which handles the selection itself.
+    """
     text = view.text(BATTLE_RESULT, scale=view.text_scale)
     if "战斗胜利" in text:
         return "victory"
@@ -1326,6 +1353,8 @@ def battle_result(view: FrameView) -> str | None:
         return "defeat"
     if "住宿中止" in text:
         return "aborted"
+    if view.text(ROOM_TITLE, scale=view.text_scale) in _CARD_TITLES:
+        return "victory"
     return None
 
 

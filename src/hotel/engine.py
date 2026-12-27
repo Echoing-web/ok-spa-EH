@@ -105,6 +105,7 @@ PAID_REWARD_VERIFY_SECONDS = 8.0
 MAX_SETTLEMENT_PRESSES = 3
 MAX_EXIT_CLICKS = 3
 MAX_SHOP_EXITS = 3
+MAX_SHOP_ENTRY_PRESSES = 3
 # H2 maximum-rooms quota: once the configured number of rooms has been
 # cleared, never start another fight or pick another door; only save and leave
 # through the pause menu's 「保留进度」 from a positively confirmed post-battle
@@ -130,6 +131,12 @@ HOME_CONFIRM_FRAMES = 2
 TEAM_SETUP_TIMEOUT_SECONDS = 4.0
 LEVEL_SWITCH_TIMEOUT_SECONDS = 6.0
 TIER_MISMATCH_FRAMES = 3
+# A single OCR frame can misread or truncate the room HUD counter.  Only
+# consecutive conflicting readings should stop the run; unreadable
+# frames after a conflict wait a short bounded window instead of falling
+# through to other actions or counting as unknown input.
+ROOM_MISMATCH_FRAMES = 3
+ROOM_MISMATCH_TIMEOUT_SECONDS = 2.0
 # When the task is started in the middle of a run, give the small top-left HUD
 # a short window to produce a clear level name and difficulty.  Never guess
 # those values from the lobby settings when adopting an in-progress room.
@@ -370,6 +377,9 @@ class HotelEngine:
         self._pending_card_title = None
         self._card_tooltip_at = None
         self._card_tooltip_clicks = 0
+        self._card_policy = None
+        self._card_policy_error = None
+        self._card_policy_last_note = None
         self._reshape_pressed_at = None
         self._reshape_presses = 0
         self._settlement_pressed_at = None
@@ -387,6 +397,8 @@ class HotelEngine:
         self._exit_clicks = 0
         self._shop_exit_at = None
         self._shop_exits = 0
+        self._shop_entry_at = None
+        self._shop_entry_presses = 0
         self._shop_entry_frame = None
         self._home_frames = 0
         self._team_tab_at = None
@@ -396,6 +408,9 @@ class HotelEngine:
         self._tier_mismatch = None
         self._tier_mismatch_frames = 0
         self._tier_mismatch_room = None
+        self._room_mismatch = None
+        self._room_mismatch_frames = 0
+        self._room_mismatch_at = None
         # Once the difficulty has been chosen at registration or confirmed
         # from the in-room HUD at takeover, later room frames must not keep
         # OCRing the tiny tier glyph.  It is frequently covered by a door
@@ -489,6 +504,9 @@ class HotelEngine:
         self._tier_mismatch = None
         self._tier_mismatch_frames = 0
         self._tier_mismatch_room = None
+        self._room_mismatch = None
+        self._room_mismatch_frames = 0
+        self._room_mismatch_at = None
         self._tier_missing_since = None
         self._resume_since = None
         self._home_frames = 0
@@ -541,6 +559,8 @@ class HotelEngine:
         self._unstable = 0
         self._reset_approach()
         self._reset_card()
+        if self._card_policy is not None:
+            self._card_policy.reset_stay()
         self._reset_abort_state()
 
     def _abort_complete_message(self) -> str:
@@ -1298,9 +1318,14 @@ class HotelEngine:
                 self._abort_exit_at = now
                 self._abort_exit_clicks += 1
         elif kind == "press":
+            if action.label.startswith(vision.SHOP_ENTRY_LABEL):
+                self._shop_entry_at = now
+                self._shop_entry_presses += 1
             if self._pending_card_title is not None:
                 if action.key == "f":
                     self._card_confirm_at = now
+                    if self._card_policy is not None:
+                        self._card_policy.confirm()
                 else:
                     if self._card_select_started_at is None:
                         self._card_select_started_at = now
@@ -1360,6 +1385,8 @@ class HotelEngine:
 
         frame = self._shop_entry_frame
         self._shop_entry_frame = None
+        self._shop_entry_at = None
+        self._shop_entry_presses = 0
         _slot, carry = shop.resolve_carry(frame)
         for point in shop.COURTESY_SLOTS:
             self.session.click(*point)
@@ -1470,6 +1497,17 @@ class HotelEngine:
                 if stop:
                     self._walk_stop_frame = frame
                     return ("stop", stop)
+                if (
+                    not final and not bypass and not back and not hourglass
+                    and self._approach_supply
+                ):
+                    entry = vision.shop_entry_prompt(view)
+                    if entry is not None:
+                        # The merchant is in-world before the shop modal exists.
+                        # Stop holding W on the very frame its F prompt is read,
+                        # otherwise forward momentum carries the player past it.
+                        self._walk_stop_frame = frame
+                        return ("shop_prompt", entry)
                 if vision.reshape_page(view):
                     if bypass:
                         self._walk_stop_frame = frame
@@ -1720,6 +1758,8 @@ class HotelEngine:
                 return None
             if kind == "settlement":
                 return self._press_settlement_from_walk(value)
+            if kind == "shop_prompt":
+                return self._press_shop_entry_from_walk(value)
             if kind == "room":
                 self._observe_room(value)
         self.session.sleep(ACTION_POLL_SECONDS)
@@ -1747,6 +1787,22 @@ class HotelEngine:
             f"奔跑途中识别到「{self._final_target_name(stage)}」交互提示，"
             "立即松开前进并按 F"
         )
+        return self._execute(action)
+
+    def _press_shop_entry_from_walk(self, action: HotelAction) -> HotelResult | None:
+        """Press F once the in-world merchant prompt is seen during approach."""
+        now = self.clock()
+        if self._shop_entry_at is not None and now - self._shop_entry_at < RETRY_SECONDS:
+            self._known_wait = True
+            self.session.sleep(ACTION_POLL_SECONDS)
+            return None
+        if self._shop_entry_presses >= MAX_SHOP_ENTRY_PRESSES:
+            return self._stop(
+                f"补给商店 NPC 的 F 交互提示已按 {MAX_SHOP_ENTRY_PRESSES} 次仍未打开商店，"
+                "已停止并保留当前画面。",
+                self._walk_stop_frame,
+            )
+        self._log("靠近补给商店途中读到 NPC「F 交互提示」，已松开前进并立即按 F 打开商店")
         return self._execute(action)
 
     def _perform_back_walk(self, back_key: str | None = None) -> HotelResult | None:
@@ -1810,6 +1866,8 @@ class HotelEngine:
         self._supply_bypass_walks = 0
         self._supply_bypass_frame = None
         self._shop_scan_started_at = None
+        self._shop_entry_at = None
+        self._shop_entry_presses = 0
         self._hourglass_room = None
         self._hourglass_since = None
         self._final_cleared_room = None
@@ -1866,7 +1924,33 @@ class HotelEngine:
         self._log(f"已确认房间 {room[0]}/{room[1]}")
         return True
 
-    def _reset_card(self):
+    def _clear_room_conflict(self):
+        self._room_mismatch = None
+        self._room_mismatch_frames = 0
+        self._room_mismatch_at = None
+
+    def _confirm_room_conflict(
+        self, room: tuple[int, int], now: float,
+    ) -> HotelAction | None:
+        """Wait for repeated conflicting room HUD readings before stopping."""
+        if self._room_mismatch_at is None:
+            self._room_mismatch_at = now
+        self._room_mismatch = room
+        self._room_mismatch_frames += 1
+        if self._room_mismatch_frames < ROOM_MISMATCH_FRAMES:
+            self._known_wait = True
+            return None
+        previous = self.last_progress
+        if previous is None:
+            return HotelAction("stop", "房号或总数与已确认进度不符，未继续输入。")
+        return HotelAction(
+            "stop",
+            f"房号或总数连续 {self._room_mismatch_frames} 帧与已确认进度不符"
+            f"（已确认 {previous[0]}/{previous[1]}，当前读到 {room[0]}/{room[1]}），"
+            "未继续输入。",
+        )
+
+    def _reset_card(self, *, verified_change: bool = False):
         self._card_page = None
         self._card_select_at = None
         self._card_select_started_at = None
@@ -1874,6 +1958,70 @@ class HotelEngine:
         self._pending_card_title = None
         self._card_tooltip_at = None
         self._card_tooltip_clicks = 0
+        self._card_policy_last_note = None
+        if getattr(self, "_card_policy", None) is not None:
+            # 确认键之后必须先看到另一张已识别页面，才把这次选择记为本局词条。
+            # 空标题的过渡帧只清页面状态，保留待验证的选择，不把按键当到账。
+            self._card_policy.leave_selection_page(verified_change=verified_change)
+
+    def _card_policy_or_none(self):
+        if self._card_policy_error is not None:
+            return None
+        if self._card_policy is None:
+            try:
+                from .card_policy import CardPolicy
+                self._card_policy = CardPolicy()
+            except Exception as exc:
+                self._card_policy_error = f"{type(exc).__name__}: {exc}"
+                self._log(f"礼宾卡/催化剂自动评分不可用，沿用原默认按键：{self._card_policy_error}")
+                return None
+        return self._card_policy
+
+    def _observe_card_team(self, frame, now: float):
+        policy = self._card_policy_or_none()
+        if policy is None or policy.team_signature is not None:
+            return
+        had_team = policy.team_signature is not None
+        try:
+            policy.observe_party_frame(frame, now)
+        except Exception as exc:
+            self._log(f"礼宾卡评分队伍读取异常，忽略本帧：{type(exc).__name__}: {exc}")
+            return
+        if not had_team and policy.team_signature is not None:
+            self._log(f"礼宾卡评分：轮盘队伍已连续两帧确认 {policy.team_signature}")
+
+    def _card_pick_action(self, title: str, view: FrameView, now: float) -> HotelAction | None:
+        """用数据驱动评分决定 1/2/3；读不全或没有正分时沿用中间键。
+
+        原始点击时序、输入所有权与确认键仍全部由既有选卡状态机处理。
+        """
+        from .card_policy import CARD_STAGE_BY_TITLE, offers_for_view
+
+        stage = CARD_STAGE_BY_TITLE.get(title)
+        policy = self._card_policy_or_none()
+        if stage is None or policy is None:
+            return None
+        note = None
+        choice = None
+        try:
+            offers = offers_for_view(stage, view, policy.data)
+            choice = policy.choose(stage, offers)
+            if offers is None:
+                note = f"{title}：三张牌的名称/等级/徽章未全部可靠识别，沿用中间卡，不记录词条"
+            elif choice is None:
+                note = f"{title}：三张牌均未达到正分阈值，沿用中间卡，不记录词条"
+        except Exception as exc:
+            note = f"{title}：自动评分异常，沿用中间卡：{type(exc).__name__}: {exc}"
+        if note is not None and note != self._card_policy_last_note:
+            self._log(note)
+            self._card_policy_last_note = note
+        if choice is None:
+            return None
+        return HotelAction(
+            "press",
+            f"{title}：按 {choice.index + 1} 选择 {choice.offer.name}（{choice.reason}）",
+            key=str(choice.index + 1),
+        )
 
     def _reshape_step(self, view: FrameView, now: float) -> HotelAction | None:
         action = vision.reshape_action(view)
@@ -1894,9 +2042,14 @@ class HotelEngine:
         title = view.text(vision.ROOM_TITLE, scale=view.text_scale)
         if action is None:
             if title not in vision._CARD_TITLES and self._card_page is not None:
-                self._reset_card()
+                # 房间/结算等页面有可读标题才算换页；瞬时空帧不能确认选卡到账。
+                self._reset_card(verified_change=bool(title.strip()))
             return None
         if title != self._card_page:
+            if self._card_confirm_at is not None and self._card_policy is not None:
+                # 两张不同类型的选卡页直接相接时，标题变化就是上一张已离开的证据。
+                self._card_policy.leave_selection_page(verified_change=True)
+                self._card_policy_last_note = None
             self._card_page = title
             self._card_select_at = None
             self._card_select_started_at = None
@@ -1914,6 +2067,7 @@ class HotelEngine:
                 return None
             return action
         if action.key != "f":
+            new_page_after_confirm = self._card_confirm_at is not None
             if self._card_confirm_at is not None:
                 # Confirming a card can reveal another card with the same title
                 # (for example a talent that grants several picks).  The new
@@ -1924,6 +2078,12 @@ class HotelEngine:
                 self._card_select_started_at = None
                 self._card_tooltip_at = None
                 self._card_tooltip_clicks = 0
+                # 同一个标题可能连续出现（一张天赋给多次选牌）。确认键
+                # 生效后新页的棋子初始均未点亮，不能沿用上一页的评分。
+                policy = self._card_policy
+                if policy is not None:
+                    self._card_policy_last_note = None
+                    policy.leave_selection_page(verified_change=new_page_after_confirm)
             if self._card_select_started_at is not None:
                 if now - self._card_select_started_at >= CARD_SELECT_TIMEOUT_SECONDS:
                     return HotelAction(
@@ -1934,7 +2094,8 @@ class HotelEngine:
                     self._known_wait = True
                     return None
             self._pending_card_title = title
-            return action
+            pick = self._card_pick_action(title, view, now)
+            return pick if pick is not None else action
         if self._card_confirm_at is not None:
             if now - self._card_confirm_at >= CARD_CONFIRM_TIMEOUT_SECONDS:
                 return HotelAction(
@@ -2198,6 +2359,8 @@ class HotelEngine:
         card = self._card_step(view, now)
         if card is not None:
             return card
+        if self._card_page is None:
+            self._observe_card_team(frame, now)
 
         reshape = self._reshape_step(view, now)
         if reshape is not None:
@@ -2232,6 +2395,24 @@ class HotelEngine:
                 and now - self._shop_exit_at >= RETRY_SECONDS):
             self._shop_exit_at = None
             self._shop_exits = 0
+        if self._approach_supply and self._shop_entry_presses:
+            if (self._shop_entry_at is not None
+                    and now - self._shop_entry_at < RETRY_SECONDS):
+                # After pressing F, leave the modal time to paint.  Waiting here
+                # also stops the approach from pressing F again too early.
+                self._known_wait = True
+                return None
+            self._shop_entry_at = None
+        if self._approach_supply:
+            entry = vision.shop_entry_prompt(view)
+            if entry is not None:
+                if self._shop_entry_presses >= MAX_SHOP_ENTRY_PRESSES:
+                    return HotelAction(
+                        "stop",
+                        f"补给商店 NPC 的 F 交互提示已按 {MAX_SHOP_ENTRY_PRESSES} 次仍未打开商店，"
+                        "已停止并保留当前画面。",
+                    )
+                return entry
         if self._supply_bypass_frame is not None:
             frame_after_bypass = view.frame is self._supply_bypass_frame
             self._supply_bypass_frame = None
@@ -2343,6 +2524,32 @@ class HotelEngine:
         room, tier = room_evidence(
             view, expected=self.expected_tier, include_tier=needs_tier,
         )
+        if (
+            room is None
+            and self._exit_clicked_at is None
+            and self._room_mismatch is not None
+        ):
+            # After one conflicting read, keep the pending confirmation alive
+            # across unreadable frames instead of sliding into unknown-frame
+            # counting or sending other input.  Bound the unreadable window.
+            if (
+                self._room_mismatch_at is not None
+                and now - self._room_mismatch_at >= ROOM_MISMATCH_TIMEOUT_SECONDS
+            ):
+                previous = self.last_progress
+                if previous is not None:
+                    message = (
+                        "房间进度读数与已确认进度不符后 "
+                        f"{ROOM_MISMATCH_TIMEOUT_SECONDS:g} 秒内未能再次确认"
+                        f"（已确认 {previous[0]}/{previous[1]}，最近读到 "
+                        f"{self._room_mismatch[0]}/{self._room_mismatch[1]}），"
+                        "未继续输入。"
+                    )
+                else:
+                    message = "房号或总数与已确认进度不符，未继续输入。"
+                return HotelAction("stop", message)
+            self._known_wait = True
+            return None
         if room is not None:
             # After clicking Exit the settlement animation can still expose a
             # stale room HUD for a frame.  It must not be mistaken for a new
@@ -2350,7 +2557,11 @@ class HotelEngine:
             if self._exit_clicked_at is not None:
                 return None
             if not self._observe_room(room):
-                return HotelAction("stop", "房号或总数与已确认进度不符，未继续输入。")
+                conflict = self._confirm_room_conflict(room, now)
+                if conflict is not None:
+                    return conflict
+                return None
+            self._clear_room_conflict()
             if self.resume and not self.resumed and not self.register_sent:
                 if self._resume_since is None:
                     self._resume_since = now
