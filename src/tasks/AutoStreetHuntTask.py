@@ -170,9 +170,8 @@ class AutoStreetHuntTask(ForegroundGuard, MyBaseTask):
             )
             if dev_trial and not profile.verified:
                 logger.warning(
-                    "自动刷狼人正在开发版中尝试未验证的分辨率档 %s；"
-                    "模板与流程可能不适配，遇到未知画面仍会停止，不代表已完成真机适配。",
-                    profile.name,
+                    f"自动刷狼人正在开发版中尝试未验证的分辨率档 {profile.name}；"
+                    "模板与流程可能不适配，遇到未知画面仍会停止，不代表已完成真机适配。"
                 )
             vision = StreetVision(profile, task=self)
             if settings.claim_rewards:

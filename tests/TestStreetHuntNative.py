@@ -123,6 +123,55 @@ def _run_task(frame):
     return task, result
 
 
+class TestStreetHuntDevTrial(unittest.TestCase):
+    """Dev opt-in must not turn the task's own unverified-profile warning into a crash."""
+
+    def test_single_arg_warning_path_reaches_the_flow(self):
+        import src.tasks.AutoStreetHuntTask as task_module
+
+        class SingleArgLogger:
+            # ok.util.Logger.warning(self, message) accepts exactly one argument.
+            def warning(self, message):
+                self.warnings.append(message)
+
+            def exception(self, exc):
+                self.exceptions.append(exc)
+
+        logger = SingleArgLogger()
+        logger.warnings = []
+        logger.exceptions = []
+        task = StubStreetTask(np.zeros((1080, 1920, 3), dtype=np.uint8))
+        task.config = {"Claim Rewards": False}
+        entered = []
+
+        class DummyFlow:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def run(self):
+                entered.append(True)
+                raise HuntExit("测试在进入流程后停止。")
+
+        with (
+            mock.patch("src.config.version", "dev"),
+            mock.patch.object(task_module, "logger", logger),
+            mock.patch.object(task_module, "StreetVision", return_value=object()),
+            mock.patch.object(task_module, "StreetNavigator", return_value=object()),
+            mock.patch.object(task_module, "StreetCombat", return_value=object()),
+            mock.patch.object(task_module, "StreetHuntFlow", DummyFlow),
+        ):
+            result = task_module.AutoStreetHuntTask.run(task)
+
+        self.assertFalse(result)
+        self.assertEqual(entered, [True])
+        self.assertEqual(logger.exceptions, [])
+        self.assertEqual(len(logger.warnings), 1)
+        self.assertIn("1920x1080", logger.warnings[0])
+        self.assertIn("未验证", logger.warnings[0])
+        self.assertNotIn("TypeError", task.last_error or "")
+        self.assertIn("测试在进入流程后停止", task.last_error)
+
+
 class TestStreetHuntNativeGate(unittest.TestCase):
     def test_shipped_assets_are_cropped_templates_with_no_native_full_frame(self):
         cal = load_calibration()
