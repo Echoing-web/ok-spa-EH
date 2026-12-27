@@ -161,6 +161,17 @@ class StreetHuntFlow:
                     if self._catch(frame):
                         return "caught"
                     continue
+                if (self.vision.can_expose(frame)
+                        or self.vision.watching(frame) == street_vision.LOCK):
+                    if self._catch(frame):
+                        return "caught"
+                    continue
+                # A visible patrol marker is a route toward the target, not
+                # something to look at only after the red ring appears.  Walk
+                # it down first; the alarm/red ring means hand over to _catch.
+                if self.vision.marker(frame) is not None:
+                    if self._approach_marker(deadline):
+                        continue
                 self._sweep()
             else:
                 # Unknown/menu/map pages receive no input; just wait.
@@ -227,6 +238,27 @@ class StreetHuntFlow:
         return self._fight()
 
     def _walk_marker(self):
+        from .marker_walk import ARRIVED
+
+        result = self._follow_marker(float(self.settings.expose_seconds))
+        if result != ARRIVED:
+            raise HuntExit(WALK_FAILED_MESSAGE)
+
+    def _approach_marker(self, deadline) -> bool:
+        """Walk toward the visible patrol marker within the search window.
+
+        The red ring is the cue to switch to the close-range chase; a walking
+        stop (blocked, lost or timeout) simply returns to normal searching so
+        the task still reports a skipped patrol instead of failing the run.
+        """
+        from .marker_walk import ARRIVED
+
+        remaining = float(deadline) - self._now()
+        if remaining <= 0:
+            return False
+        return self._follow_marker(remaining, stop_on_alarm=True) == ARRIVED
+
+    def _follow_marker(self, total, *, stop_on_alarm=False):
         from .marker_vision import PATROL
         from .marker_walk import ARRIVED, Eyes, Limits, Walker, walk_to
 
@@ -238,18 +270,17 @@ class StreetHuntFlow:
             picture = getattr(sight, "picture", None)
             if picture is None:
                 return False
-            ring = street_vision.read_ring(picture)
+            ring = self.vision.ring(picture)
             return bool(
-                street_vision.can_expose(picture)
-                or street_vision.watching(picture) == street_vision.LOCK
+                (stop_on_alarm and self.vision.alarmed(picture))
+                or self.vision.can_expose(picture)
+                or self.vision.watching(picture) == street_vision.LOCK
                 or (ring is not None and ring.reach == street_vision.BESIDE)
             )
 
         eyes = Eyes(capture, self.task, kind=PATROL, clock=self.clock)
-        walker = Walker(Limits(total=float(self.settings.expose_seconds)))
-        result = walk_to(self.session, eyes, self._guard, walker, arrived=arrived)
-        if result != ARRIVED:
-            raise HuntExit(WALK_FAILED_MESSAGE)
+        walker = Walker(Limits(total=float(total)))
+        return walk_to(self.session, eyes, self._guard, walker, arrived=arrived)
 
     def _observe_and_expose(self, first_frame) -> bool:
         """Hold the observe button while aiming; return True when the expose prompt is seen."""

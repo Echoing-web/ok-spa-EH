@@ -8,16 +8,18 @@ from __future__ import annotations
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from src.pending_charges import PendingChargeError
 from src.street_hunt import street_vision as sv
 from src.street_hunt.claim import StreetClaim
+from src.street_hunt import marker_walk
 from src.street_hunt.flow import EXHAUSTED_REASON, StreetHuntFlow
 from src.street_hunt.model import HuntExit, HuntResult
 from src.street_hunt.settings import parse_hunt_settings
 from src.street_hunt.street_ui import SPOTS
 
-WORLD_TOKENS = ("world_plain", "alarmed", "prompt", "battle", "targeted")
+WORLD_TOKENS = ("world_plain", "world_marker", "alarmed", "prompt", "battle", "targeted")
 RED_RING = sv.Ring(sv.RED, sv.NEAR, 0.0)
 
 
@@ -113,9 +115,16 @@ class FlowSession:
         if self.mode == "world_plain":
             self.mode = "alarmed"
 
-    def activity_keys(self, keys, seconds, guard):
+    def activity_keys(self, keys, seconds, guard, release_when=None):
         guard()
         self.events.append(("activity_keys", tuple(keys), seconds))
+        if callable(release_when) and self.mode == "world_marker":
+            # Simulate the camera/key reader delivering new frames while W is
+            # held: walking into range reveals the red wanted ring.
+            self.mode = "alarmed"
+            self.clock.now += 0.05
+            release_when()
+            return
         if self.mode == "alarmed":
             self.mode = "prompt"
 
@@ -172,7 +181,7 @@ class FakeVision:
         return frame == "battle"
 
     def marker(self, frame):
-        return None
+        return SimpleNamespace(bearing=0.0, metres=21) if frame == "world_marker" else None
 
     def reference(self, frame):
         return frame
@@ -273,6 +282,34 @@ class TestStreetHuntFlow(unittest.TestCase):
         self.assertEqual(keys, [("click_mouse", "left")])
         self.assertIn("home", nav.events)
         self.assertNotIn("ensure_balance", nav.events)
+
+    def test_world_patrol_marker_walks_toward_target_before_sweeping(self):
+        """A plain-world patrol icon must start movement, not only trigger turns."""
+        flow, session, vision, nav, combat, _ = self._build(start="world_marker")
+
+        class MarkerEyes:
+            def __init__(self, capture, task, kind=None, clock=None):
+                self.capture, self.clock, self.count = capture, clock, 0
+
+            def __call__(self):
+                self.count += 1
+                picture = self.capture()
+                return marker_walk.Sight(
+                    self.clock(), self.count, 0.0, 21, picture=picture,
+                )
+
+        with patch.object(marker_walk, "Eyes", MarkerEyes):
+            result = flow.run()
+
+        self.assertEqual(result.caught, 1)
+        held = [event for event in session.events
+                if event[0] == "activity_keys" and event[1] == ("w",)]
+        self.assertGreaterEqual(len(held), 2, "must walk first, then enter close-range catch")
+        first_walk = session.events.index(held[0])
+        self.assertFalse(
+            any(event[0] == "view_turn" for event in session.events[:first_walk]),
+            "the visible marker must be approached before an idle sweep",
+        )
 
     def test_claim_disabled_by_default_declines_offer_and_never_registers(self):
         flow, session, vision, nav, combat, _ = self._build(next_mode="claim")
