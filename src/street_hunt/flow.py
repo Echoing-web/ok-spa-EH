@@ -31,6 +31,8 @@ from .model import (
 ROAM_LEG_SECONDS = (1.2, 1.5, 1.0, 1.4, 1.1)
 ROAM_STEER_DEGREES = 3.0
 ROAM_ALARM_POLL_SECONDS = 0.08
+CATCH_STEP_SECONDS = 0.5
+CATCH_STEER_LIMIT = 180
 CHASE_SECONDS = 45.0
 SWEEP_DEGREES = 12.0
 AIM_DEAD_ANGLE = 1.5
@@ -71,6 +73,7 @@ class StreetHuntFlow:
         self._paused = getattr(session, "sleep", None)
         self._roam_leg = 0
         self._roam_alarm = None
+        self._turn_checked = False
         self.balance: Optional[int] = None
 
     # -- small helpers --------------------------------------------------
@@ -82,6 +85,20 @@ class StreetHuntFlow:
 
     def _now(self) -> float:
         return float(self.clock())
+
+    def _prepare_turn(self):
+        """Measure the camera step once per visit instead of trusting the built-in guess."""
+        if self._turn_checked:
+            return
+        self._turn_checked = True
+        picture = lambda: self.vision.reference(self.session.screen())
+        self.session.calibrate_turn(picture, self._guard)
+
+    def _chase_units(self, angle):
+        """One bounded steering correction toward the red ring pointer."""
+        rate = max(float(turn_rate.TURN.value), 0.0008)
+        units = round(float(angle) * 0.75 / rate)
+        return max(-CATCH_STEER_LIMIT, min(CATCH_STEER_LIMIT, units))
 
     @property
     def _claims_enabled(self) -> bool:
@@ -148,6 +165,8 @@ class StreetHuntFlow:
 
     # -- searching at a patrol spot -------------------------------------
     def _visit(self, spot) -> str:
+        self._turn_checked = False
+        self._prepare_turn()
         deadline = self._now() + float(self.settings.search_seconds)
         while self._now() + 1e-6 < deadline:
             self._guard()
@@ -199,11 +218,11 @@ class StreetHuntFlow:
                 if self.vision.alarmed(frame):
                     self._roam_alarm = frame
                     return True
-            units = turn_rate.TURN.units(ROAM_STEER_DEGREES)
-            if units:
-                # The shared camera wrapper accepts at most one full sweep.
-                units = max(-1800, min(1800, int(units)))
-                self.session.steer_turn(units, self._guard)
+                units = turn_rate.TURN.units(ROAM_STEER_DEGREES)
+                if units:
+                    # The shared camera wrapper accepts at most one full sweep.
+                    units = max(-1800, min(1800, int(units)))
+                    self.session.steer_turn(units, self._guard)
             return False
 
         self.session.activity_keys(
@@ -220,6 +239,7 @@ class StreetHuntFlow:
     # -- approaching, observing, exposing -------------------------------
     def _catch(self, first_frame) -> bool:
         """Approach and expose the alarmed target; ``True`` when a fight was handed off."""
+        self._prepare_turn()
         deadline = self._now() + CHASE_SECONDS
         frame = first_frame
         while self._now() <= deadline:
@@ -234,17 +254,47 @@ class StreetHuntFlow:
             ring = self.vision.ring(frame)
             if ring is None or ring.color != street_vision.RED:
                 return False
-            if ring.reach == street_vision.BESIDE:
+            if ring.reach == street_vision.BESIDE or (
+                ring.reach == street_vision.NEAR
+                and (ring.angle is None or abs(ring.angle) <= AIM_DEAD_ANGLE)
+            ):
                 break
-            if ring.angle is not None and abs(ring.angle) > AIM_DEAD_ANGLE:
-                units = turn_rate.TURN.units(ring.angle)
-                if units:
-                    self.session.view_turn(units, self._guard, observing=False)
-                self.session.sleep(0.1)
-            else:
+            seen = {"frame": frame}
+            last_check = None
+
+            def approach():
+                nonlocal last_check
+                now = self._now()
+                if last_check is not None and now - last_check < ROAM_ALARM_POLL_SECONDS:
+                    return False
+                last_check = now
                 self._guard()
-                self.session.activity_keys(("w",), 0.25, self._guard)
-            frame = self.session.screen()
+                current = self.session.screen()
+                seen["frame"] = current
+                if self.vision.page(current) != PAGE_WORLD:
+                    return True
+                if (self.vision.can_expose(current)
+                        or self.vision.watching(current) == street_vision.LOCK):
+                    return True
+                current_ring = self.vision.ring(current)
+                if current_ring is None or current_ring.color != street_vision.RED:
+                    return True
+                if current_ring.reach == street_vision.BESIDE or (
+                    current_ring.reach == street_vision.NEAR
+                    and (current_ring.angle is None
+                         or abs(current_ring.angle) <= AIM_DEAD_ANGLE)
+                ):
+                    return True
+                if current_ring.angle is not None and abs(current_ring.angle) > AIM_DEAD_ANGLE:
+                    units = self._chase_units(current_ring.angle)
+                    if units:
+                        self.session.steer_turn(units, self._guard)
+                return False
+
+            self.session.activity_keys(
+                ("w",), CATCH_STEP_SECONDS, self._guard, while_held=approach,
+            )
+            frame = seen["frame"]
         if self._now() > deadline:
             return False
         self._guard()

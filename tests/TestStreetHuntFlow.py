@@ -89,6 +89,7 @@ class FlowSession:
         self.alarm_after_turns = 1
         self.turns = 0
         self.holds = []
+        self.calibrations = 0
 
     def now(self):
         return self.clock.now
@@ -121,6 +122,11 @@ class FlowSession:
 
     def steer_turn(self, units, guard):
         self._turn(units, guard, False)
+
+    def calibrate_turn(self, picture, guard):
+        guard()
+        self.calibrations += 1
+        return True
 
     def _turn(self, units, guard, observing):
         guard()
@@ -337,7 +343,7 @@ class TestStreetHuntFlow(unittest.TestCase):
         walk.assert_not_called()
         held = [event for event in session.events
                 if event[0] == "activity_keys" and event[1] == ("w",)]
-        self.assertGreaterEqual(len(held), 2, "must walk first, then enter close-range catch")
+        self.assertGreaterEqual(len(held), 1, "must walk on foot before the red ring is usable")
         first_walk = session.events.index(held[0])
         self.assertFalse(
             any(event[0] == "view_turn" for event in session.events[:first_walk]),
@@ -396,20 +402,22 @@ class TestStreetHuntFlow(unittest.TestCase):
             any(start < index < end for start, end in hold_spans) for index in turns
         ), "all roam steering must happen while W is held")
 
-    def test_red_ring_tip_turns_camera_then_walks_toward_target(self):
-        """The red ring angle steers the camera before the first chase step."""
+    def test_red_ring_tip_steers_camera_while_walking_toward_target(self):
+        """The chase starts on foot and corrects toward the red pointer with W held."""
         flow, session, vision, nav, combat, _ = self._build(start="offset_ring")
         result = flow.run()
 
         self.assertEqual(result.caught, 1)
+        self.assertEqual(session.calibrations, 1, "camera response must be measured before steering")
         turns = [event for event in session.events if event[0] == "view_turn"]
-        self.assertEqual(turns[0], ("view_turn", turn_rate.TURN.units(20.0), False))
+        expected = 20.0 * 0.75 / turn_rate.TURN.value
+        expected = max(-180, min(180, round(expected)))
+        self.assertEqual(turns[0], ("view_turn", expected, False))
         turn_index = session.events.index(turns[0])
-        first_chase_walk = next(
-            i for i, event in enumerate(session.events)
-            if event[0] == "activity_keys" and event[1] == ("w",) and i > turn_index
-        )
-        self.assertGreater(first_chase_walk, turn_index)
+        start = session.events.index(("hold_start", ("w",)))
+        end = next(i for i, event in enumerate(session.events)
+                   if event[0] == "hold_end" and event[1] == ("w",))
+        self.assertTrue(start < turn_index < end, "steering must happen while W is held")
 
     def test_claim_disabled_by_default_declines_offer_and_never_registers(self):
         flow, session, vision, nav, combat, _ = self._build(next_mode="claim")

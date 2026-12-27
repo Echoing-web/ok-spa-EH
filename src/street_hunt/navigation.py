@@ -39,7 +39,7 @@ from src.frame_geometry import (
 from src.foreground_session import ForegroundSession
 from src.task_control import task_stopped
 
-from . import street_ui
+from . import street_ui, turn_rate
 from .model import HuntExit, PAGE_UNKNOWN, PAGE_WORLD, REFERENCE_HEIGHT, REFERENCE_WIDTH
 
 STOPPED_MESSAGE = "自动刷狼人任务已停止"
@@ -276,6 +276,10 @@ class StreetSession(ForegroundSession):
             return
         guard()
         self._turn_once(units, guard)
+
+    def calibrate_turn(self, picture, guard):
+        """Measure real camera response before aiming; returns False when it cannot be measured."""
+        return turn_rate.ready(self, picture, guard, self.sleep)
 
     def view_turn(self, units, guard, observing=False):
         """Turn the camera by reference mouse units (right is positive).
