@@ -47,42 +47,55 @@ def refill_button(image):
     return bool(arms.mean() > 130 and corners.max() < 72)
 
 
-def _selected(image):
-    """Purple item on the left, gold currency on the right. Only the left is outlined."""
-    hsv = cv2.cvtColor(image[296:326, 519:747], cv2.COLOR_BGR2HSV)
-    purple = cv2.inRange(hsv[:, :85], (118, 51, 45), (161, 255, 255))
-    gold = cv2.inRange(hsv[:, -85:], (10, 54, 45), (40, 255, 255))
+def _selected(image, compact=False):
+    """Require the outlined inventory card on the left, never the currency card."""
+    if compact:
+        top, bottom = 270, 337
+        left, center, right = 548, 637, 733
+        item, money = image[294:336, 558:616], image[294:336, 656:715]
+    else:
+        top, bottom = 234, 309
+        left, center, right = 503, 630, 769
+        item, money = image[296:326, 519:604], image[296:326, 662:747]
+    purple = cv2.inRange(cv2.cvtColor(item, cv2.COLOR_BGR2HSV), (118, 51, 45), (161, 255, 255))
+    gold = cv2.inRange(cv2.cvtColor(money, cv2.COLOR_BGR2HSV), (10, 54, 45), (40, 255, 255))
     if purple.mean() < 90 or gold.mean() < 90:
         return None
-    lines = (image[234:309, :, :3].min(axis=2) > 165).mean(axis=0)
+    lines = (image[top:bottom, :, :3].min(axis=2) > 165).mean(axis=0)
 
     def edge(x):
-        return lines[x - 11:x + 12].max() > .84
+        return lines[x - 5:x + 6].max() > .84 if compact else lines[x - 11:x + 12].max() > .84
 
-    return edge(503) and edge(630) and not edge(769)
+    return edge(left) and edge(center) and not edge(right)
 
 
 @dataclass(frozen=True)
 class Offer:
     bottles: int | None = None
     confirm: tuple | None = None
+    cancel: tuple | None = None
+    balance: int | None = None
 
 
-def _single_digit(task, image):
+def _single_digit(task, image, compact=False):
     """OnnxOCR's text detector often omits a single digit on the dark stock strip."""
-    # Find the bright card lip first. The selected and unselected cards move
-    # vertically, so a fixed crop can include the border instead of the number.
-    lip = gray(image[320:341, 518:614])
-    rows = np.flatnonzero((lip > 120).mean(axis=1) > .6)
-    if len(rows) < 3:
-        return None
-    top = 322 + int(rows[-1])
-    band = image[top:top + 20, 518:614, :3]
+    if compact:
+        # The strip inside the outlined card is only 15 px high.
+        band = image[340:355, 555:631, :3]
+    else:
+        # On the larger dialog, selection moves the card vertically.
+        lip = gray(image[320:341, 518:614])
+        rows = np.flatnonzero((lip > 120).mean(axis=1) > .6)
+        if len(rows) < 3:
+            return None
+        top = 322 + int(rows[-1])
+        band = image[top:top + 20, 518:614, :3]
     y, x = np.nonzero(gray(band) >= 150)
     if not 16 <= len(x) <= 190:
         return None
     w, h = np.ptp(x) + 1, np.ptp(y) + 1
-    if not (4 <= w <= 18 and 12 <= h <= 20 and abs(int(x.min() + x.max()) - 96) <= 24):
+    if not (4 <= w <= (11 if compact else 18) and (10 if compact else 12) <= h <= 20
+            and abs(int(x.min() + x.max()) - band.shape[1]) <= (8 if compact else 24)):
         return None
     crop = np.ascontiguousarray(band[:, x.min() - 5:x.max() + 6])
     values = []
@@ -99,40 +112,67 @@ def _single_digit(task, image):
 
 
 def _offer(reader, image):
-    """Read inventory even when the game selects currency after the last bottle."""
-    header = reader.words(image, 111, 80, 528, 164, .85, 2)
-    if sum(text in ("补充精力", "精力补充") for text, _, _ in header) != 1:
+    """Use one layout throughout. A timer is never a price or a stock count."""
+    titles = [(x, y) for text, x, y in reader.words(image, 111, 80, 528, 218, .85, 2)
+              if text in ("补充精力", "精力补充")]
+    if len(titles) != 1:
         return None
-    buttons = reader.words(image, 293, 538, 983, 623, .86, 2)
-    if sum(t == "取消" and 430 <= x <= 496 for t, x, y in buttons) != 1:
+    x, y = titles[0]
+    compact = 333 <= x <= 394 and 182 <= y <= 207
+    if not compact and not (160 <= x <= 328 and 96 <= y <= 153):
         return None
-    selected = _selected(image)
+    if compact:
+        buttons = reader.words(image, 383, 480, 896, 537, .86, 3)
+        left, right, level = 525, 754, 508
+    else:
+        buttons = reader.words(image, 293, 538, 983, 623, .86, 2)
+        left, right, level = 465, 796, 580
+    dx, dy = (8, 6) if compact else (28, 18)
+    cancel = [(x, y) for t, x, y in buttons
+              if t == "取消" and abs(x - left) <= dx and abs(y - level) <= dy]
+    if len(cancel) != 1:
+        return None
+    back = cancel[0] if compact else None
+    selected = _selected(image, compact)
     if selected is None:
-        return Offer()
-    amounts = reader.words(image, 508, 326, 624, 373, .87, 3)
+        return Offer(cancel=back)
+    box = (551, 335, 634, 367) if compact else (508, 326, 624, 373)
+    amounts = reader.words(image, *box, .87, 4 if compact else 3)
     if not amounts:
-        count = _single_digit(reader.task, image)
-        if count is None:
-            return Offer()
+        count = _single_digit(reader.task, image, compact)
     elif len(amounts) == 1 and re.fullmatch(r"(0|[1-9][0-9]{0,3})", amounts[0][0]):
         count = int(amounts[0][0])
     else:
-        return Offer()
+        count = None
+    # The card can change to currency after the final bottle. Its stock is
+    # still useful for verification, never as authorization to press Confirm.
+    inspect_only = Offer(count, cancel=back)
     confirm = [(x, y) for t, x, y in buttons
-               if t == "确认" and 765 <= x <= 827 and 560 <= y <= 600]
+               if t == "确认" and abs(x - right) <= dx and abs(y - level) <= dy]
     if not count or not selected or len(confirm) != 1 or len(buttons) != 2:
-        return Offer(count)
-    # The same dialog also offers the same +60 for currency. Require the entire
-    # consumption sentence. Reject timed variants, quantity pickers and warnings.
-    rows = reader.words(image, 237, 374, 1045, 534, .83, 2)
+        return inspect_only
+    # The compact panel shows a second row for natural recovery at y=463.
+    # Read the full quote and any quantity controls above that row together.
+    box = (306, 367, 973, 445) if compact else (237, 374, 1045, 534)
+    rows = reader.words(image, *box, .83, 3 if compact else 2)
     if len(rows) != 1 or not re.fullmatch(
             r"(?:消耗|使用)1(?:个|瓶)?稳定剂[,，]?(?:可)?(?:补充|恢复)60(?:点)?精力[。.]?", rows[0][0]):
-        return Offer(count)
+        return inspect_only
     x, y = confirm[0]
     text = gray(image[y - 13:y + 14, x - 27:x + 28])
     if text.mean() < 145 or (text < 105).mean() < .04:
-        return Offer(count)  # disabled or not a light confirm button
-    return Offer(count, (x, y))
+        return inspect_only
+    balance = None
+    if compact:
+        # Opening the compact dialog shifts stamina to the right of the plus.
+        wallet = reader.words(image, 1050, 19, 1158, 61, .86, 3)
+        if len(wallet) != 1:
+            return inspect_only
+        value = re.fullmatch(r"(0|[1-9][0-9]{0,2})/240", wallet[0][0])
+        if not value or int(value[1]) > 240:
+            return inspect_only
+        balance = int(value[1])
+    return Offer(count, (x, y), back, balance)
 
 
 def _day_start():
@@ -315,8 +355,15 @@ class DailyStabilizer(DailyRewardsRunner):
         self._checked_click(_PLUS, lambda frame: self._wallet(frame) == wallet)
         return self._stable(self._dialog, "未确认精力补充界面。")
 
-    def _close(self):
-        self._press(keybindings.key_for("back"))
+    def _close(self, offer=None):
+        if offer and offer.cancel:
+            def cancel_only(image):
+                current = self._dialog(image)
+                return bool(current and current.cancel == offer.cancel)
+
+            self._checked_click(offer.cancel, cancel_only)
+        else:
+            self._press(keybindings.key_for("back"))
         return self._stable(self._wallet, "退出精力补充后未确认原角色和余额。")[1]
 
     def _recheck_offer(self, image, offer):
@@ -340,7 +387,8 @@ class DailyStabilizer(DailyRewardsRunner):
 
         def recheck(image):
             nonlocal record_id
-            if self._dialog(image) != offer or not self._within_limit():
+            if (self._dialog(image) != offer or not self._within_limit()
+                    or (offer.cancel and offer.balance != plan.energy_before)):
                 raise RewardsError("稳定剂选项、数量、角色或日期已变化，未点击确认。")
             self._check()
             record_id = self.ledger.begin(
@@ -382,8 +430,9 @@ class DailyStabilizer(DailyRewardsRunner):
             if not plan.min_energy_after <= balance <= plan.max_energy_after:
                 raise RewardsError("补充后的精力变化异常，不重试。")
             # If the game dismissed the dialog, re-open only to read inventory.
-            count = self._open(balance).bottles
-        return StabilizerReceipt(count, self._close())
+            state = self._open(balance)
+            count = state.bottles
+        return StabilizerReceipt(count, self._close(state))
 
     def refill(self, available):
         """Use one regular bottle after a verified daily deficit; return on the list."""
@@ -394,13 +443,13 @@ class DailyStabilizer(DailyRewardsRunner):
                 or budget.preview(available + STABILIZER_ENERGY) is None):
             return False
         offer = self._open(available)
-        if not offer.confirm:
-            self._close()
+        if not offer.confirm or (offer.cancel and offer.balance != available):
+            self._close(offer)
             self._note("未确认可用的背包稳定剂，未购买或使用。")
             return False
         step = self.energy.next_step(available, offer.bottles, entered=True)
         if step.action != USE_STABILIZER:
-            self._close()
+            self._close(offer)
             return False
         record_id = self._send(offer, step.use)
         receipt = self._receipt(step.use)

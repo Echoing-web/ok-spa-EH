@@ -117,6 +117,85 @@ class TestDailyStabilizer(TestCase):
                        dict(count="6/8"), dict(count="1.0"), dict(count="3O")]:
             self.assertIsNone(read(**kwargs).confirm)
 
+    def test_compact_quote_keeps_timer_and_currency_separate(self):
+        # OCR geometry only. No game image, actor data or input.
+        def read(*, label="消耗1稳定剂补充60精力", selected=True, stock="7", balance="12/240",
+                 title=(364, 194), confirm=(754, 508), extra=()):
+            terms = [(balance, 1121, 41), ("精力补充", *title), ("选择精力补充方式", 427, 232),
+                     (stock, 590, 346), ("2500", 690, 346),
+                     (label, 639, 392), ("下次恢复00:03:21|完全恢复00:45:21", 626, 463),
+                     ("取消", 525, 508), ("确认", *confirm), *extra]
+
+            def words(image, x, y, right, bottom, *args):
+                return [(s, u, v) for s, u, v in terms if x <= u < right and y <= v < bottom]
+
+            reader = Mock()
+            reader.words.side_effect = words
+            shade = np.full((27, 55), 230, np.uint8)
+            shade[4:11] = 30
+            with patch("src.daily_stabilizer._selected", return_value=selected), \
+                    patch("src.daily_stabilizer.gray", return_value=shade):
+                return _offer(reader, blank())
+
+        item = read()
+        self.assertIsNotNone(item)
+        self.assertEqual((item.bottles, item.confirm), (7, (754, 508)))
+        self.assertEqual((item.cancel, item.balance), ((525, 508), 12))
+        for kwargs in (dict(balance="12/24"), dict(balance="12/240+"), dict(balance="241/240"),
+                       dict(label="消耗60反应釜晶体补充60精力"), dict(label="消耗2稳定剂补充60精力"),
+                       dict(label="消耗1限时稳定剂补充30精力"), dict(label="下次恢复00:01:00"),
+                       dict(stock="0"), dict(selected=False), dict(confirm=(794, 580)),
+                       dict(title=(196, 116)), dict(extra=[("精力补充", 196, 116)]),
+                       dict(extra=[("已达上限", 638, 422)]), dict(extra=[("购买", 639, 405)])):
+            denied = read(**kwargs)
+            self.assertFalse(denied and denied.confirm, kwargs)
+
+    def test_cancel_rechecks_its_own_anchor_without_creating_a_charge(self):
+        from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, CLICK_HOVER_SECONDS
+
+        for changed in (True, False):
+            item = self.make_refill()
+            del item._close
+            offer = Offer(6, cancel=(525, 508))
+            actions = []
+            task = item.session.task
+            task.move_relative.side_effect = lambda x, y: actions.append(("move", x, y))
+            task.sleep.side_effect = lambda delay: actions.append(("sleep", delay))
+            task.click_relative.side_effect = lambda x, y, **kw: actions.append(("press", x, y, kw))
+
+            def verify(frame):
+                actions.append(("read",))
+                return Offer(6) if changed else offer
+
+            item._dialog = verify
+            item._stable = Mock(return_value=(item.role, 9))
+            xy = (525 / 1280, 508 / 720)
+            expected = [("move", *xy), ("sleep", CLICK_HOVER_SECONDS), ("read",)]
+            if changed:
+                with self.assertRaises(RewardsError):
+                    item._close(offer)
+                task.click_relative.assert_not_called()
+            else:
+                self.assertEqual(item._close(offer), 9)
+                expected.append(("press", *xy, dict(down_time=CLICK_HOLD_SECONDS, after_sleep=CLICK_AFTER_SLEEP)))
+            self.assertEqual(actions, expected)
+            self.assertFalse(item.ledger.snapshot().pending)
+            self.assertFalse(item.ledger.snapshot().archives)
+
+    def test_compact_quotation_must_still_match_the_available_stamina(self):
+        for initial, current in [(30, 30), (0, 1), (0, None)]:
+            item = self.make_refill()
+            item._open.return_value = Offer(2, (754, 508), (525, 508), initial)
+            offer = Offer(2, (754, 508), (525, 508), current)
+            if initial:
+                self.assertFalse(self.use(item, current=offer))
+                item._close.assert_called_once_with(offer)
+            else:
+                with self.assertRaises(RewardsError):
+                    self.use(item, current=offer)
+            item.session.task.click_relative.assert_not_called()
+            self.assertFalse(item.ledger.snapshot().blocked)
+
     def test_single_digit_fallback_requires_ink_and_agreeing_recognition(self):
         # Numeric-strip geometry contract only. No item artwork or game input.
         image = np.zeros((720, 1280, 3), dtype=np.uint8)
