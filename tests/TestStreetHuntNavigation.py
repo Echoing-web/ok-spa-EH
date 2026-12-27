@@ -298,6 +298,38 @@ class TestStreetSession(unittest.TestCase):
             self.session.activity_keys(("w", "a"), 1.0, self.session.check_input)
         self.assertEqual(self.task.events, [])
 
+    def test_hold_keys_runs_while_held_until_it_asks_to_stop_and_releases(self):
+        seen = []
+
+        def steer_and_watch():
+            seen.append((self.task.clock.now, "w" in self.session._down_keys))
+            return len(seen) >= 3
+
+        self.session.hold_keys(
+            ("w",), 2.0, self.session.check_input, while_held=steer_and_watch,
+        )
+        self.assertEqual(len(seen), 3)
+        self.assertTrue(all(down for _, down in seen))
+        self.assertLess(self.task.clock.now, 1.0)
+        names = [event[0] for event in self.task.events]
+        self.assertLess(names.index("key_down"), names.index("key_up"))
+        self.assertEqual(self.session._down_keys, set())
+
+    def test_steer_turn_uses_one_short_shared_wrapper_step(self):
+        calls = []
+
+        def fake_turn(task, session, guard, direction, *, feature, step):
+            calls.append((task, session, guard, direction, feature, step))
+
+        with patch.object(nav_module, "turn_view", side_effect=fake_turn):
+            self.session.steer_turn(484, self.session.check_input)
+        self.assertEqual(len(calls), 1)
+        task, session, guard, direction, feature, step = calls[0]
+        self.assertIs(task, self.task)
+        self.assertIs(session, self.session)
+        self.assertEqual(guard, self.session.check_input)
+        self.assertEqual((direction, feature, step), ("right", "自动刷狼人", 484))
+
     def test_view_turn_splits_into_bounded_shared_wrapper_chunks(self):
         calls = []
         guard = self.session.check_input

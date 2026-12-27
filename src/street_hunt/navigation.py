@@ -192,8 +192,12 @@ class StreetSession(ForegroundSession):
             self.mouse_up(key)
         guard()
 
-    def hold_keys(self, keys, seconds, guard, release_when=None):
-        """Hold whitelisted keys for at most ``seconds``, always releasing."""
+    def hold_keys(self, keys, seconds, guard, release_when=None, while_held=None):
+        """Hold whitelisted keys for at most ``seconds``, always releasing.
+
+        ``while_held`` runs while the keys are still down; returning a truthy
+        value releases the keys at once (used for steering and red-ring watch).
+        """
         keys = tuple(keys)
         for key in keys:
             if key not in KEY_WHITELIST:
@@ -221,6 +225,8 @@ class StreetSession(ForegroundSession):
                 guard()
                 if callable(release_when) and release_when():
                     break
+                if callable(while_held) and while_held():
+                    break
                 self.sleep(min(0.02, max(0.0, float(seconds) - (self.now() - started))))
         finally:
             for key in reversed(pressed):
@@ -231,7 +237,7 @@ class StreetSession(ForegroundSession):
                 finally:
                     self._down_keys.discard(key)
 
-    def activity_keys(self, keys, seconds, guard, release_when=None):
+    def activity_keys(self, keys, seconds, guard, release_when=None, while_held=None):
         """Adapter used by ``marker_walk`` (same whitelist as activity moves)."""
         keys = tuple(keys)
         if keys == ("w",):
@@ -242,7 +248,34 @@ class StreetSession(ForegroundSession):
             seconds = min(float(seconds), 1.2)
         else:
             raise HuntExit(f"不支持的行走按键组合：{keys}")
-        self.hold_keys(keys, seconds, guard, release_when=release_when)
+        self.hold_keys(
+            keys, seconds, guard, release_when=release_when, while_held=while_held,
+        )
+
+    def _turn_once(self, units, guard):
+        units = int(units)
+        if units == 0:
+            return
+        direction = "right" if units > 0 else "left"
+        try:
+            turn_view(
+                self.task, self, guard, direction,
+                feature="自动刷狼人", step=units,
+            )
+        except HuntExit:
+            raise
+        except RuntimeError as exc:
+            # Shared wrapper refusals (focus loss, occlusion, cursor out of
+            # bounds, invalid window) stop the hunt with their reason.
+            raise HuntExit(str(exc)) from exc
+
+    def steer_turn(self, units, guard):
+        """One short real-mouse camera step while a movement key stays held."""
+        units = int(units)
+        if units == 0:
+            return
+        guard()
+        self._turn_once(units, guard)
 
     def view_turn(self, units, guard, observing=False):
         """Turn the camera by reference mouse units (right is positive).
@@ -260,18 +293,7 @@ class StreetSession(ForegroundSession):
         step = TURN_CHUNK if units > 0 else -TURN_CHUNK
         while remaining != 0:
             chunk = step if abs(remaining) > TURN_CHUNK else remaining
-            direction = "right" if chunk > 0 else "left"
-            try:
-                turn_view(
-                    self.task, self, guard, direction,
-                    feature="自动刷狼人", step=chunk,
-                )
-            except HuntExit:
-                raise
-            except RuntimeError as exc:
-                # Shared wrapper refusals (focus loss, occlusion, cursor out of
-                # bounds, invalid window) stop the hunt with their reason.
-                raise HuntExit(str(exc)) from exc
+            self._turn_once(chunk, guard)
             remaining -= chunk
             if abs(remaining) > 0:
                 self.sleep(0.016)

@@ -29,8 +29,7 @@ from .model import (
 )
 
 ROAM_LEG_SECONDS = (1.2, 1.5, 1.0, 1.4, 1.1)
-ROAM_TURN_DEGREES = 80.0
-ROAM_PAUSE = 0.12
+ROAM_STEER_DEGREES = 3.0
 ROAM_ALARM_POLL_SECONDS = 0.08
 CHASE_SECONDS = 45.0
 SWEEP_DEGREES = 12.0
@@ -150,7 +149,7 @@ class StreetHuntFlow:
     # -- searching at a patrol spot -------------------------------------
     def _visit(self, spot) -> str:
         deadline = self._now() + float(self.settings.search_seconds)
-        while self._now() < deadline:
+        while self._now() + 1e-6 < deadline:
             self._guard()
             frame = self.session.screen()
             page = self.vision.page(frame)
@@ -177,12 +176,12 @@ class StreetHuntFlow:
         return "none"
 
     def _roam_once(self, deadline):
-        """Run one short leg on foot, stopping at once if the red ring appears.
+        """Walk one leg while steering in small steps and watching for RED.
 
-        The upstream hunt does not wait for the patrol marker to walk to the
-        suspect.  It keeps moving around the patrol area in short legs and
-        turns, watching the minimap ring while moving; a red ring points at a
-        nearby disguised target and is the cue to hand over to ``_catch``.
+        W stays held for the whole leg; each loop sends one small right turn,
+        so the character traces a small circle instead of walking straight and
+        then turning while standing still.  The minimap is checked while both
+        the key and camera input are active and RED stops the leg at once.
         """
         remaining = float(deadline) - self._now()
         if remaining <= 0:
@@ -190,32 +189,32 @@ class StreetHuntFlow:
         leg = ROAM_LEG_SECONDS[self._roam_leg % len(ROAM_LEG_SECONDS)]
         last_check = None
 
-        def interrupted():
+        def watch_and_steer():
             nonlocal last_check
             now = self._now()
-            if last_check is not None and now - last_check < ROAM_ALARM_POLL_SECONDS:
-                return False
-            last_check = now
-            self._guard()
-            frame = self.session.screen()
-            if self.vision.alarmed(frame):
-                self._roam_alarm = frame
-                return True
+            if last_check is None or now - last_check >= ROAM_ALARM_POLL_SECONDS:
+                last_check = now
+                self._guard()
+                frame = self.session.screen()
+                if self.vision.alarmed(frame):
+                    self._roam_alarm = frame
+                    return True
+            units = turn_rate.TURN.units(ROAM_STEER_DEGREES)
+            if units:
+                # The shared camera wrapper accepts at most one full sweep.
+                units = max(-1800, min(1800, int(units)))
+                self.session.steer_turn(units, self._guard)
             return False
 
         self.session.activity_keys(
-            ("w",), min(leg, remaining), self._guard, release_when=interrupted,
+            ("w",), min(leg, remaining), self._guard, while_held=watch_and_steer,
         )
         if self._roam_alarm is not None:
             frame, self._roam_alarm = self._roam_alarm, None
             return frame
         if self._now() >= deadline:
             return None
-        units = turn_rate.TURN.units(ROAM_TURN_DEGREES)
-        if units:
-            self.session.view_turn(units, self._guard, observing=False)
         self._roam_leg += 1
-        self.session.sleep(min(ROAM_PAUSE, max(0.0, float(deadline) - self._now())))
         return None
 
     # -- approaching, observing, exposing -------------------------------
