@@ -55,6 +55,12 @@ WHEEL_INTERVAL = 0.45
 
 # OCR 的 1280x720 参考坐标；与上游 silver_match.py: read_offers 一致。
 CENTRES = {"gift": (342, 640, 938), "cards": (332, 640, 948)}
+# 上游读牌代码在 1280x720 的帧上按这些坐标裁剪；本地 FrameView 只接受
+# 1920x1080 的实际帧，且 locate() 不会替调用方缩放裁剪框。读真实帧时
+# 把上游裁剪框映射到实际像素，再把 OCR 中心换回 1280x720 坐标系。
+UPSTREAM_FRAME_SIZE = (720, 1280)
+LOCAL_FRAME_SIZE = (1080, 1920)
+LOCAL_TO_UPSTREAM_SCALE = LOCAL_FRAME_SIZE[1] / UPSTREAM_FRAME_SIZE[1]
 
 
 def _clean(text: str) -> str:
@@ -206,8 +212,20 @@ def offers_for_view(stage: str, view, data: dict):
     if stage not in CENTRES or view is None:
         return None
 
+    # 测试替身也可能持有 1920x1080 的占位帧，却按 1280x720 坐标返回脚本
+    # 结果；只有真正调用 task.ocr 的 FrameView 才需要换算物理裁剪框。
+    from .vision import FrameView
+
+    real_frame = isinstance(view, FrameView) and view.valid()
+
     def reader(box, scale):
-        return _row_words(view, box, scale)
+        if not real_frame:
+            return _row_words(view, box, scale)
+        pixels = tuple(int(round(v * LOCAL_TO_UPSTREAM_SCALE)) for v in box)
+        return [
+            (text, cx / LOCAL_TO_UPSTREAM_SCALE, cy / LOCAL_TO_UPSTREAM_SCALE)
+            for text, cx, cy in _row_words(view, pixels, scale)
+        ]
 
     return _read_offers(stage, reader, data)
 
