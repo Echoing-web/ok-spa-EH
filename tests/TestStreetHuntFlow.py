@@ -6,6 +6,7 @@ result accounting are the production classes.
 """
 from __future__ import annotations
 
+import math
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,6 +16,7 @@ from src.street_hunt import street_vision as sv
 from src.street_hunt import turn_rate
 from src.street_hunt.claim import StreetClaim
 from src.street_hunt import marker_walk
+from src.street_hunt import flow as flow_mod
 from src.street_hunt.flow import EXHAUSTED_REASON, StreetHuntFlow
 from src.street_hunt.model import HuntExit, HuntResult
 from src.street_hunt.settings import parse_hunt_settings
@@ -349,29 +351,49 @@ class TestStreetHuntFlow(unittest.TestCase):
         self.assertIn("home", nav.events)
         self.assertNotIn("ensure_balance", nav.events)
 
-    def test_patrol_marker_is_not_chased_when_red_ring_drives_the_chase(self):
-        """The red minimap ring, not a visible patrol marker, is the chase cue."""
+    def test_visible_patrol_marker_is_approached_before_roaming(self):
+        """A visible patrol marker must be walked toward before any circle search."""
         flow, session, vision, nav, combat, _ = self._build(start="world_marker")
-        original_marker = vision.marker
-        vision.marker = lambda frame: (
-            SimpleNamespace(bearing=120.0, metres=2)
-            if frame in ("world_marker", "alarmed") else original_marker(frame)
-        )
+        calls = []
 
-        with patch.object(marker_walk, "walk_to",
-                          side_effect=AssertionError("must not chase the patrol marker")) as walk:
+        def fake_walk(native, see, guard, walker=None, arrived=None):
+            calls.append(walker)
+            native.activity_keys(("w",), 0.3, guard)
+            session.mode = "alarmed"
+            sight = marker_walk.Sight(session.now(), 1, 0.0, 8.0, picture="alarmed")
+            self.assertTrue(arrived(sight), "a red ring ends the marker approach at once")
+            return marker_walk.ARRIVED
+
+        with patch.object(marker_walk, "walk_to", side_effect=fake_walk):
             result = flow.run()
 
         self.assertEqual(result.caught, 1)
-        walk.assert_not_called()
-        held = [event for event in session.events
-                if event[0] == "activity_keys" and event[1] == ("w",)]
-        self.assertGreaterEqual(len(held), 1, "must walk on foot before the red ring is usable")
-        first_walk = session.events.index(held[0])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(session.events[0], ("activity_keys", ("w",), 0.3))
+        first_walk = session.events.index(("activity_keys", ("w",), 0.3))
         self.assertFalse(
             any(event[0] == "view_turn" for event in session.events[:first_walk]),
-            "searching must start on foot; the ring appears while moving",
+            "the visible marker must be approached before any roam steering",
         )
+
+    def test_roam_circle_stays_tight_around_the_patrol_point(self):
+        """Each steer step keeps the walking circle inside the patrol area."""
+        flow, session, vision, nav, combat, _ = self._build(start="world_plain")
+        session.alarm_after_turns = 1000
+        result = flow.run()
+
+        self.assertEqual(result.caught, 0)
+        steps = [event[1] for event in session.events if event[0] == "view_turn"]
+        self.assertGreater(len(steps), 3)
+        self.assertTrue(all(units > 0 for units in steps), "the circle turns to the right")
+        for units in steps:
+            degrees_per_second = units * turn_rate.TURN.value / 0.08
+            radius = flow_mod.ROAM_WALK_SPEED / math.radians(degrees_per_second)
+            self.assertLessEqual(
+                radius, flow_mod.ROAM_CIRCLE_RADIUS * 1.3,
+                "each step must keep the circle close to ROAM_CIRCLE_RADIUS",
+            )
+            self.assertGreater(radius, flow_mod.ROAM_CIRCLE_RADIUS * 0.5)
 
     def test_no_ring_roams_on_foot_and_releases_w_when_red_ring_appears(self):
         """Teleport arrival must not stand still; W stops early once RED appears."""

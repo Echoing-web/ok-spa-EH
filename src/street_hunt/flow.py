@@ -13,6 +13,7 @@ readable balance.
 """
 from __future__ import annotations
 
+import math
 from typing import Optional, Tuple
 
 from . import street_ui, street_vision, turn_rate
@@ -28,7 +29,10 @@ from .model import (
 )
 
 ROAM_LEG_SECONDS = (1.2, 1.5, 1.0, 1.4, 1.1)
-ROAM_STEER_DEGREES = 3.0
+ROAM_WALK_SPEED = 4.2
+ROAM_CIRCLE_RADIUS = 1.5
+ROAM_TURN_DEGREES_PER_SECOND = math.degrees(ROAM_WALK_SPEED / ROAM_CIRCLE_RADIUS)
+APPROACH_ARRIVE_METRES = 5.0
 ROAM_ALARM_POLL_SECONDS = 0.08
 CATCH_STEP_SECONDS = 0.5
 CATCH_STEER_LIMIT = 180
@@ -167,6 +171,7 @@ class StreetHuntFlow:
         self._turn_checked = False
         self._prepare_turn()
         deadline = self._now() + float(self.settings.search_seconds)
+        approached = False
         while self._now() + 1e-6 < deadline:
             self._guard()
             frame = self.session.screen()
@@ -185,6 +190,10 @@ class StreetHuntFlow:
                     if self._catch(frame):
                         return "caught"
                     continue
+                if not approached and self.vision.marker(frame) is not None:
+                    approached = True
+                    if self._approach_marker(deadline):
+                        continue
                 alarmed = self._roam_once(deadline)
                 if alarmed is not None and self._catch(alarmed):
                     return "caught"
@@ -196,19 +205,21 @@ class StreetHuntFlow:
     def _roam_once(self, deadline):
         """Walk one leg while steering in small steps and watching for RED.
 
-        W stays held for the whole leg; each loop sends one small right turn,
-        so the character traces a small circle instead of walking straight and
-        then turning while standing still.  The minimap is checked while both
-        the key and camera input are active and RED stops the leg at once.
+        W stays held for the whole leg.  Every poll sends a right turn sized by
+        the time since the previous poll so the character walks a circle of
+        about ``ROAM_CIRCLE_RADIUS`` metres around the patrol point instead of
+        drifting out of the patrol area.  The minimap is checked while both the
+        key and camera input are active and RED stops the leg at once.
         """
         remaining = float(deadline) - self._now()
         if remaining <= 0:
             return None
         leg = ROAM_LEG_SECONDS[self._roam_leg % len(ROAM_LEG_SECONDS)]
         last_check = None
+        last_steer = None
 
         def watch_and_steer():
-            nonlocal last_check
+            nonlocal last_check, last_steer
             now = self._now()
             if last_check is None or now - last_check >= ROAM_ALARM_POLL_SECONDS:
                 last_check = now
@@ -217,7 +228,9 @@ class StreetHuntFlow:
                 if self.vision.alarmed(frame):
                     self._roam_alarm = frame
                     return True
-                units = turn_rate.TURN.units(ROAM_STEER_DEGREES)
+                elapsed = ROAM_ALARM_POLL_SECONDS if last_steer is None else now - last_steer
+                last_steer = now
+                units = turn_rate.TURN.units(ROAM_TURN_DEGREES_PER_SECOND * max(elapsed, 0.0))
                 if units:
                     # The shared camera wrapper accepts at most one full sweep.
                     units = max(-1800, min(1800, int(units)))
@@ -234,6 +247,43 @@ class StreetHuntFlow:
             return None
         self._roam_leg += 1
         return None
+
+    def _approach_marker(self, deadline) -> bool:
+        """Walk toward the visible patrol marker.
+
+        ``True`` once the target shows up (red ring, expose prompt, LOCK) or the
+        marker is within ``APPROACH_ARRIVE_METRES``; ``False`` when the walk
+        gave up (lost/stuck/out of window) so the caller falls back to roaming.
+        """
+        from .marker_vision import PATROL
+        from .marker_walk import ARRIVED, Eyes, Limits, Walker, walk_to
+
+        remaining = float(deadline) - self._now()
+        if remaining <= 0:
+            return False
+
+        def capture():
+            self._guard()
+            return self.vision.reference(self.session.screen())
+
+        def arrived(sight):
+            picture = getattr(sight, "picture", None)
+            if picture is None:
+                return False
+            ring = self.vision.ring(picture)
+            if (
+                self.vision.alarmed(picture)
+                or self.vision.can_expose(picture)
+                or self.vision.watching(picture) == street_vision.LOCK
+                or (ring is not None and ring.reach == street_vision.BESIDE)
+            ):
+                return True
+            metres = getattr(sight, "metres", None)
+            return metres is not None and metres <= APPROACH_ARRIVE_METRES
+
+        eyes = Eyes(capture, self.task, kind=PATROL, clock=self.clock)
+        walker = Walker(Limits(total=remaining))
+        return walk_to(self.session, eyes, self._guard, walker, arrived=arrived) == ARRIVED
 
     # -- approaching, observing, exposing -------------------------------
     def _catch(self, first_frame) -> bool:
