@@ -237,8 +237,8 @@ _BARE_TIER = re.compile(r"难度(III|IV|II|V|I)")
 _EASY = f"{LAYER}难度I"
 _PROGRESS = re.compile(r"(?:进度)?([1-9][0-9]*)/([1-9][0-9]*)")
 # Floating door labels after stripping OCR punctuation and whitespace.  Battle
-# doors always win; a supply shop is only a fallback when no battle door is
-# visible, and its page is left with Esc without buying anything.
+# and supply labels are grouped separately so the hotel engine can commit to
+# the supply shop before considering any battle door.
 _DOOR_NAMES = frozenset({
     "战斗",
     "普通战斗",
@@ -781,8 +781,8 @@ def _door_groups(
             elif key in _SUPPLY_DOOR_NAMES or key.startswith("补给"):
                 # OCR often truncates 「补给商店」 to 「补给高」 or 「补给」
                 # while the camera turns.  No battle-door name starts with
-                # 「补给」, so the prefix is safe and keeps the fallback target
-                # visible across more frames.
+                # 「补给」, so the prefix is safe and keeps the shop target
+                # visible while the camera turns.
                 target_list = supply
             else:
                 continue
@@ -790,7 +790,10 @@ def _door_groups(
             if not (DOOR_LABEL_MIN_WIDTH <= word.width <= 130
                     and DOOR_LABEL_MIN_HEIGHT <= word.height <= 60):
                 continue
-            if not (400 <= x <= 1780 and 60 <= word.y <= 440):
+            # 门牌可能贴近搜索区下沿：template 71 的首领战斗门实测
+            # 「首领战斗」顶边 y≈452（中心 y≈463），旧上限 440 会漏掉它。
+            # 垂直范围以 DOOR_SEARCH 的下沿为准，不要提前截断。
+            if not (400 <= x <= 1780 and 60 <= word.y <= DOOR_SEARCH[3]):
                 continue
             if not any(
                 abs(x - ux) <= 12 and abs(y - uy) <= 15
@@ -855,8 +858,9 @@ def door_choices(
 ) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
     """Return the leftmost battle and nearest supply targets separately.
 
-    The engine uses the supply target to decide whether to scan the room
-    before taking the shop fallback.  Battle doors always take precedence.
+    The hotel engine checks the supply target first when choosing a door for
+    a room.  Its walk loop uses only the supply target after that commitment,
+    so a battle label appearing at the same time cannot divert the approach.
     """
     battle, supply, _labeled = _door_groups(view)
     return (
@@ -885,7 +889,12 @@ def door_choice_details(
 def _door_targets(
     view: FrameView, *, allow_supply: bool = True,
 ) -> list[tuple[int, int]]:
-    """Find a battle door, optionally falling back to a supply shop."""
+    """Find a battle door, optionally falling back to a supply shop.
+
+    This convenience helper keeps the battle-first preference.  Callers that
+    choose doors for a room should inspect both targets with
+    ``door_choice_details`` when shop priority matters.
+    """
     battle, supply, _labeled = _door_groups(view)
     found = battle if battle else (supply if allow_supply else [])
     return list(found)
@@ -974,23 +983,31 @@ def fifth_room_waypoint(view: FrameView) -> tuple[int, int] | None:
 SHOP_PURCHASE_LABEL = "商店：按 MAA 顺序购买后离店"
 SHOP_EXIT_LABEL = "商店：购买流程完成后按 Esc 离店"
 SHOP_ENTRY_LABEL = "商店：补给商店 NPC 交互提示为 F，进入按 MAA 顺序购买"
+# MAA hilbert/layout.json ``interact_prompt`` (1280x720 mapped to the local
+# 1920x1080 reference).  MAA OCRs this whole area and matches any
+# ``hilbert.shop_interact`` term; it does not require a separate F glyph read.
+SHOP_INTERACT_PROMPT = (780, 285, 1440, 645)
+SHOP_INTERACT_TERMS = ("恢复生命值", "购买")
 
 
 def shop_entry_prompt(view: FrameView) -> str | None:
-    """Recognise the world-space F prompt for the merchant, not just the modal.
+    """Recognise MAA's shop-interaction prompt while approaching the merchant.
 
     The shop room title only exists after the entry interaction.  Approaching
-    the merchant in-world shows ``F 购买`` (the heal point shares the crest but
-    shows ``恢复生命值``).  Only return an action for an F prompt whose exact
-    text is a shop entry verb; other F prompts (heal, battle, ...) return None.
+    the merchant OCRs the complete interaction-prompt area, just like MAA's
+    ``matchKW(interact_prompt, hilbert.shop_interact)``.  The key glyph next to
+    the prompt is not required to be recognised separately: OCR of the narrow
+    ``INTERACTION_KEY`` crop used to miss it and walk past the merchant.
+    ``恢复生命值`` is included because MAA lists it alongside ``购买`` in the
+    shop-room interaction terms; the engine only accepts either term after it
+    has actually targeted a visible shop and is approaching it.
     """
-    key = view.text(INTERACTION_KEY, scale=view.text_scale)
-    if key != "F":
+    words = view.locate(SHOP_INTERACT_PROMPT, scale=view.text_scale)
+    prompt = _clean("".join(word.text for word in words))
+    verb = next((term for term in SHOP_INTERACT_TERMS if term in prompt), None)
+    if verb is None:
         return None
-    prompt = view.text(INTERACTION, scale=view.text_scale)
-    if prompt != "购买":
-        return None
-    return HotelAction("press", f"{SHOP_ENTRY_LABEL}（{prompt}）", key="f")
+    return HotelAction("press", f"{SHOP_ENTRY_LABEL}（{verb}）", key="f")
 
 
 def shop_action(view: FrameView) -> HotelAction | None:

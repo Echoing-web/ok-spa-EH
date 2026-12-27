@@ -169,25 +169,31 @@ class HotelCardPolicyTests(unittest.TestCase):
 
 
 class HotelShopEntryPromptTests(unittest.TestCase):
-    def test_only_f_with_an_exact_shop_verb_is_an_entry_prompt(self):
-        for verb in ("购买",):
-            view = SimpleNamespace(texts={vision.INTERACTION: verb, vision.INTERACTION_KEY: "F"})
-            stub = type("V", (), {
-                "text": lambda self, box, scale=None: self.texts.get(tuple(box), ""),
-                "texts": view.texts,
-                "text_scale": 1.0,
-            })()
+    def test_maa_shop_interact_terms_in_the_prompt_area_trigger_f(self):
+        # MAA OCRs the whole interact_prompt rectangle and accepts any
+        # hilbert.shop_interact substring.  It does not require a separate
+        # recognition of the key glyph beside the verb.
+        stub = SimpleNamespace(
+            text_scale=1.0,
+            locate=lambda box, scale=None: (
+                OcrWord("恢复生命值", x=820, y=360, width=160, height=28),
+                OcrWord("购买", x=820, y=480, width=80, height=28),
+            ) if tuple(box) == vision.SHOP_INTERACT_PROMPT else (),
+        )
+        for verb in vision.SHOP_INTERACT_TERMS:
             action = vision.shop_entry_prompt(stub)
             self.assertIsNotNone(action)
             self.assertEqual((action.kind, action.key), ("press", "f"))
             self.assertIn(verb, action.label)
-        for verb, key in (("恢复生命值", "F"), ("购买", "E"), ("购买", ""), ("", "F"), ("战争", "F")):
-            stub = type("V", (), {
-                "text": lambda self, box, scale=None: {tuple(vision.INTERACTION): verb,
-                                                          tuple(vision.INTERACTION_KEY): key}.get(tuple(box), ""),
-                "text_scale": 1.0,
-            })()
-            self.assertIsNone(vision.shop_entry_prompt(stub))
+        for prompt in ("", "战争", "商品", "选择一扇门"):
+            empty = SimpleNamespace(
+                text_scale=1.0,
+                locate=lambda box, scale=None, prompt=prompt: (
+                    (OcrWord(prompt, x=820, y=360, width=160, height=28),)
+                    if prompt and tuple(box) == vision.SHOP_INTERACT_PROMPT else ()
+                ),
+            )
+            self.assertIsNone(vision.shop_entry_prompt(empty))
 
 
 if __name__ == "__main__":
