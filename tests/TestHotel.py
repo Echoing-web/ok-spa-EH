@@ -4069,8 +4069,12 @@ class TestHotelEngine(unittest.TestCase):
         )
         # Only the initial purchase iteration may select or buy.  A shop that
         # persists after Esc gets only the bounded Escape retries: never a
-        # second pass over the seven purchase clicks.
-        self.assertEqual(len(_clicks(session)), 7)
+        # second pass over the courtesy/catalyst purchase clicks.
+        from src.hotel import shop
+        self.assertEqual(
+            len(_clicks(session)),
+            len(shop.COURTESY_SLOTS) * 2 + len(shop.CATALYST_SLOTS),
+        )
 
     def test_full_free_run_selects_cards_declines_bonus_and_exits(self):
         session = FakeSession()

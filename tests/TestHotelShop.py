@@ -146,10 +146,15 @@ def _courtesy_clicks():
 
 
 class TestShopScoring(unittest.TestCase):
-    def test_layout_is_maa_1280x720_mapped_to_local_reference(self):
-        self.assertEqual(shop.COURTESY_SLOTS, ((120, 570), (293, 570)))
+    def test_layout_matches_real_1920_courtesy_and_catalyst_rows(self):
         self.assertEqual(
-            shop.CATALYST_SLOTS, ((120, 293), (293, 293), (465, 293)),
+            shop.COURTESY_SLOTS,
+            ((120, 570), (295, 570), (470, 570), (645, 570),
+             (817, 570), (991, 570), (1166, 570)),
+        )
+        self.assertEqual(
+            shop.CATALYST_SLOTS,
+            ((119, 293), (294, 293), (468, 293), (643, 293)),
         )
         self.assertEqual(shop.BUY_BUTTON, (1658, 987))
         self.assertEqual(shop.SHOP_DESC_BOX, (1380, 143, 1890, 518))
@@ -407,19 +412,18 @@ class TestAvatarCarry(unittest.TestCase):
 
 class TestShopFlow(unittest.TestCase):
     def test_courtesy_all_buy_then_catalysts_recapture_boundary_then_escape(self):
-        descriptions = ["暴击", "攻击力", "高频恢复"]  # scores 34, 30 (<32), 32
+        # scores 34, 30 (<32), 32, 32: buy the first, skip the second,
+        # then buy the last two after their own fresh captures.
+        descriptions = ["暴击", "攻击力", "高频恢复", "高频恢复"]
         result, session, boxes, resolve = _shop_run(descriptions)
         self.assertFalse(result.ok)
         self.assertIn("客房寻珍", result.message)
         expected = _courtesy_clicks()
-        expected += [
-            ("click", *shop.CATALYST_SLOTS[0]), ("capture", 0),
-            ("click", *shop.BUY_BUTTON),
-            ("click", *shop.CATALYST_SLOTS[1]), ("capture", 1),
-            ("click", *shop.CATALYST_SLOTS[2]), ("capture", 2),
-            ("click", *shop.BUY_BUTTON),
-            ("press", "esc"),
-        ]
+        for index, slot in enumerate(shop.CATALYST_SLOTS):
+            expected.extend([("click", *slot), ("capture", index)])
+            if index in (0, 2, 3):
+                expected.append(("click", *shop.BUY_BUTTON))
+        expected.append(("press", "esc"))
         self.assertEqual(session.actions, expected)
         self.assertEqual(session.failures, 0)
         resolve.assert_called_once()
@@ -433,7 +437,7 @@ class TestShopFlow(unittest.TestCase):
             vision.ROOM_TITLE, vision.MODAL_TITLE, vision.SUMMARY_TITLE,
             (80, 20, 360, 110), vision.ABORT_CONFIRM_BUTTON, shop.SHOP_DESC_BOX,
         })
-        self.assertEqual(boxes.count(shop.SHOP_DESC_BOX), 3)
+        self.assertEqual(boxes.count(shop.SHOP_DESC_BOX), len(descriptions))
         # No read overlaps the local buy/payment area or MAA's scaled price ROI.
         price_area = (1470, 885, 1830, 1015)
         for left, top, right, bottom in boxes:
@@ -443,52 +447,53 @@ class TestShopFlow(unittest.TestCase):
             self.assertEqual(session.actions.count(("click", *slot)), 1)
 
     def test_all_catalyst_descriptions_below_threshold_still_buys_all_courtesy(self):
-        descriptions = ["", "攻击力", "易伤"]  # 8, 30, 28: every catalyst skipped
+        descriptions = ["", "攻击力", "易伤", ""]  # every catalyst skipped
         _result, session, _boxes, _resolve = _shop_run(descriptions)
         expected = _courtesy_clicks()
         for index, slot in enumerate(shop.CATALYST_SLOTS):
             expected.extend([("click", *slot), ("capture", index)])
         expected.append(("press", "esc"))
         self.assertEqual(session.actions, expected)
-        # Four courtesy buys happened before the first catalyst description was read.
+        # Every courtesy buy happened before the first catalyst description was read.
         first_capture = session.actions.index(("capture", 0))
         self.assertEqual(
             session.actions[:first_capture],
             [*_courtesy_clicks(), ("click", *shop.CATALYST_SLOTS[0])],
         )
         self.assertEqual(
-            session.actions.count(("click", *shop.BUY_BUTTON)), 2,
+            session.actions.count(("click", *shop.BUY_BUTTON)),
+            len(shop.COURTESY_SLOTS),
         )
 
     def test_empty_catalyst_description_does_not_buy(self):
-        _result, session, _boxes, _resolve = _shop_run(["", "", ""])
-        self.assertEqual(session.actions, [
-            *_courtesy_clicks(),
-            ("click", *shop.CATALYST_SLOTS[0]), ("capture", 0),
-            ("click", *shop.CATALYST_SLOTS[1]), ("capture", 1),
-            ("click", *shop.CATALYST_SLOTS[2]), ("capture", 2),
-            ("press", "esc"),
-        ])
+        _result, session, _boxes, _resolve = _shop_run(["", "", "", ""])
+        expected = _courtesy_clicks()
+        for index, slot in enumerate(shop.CATALYST_SLOTS):
+            expected.extend([("click", *slot), ("capture", index)])
+        expected.append(("press", "esc"))
+        self.assertEqual(session.actions, expected)
 
     def test_detected_carry_controls_catalyst_score_without_any_other_gate(self):
         # Same description "重力": synergy only for gravitas carry, not ignis.
-        ignis_result, ignis_session, _, _ = _shop_run(["重力", "攻击力", "攻击力"], carry=IGNIS)
+        ignis_result, ignis_session, _, _ = _shop_run(
+            ["重力", "攻击力", "攻击力", "攻击力"], carry=IGNIS,
+        )
         gravitas_result, gravitas_session, _, _ = _shop_run(
-            ["重力", "攻击力", "攻击力"], carry=GRAVITAS,
+            ["重力", "攻击力", "攻击力", "攻击力"], carry=GRAVITAS,
         )
         self.assertFalse(ignis_result.ok)
         self.assertFalse(gravitas_result.ok)
         ignis_buy = ignis_session.actions.index(("press", "esc"))
         gravitas_buy = gravitas_session.actions.index(("press", "esc"))
-        # Ignis skips all catalysts: its last click is the third catalyst select.
-        self.assertEqual(ignis_session.actions[ignis_buy - 1], ("capture", 2))
+        # Ignis skips all catalysts: its last action is the final fresh capture.
+        self.assertEqual(ignis_session.actions[ignis_buy - 1], ("capture", 3))
         # Gravitas buys slot 1 (36 points) right after its fresh capture.
         first_capture = gravitas_session.actions.index(("capture", 0))
         self.assertEqual(
             gravitas_session.actions[first_capture:first_capture + 2],
             [("capture", 0), ("click", *shop.BUY_BUTTON)],
         )
-        self.assertEqual(gravitas_buy - 1, gravitas_session.actions.index(("capture", 2)))
+        self.assertEqual(gravitas_buy - 1, gravitas_session.actions.index(("capture", 3)))
 
     def test_real_carry_detection_from_entry_frame_reaches_purchase_decision(self):
         canvas = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -505,7 +510,7 @@ class TestShopFlow(unittest.TestCase):
             )
             portrait = cv2.resize(source, (2 * radius, 2 * radius))
             canvas[cy - radius:cy + radius, cx - radius:cx + radius] = portrait
-        session = ShopSession(["重力", "攻击力", "攻击力"], entry_frame=canvas)
+        session = ShopSession(["重力", "攻击力", "攻击力", "攻击力"], entry_frame=canvas)
         boxes = []
         recapture = {id(frame): description for frame, description in session.recapture}
 
@@ -527,7 +532,7 @@ class TestShopFlow(unittest.TestCase):
 
     def test_capture_failure_breaks_catalyst_loop_and_still_escapes(self):
         _result, session, _boxes, _resolve = _shop_run(
-            ["暴击", "高频恢复", "高频恢复"], fail_at=1,
+            ["暴击", "高频恢复", "高频恢复", "高频恢复"], fail_at=1,
         )
         self.assertEqual(session.failures, 1)
         self.assertEqual(session.actions, [
@@ -541,7 +546,7 @@ class TestShopFlow(unittest.TestCase):
 
     def test_capture_failure_at_first_catalyst_buys_no_catalyst(self):
         _result, session, _boxes, _resolve = _shop_run(
-            ["暴击", "高频恢复", "高频恢复"], fail_at=0,
+            ["暴击", "高频恢复", "高频恢复", "高频恢复"], fail_at=0,
         )
         self.assertEqual(session.actions, [
             *_courtesy_clicks(),
@@ -551,10 +556,13 @@ class TestShopFlow(unittest.TestCase):
 
     def test_stop_during_recapture_propagates_without_escape(self):
         with self.assertRaises(GuardStopped):
-            _shop_run(["暴击", "高频恢复", "高频恢复"], fail_at=1, stop_on_capture=True)
+            _shop_run(
+                ["暴击", "高频恢复", "高频恢复", "高频恢复"],
+                fail_at=1, stop_on_capture=True,
+            )
 
     def test_esc_is_sent_after_every_catalyst_including_skips(self):
-        _result, session, _boxes, _resolve = _shop_run(["", "易伤", "生存"])
+        _result, session, _boxes, _resolve = _shop_run(["", "易伤", "生存", ""])
         self.assertEqual(session.actions[-1], ("press", "esc"))
         self.assertEqual(session.esc_sent, True)
         self.assertFalse(any(action[0] == "press" for action in session.actions[:-1]))
