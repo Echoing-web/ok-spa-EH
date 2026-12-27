@@ -484,11 +484,23 @@ class StreetNavigator:
     def _click_spot(self, target, shown, goal):
         """Click the target icon, retry swallowed clicks, stop on wrong spot."""
         for _ in range(self.CLICK_ATTEMPTS):
-            self._wait(
-                lambda frame: self.vision.ready(frame, shown),
+            state = self._wait(
+                lambda frame: (
+                    goal
+                    if (
+                        self.vision.page(frame) == street_ui.MAP
+                        and self.vision.spot(frame) == goal
+                    )
+                    else self.vision.ready(frame, shown)
+                ),
                 self.MAP_TIMEOUT,
                 "高危人员地图未确认，未点击巡逻点。",
             )
+            if state == goal:
+                # The icon was already selected (possibly the panel finished
+                # opening just after the read-back window).  Do not click it
+                # again while the panel is open.
+                return goal
             self.session.click(target[0], target[1])
             result = self._observe_spot_change(shown)
             if result == goal:
@@ -507,13 +519,12 @@ class StreetNavigator:
         while self.clock() <= deadline:
             self._guard()
             frame = self.session.screen()
-            if self.vision.page(frame) != street_ui.MAP:
-                return None
-            spot = self.vision.spot(frame)
-            if spot is not None:
-                if spot != previous:
-                    return spot
-                last = spot
+            if self.vision.page(frame) == street_ui.MAP:
+                spot = self.vision.spot(frame)
+                if spot is not None:
+                    if spot != previous:
+                        return spot
+                    last = spot
             self._sleep(0.12)
         return last
 

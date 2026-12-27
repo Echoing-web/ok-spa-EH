@@ -642,6 +642,47 @@ class TestStreetNavigator(unittest.TestCase):
         clicks = [e for e in session.events if e[0] == "click"]
         self.assertEqual(len(clicks), StreetNavigator.CLICK_ATTEMPTS)
 
+    def test_select_reads_goal_panel_after_transient_unknown_page(self):
+        nav, session = self._nav(["map:1", "map:1", "unknown", "map:5"])
+        with patch.object(street_ui, "offset", return_value=(50, 0)), \
+                patch.object(street_ui, "clear", return_value=True):
+            result = nav.select(SPOTS[0], SPOTS[4])
+        self.assertIs(result, SPOTS[4])
+        clicks = [e for e in session.events if e[0] == "click"]
+        self.assertEqual(len(clicks), 1)
+
+    def test_select_accepts_goal_panel_that_opens_on_retry(self):
+        # The click succeeded, but the panel appeared after the read-back
+        # window.  The retry must accept the already-selected goal, not wait
+        # forever for the old closed-panel state.
+        nav, session = self._nav(["map:1", "map:1"])
+        initial_screen = session.screen
+        calls = []
+
+        def delayed_panel():
+            calls.append(session.clock)
+            if len(calls) <= 2:
+                return initial_screen()
+            return "map:5" if session.clock >= 2.2 else "map:closed"
+
+        session.screen = delayed_panel
+        with patch.object(street_ui, "offset", return_value=(50, 0)), \
+                patch.object(street_ui, "clear", return_value=True):
+            result = nav.select(SPOTS[0], SPOTS[4])
+        self.assertIs(result, SPOTS[4])
+        clicks = [e for e in session.events if e[0] == "click"]
+        self.assertEqual(len(clicks), 1)
+
+    def test_select_does_not_click_wrong_panel_after_transient_unknown_page(self):
+        nav, session = self._nav(["map:1", "map:1", "unknown", "map:7"])
+        with patch.object(street_ui, "offset", return_value=(50, 0)), \
+                patch.object(street_ui, "clear", return_value=True):
+            with self.assertRaises(HuntExit) as ctx:
+                nav.select(SPOTS[0], SPOTS[4])
+        self.assertIn("而不是", str(ctx.exception))
+        clicks = [e for e in session.events if e[0] == "click"]
+        self.assertEqual(len(clicks), 1)
+
     def test_select_drags_then_clicks(self):
         frames = ["map:1", "map:closed", "map:closed", "map:5"]
         nav, session = self._nav(frames)
