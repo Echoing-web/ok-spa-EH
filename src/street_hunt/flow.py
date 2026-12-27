@@ -13,7 +13,6 @@ readable balance.
 """
 from __future__ import annotations
 
-import math
 from typing import Optional, Tuple
 
 from . import street_ui, street_vision, turn_rate
@@ -34,10 +33,10 @@ ROAM_ALARM_POLL_SECONDS = 0.08
 CATCH_STEP_SECONDS = 0.5
 CATCH_STEER_LIMIT = 180
 CHASE_SECONDS = 45.0
-SWEEP_DEGREES = 12.0
 AIM_DEAD_ANGLE = 1.5
 EXPOSE_HOLD_SECONDS = 0.08
 EXPOSE_RETRY_SECONDS = 2.0
+OBSERVE_LOST_POLLS = 3
 EXHAUSTED_REASON = "领奖次数已用完"
 
 CLAIM_PENDING_MESSAGE = "领奖后未能确认到账（未见过账提示且余额不符合），已保留待核销记录并停止。"
@@ -315,38 +314,81 @@ class StreetHuntFlow:
         return self._fight()
 
     def _observe_and_expose(self, first_frame) -> bool:
-        """Hold the observe button while aiming; return True when the expose prompt is seen."""
+        """Hold observe while still walking after the target; True once 「揭发」 shows.
+
+        Getting close no longer stops the chase: ``W`` stays held in short steps
+        while the observe button is down, and every fresh frame steers toward the
+        red ring tip.  While LOCK is on the minimap is hidden, so it just walks
+        straight at the locked target.  A red ring that stays unreadable for a few
+        polls (and no LOCK) means the target got away; the caller then stops.
+        """
         self._guard()
+        deadline = self._now() + float(self.settings.expose_seconds)
+        frame = first_frame
+        missing = 0
         with self.session.mouse_held(self.actions.observe, self._guard):
-            begin = self._now()
-            deadline = begin + float(self.settings.expose_seconds)
-            first_angle = None
             while self._now() <= deadline:
                 self._guard()
-                frame = self.session.screen()
                 if self.vision.page(frame) != PAGE_WORLD:
-                    break
+                    return False
                 if self.vision.can_expose(frame):
-                    return True
-                ring = self.vision.ring(frame)
-                state = self.vision.watching(frame)
-                if ring is not None and ring.angle is not None and first_angle is None:
-                    first_angle = ring.angle
-                if state == street_vision.LOCK:
-                    if ring is not None and ring.angle is not None and abs(ring.angle) > AIM_DEAD_ANGLE:
-                        units = turn_rate.TURN.units(ring.angle)
+                    self._guard()
+                    self.session.click_mouse(self.actions.expose, self._guard, EXPOSE_HOLD_SECONDS)
+                    self.session.sleep(0.12)
+                    return self._await_provoke()
+                remaining = deadline - self._now()
+                if remaining <= 0:
+                    break
+                seen = {"frame": frame, "prompt": False, "lost": False}
+                last_check = None
+
+                def follow():
+                    nonlocal last_check, missing
+                    now = self._now()
+                    if last_check is not None and now - last_check < ROAM_ALARM_POLL_SECONDS:
+                        return False
+                    last_check = now
+                    self._guard()
+                    current = self.session.screen()
+                    seen["frame"] = current
+                    if self.vision.page(current) != PAGE_WORLD:
+                        return True
+                    if self.vision.can_expose(current):
+                        seen["prompt"] = True
+                        return True
+                    if self.vision.watching(current) == street_vision.LOCK:
+                        missing = 0
+                        return False
+                    current_ring = self.vision.ring(current)
+                    if current_ring is None or current_ring.color != street_vision.RED:
+                        missing += 1
+                        if missing >= OBSERVE_LOST_POLLS:
+                            seen["lost"] = True
+                            return True
+                        return False
+                    missing = 0
+                    if (current_ring.angle is not None
+                            and abs(current_ring.angle) > AIM_DEAD_ANGLE):
+                        units = self._chase_units(current_ring.angle)
                         if units:
-                            self.session.view_turn(units, self._guard, observing=True)
-                else:
-                    sweep = SWEEP_DEGREES * math.sin((self._now() - begin) * 1.2)
-                    target = sweep - float(first_angle or 0.0)
-                    if abs(target) > 1.0:
-                        units = turn_rate.TURN.units(target)
-                        if units:
-                            self.session.view_turn(units, self._guard, observing=True)
-                self._sleep(0.08)
-        self._guard()
-        return self.vision.can_expose(self.session.screen())
+                            self.session.steer_turn(units, self._guard)
+                    return False
+
+                self.session.activity_keys(
+                    ("w",), min(CATCH_STEP_SECONDS, remaining), self._guard,
+                    while_held=follow,
+                )
+                frame = seen["frame"]
+                if seen["prompt"]:
+                    # Click 「揭发」 while observe is still held: releasing observe
+                    # first can hide the prompt before the click lands.
+                    self._guard()
+                    self.session.click_mouse(self.actions.expose, self._guard, EXPOSE_HOLD_SECONDS)
+                    self.session.sleep(0.12)
+                    return self._await_provoke()
+                if seen["lost"]:
+                    return False
+        return False
 
     def _await_provoke(self) -> bool:
         deadline = self._now() + EXPOSE_RETRY_SECONDS

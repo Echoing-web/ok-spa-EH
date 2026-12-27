@@ -22,7 +22,7 @@ from src.street_hunt.street_ui import SPOTS
 
 WORLD_TOKENS = (
     "world_plain", "world_marker", "world_roam", "alarmed", "prompt", "battle", "targeted",
-    "offset_ring", "aligned_ring",
+    "offset_ring", "aligned_ring", "close_ring", "observe_offset",
 )
 RED_RING = sv.Ring(sv.RED, sv.NEAR, 0.0)
 
@@ -90,6 +90,8 @@ class FlowSession:
         self.turns = 0
         self.holds = []
         self.calibrations = 0
+        self.observing = False
+        self.turn_on_observe = False
 
     def now(self):
         return self.clock.now
@@ -145,7 +147,12 @@ class FlowSession:
         self.events.append(("hold_start", keys))
         held = 0.0
         limit = float(seconds)
-        reveal_at = 0.35 if callable(while_held) and self.mode in ("world_marker", "world_roam") else None
+        observing_target = self.observing and self.mode in ("close_ring", "observe_offset")
+        reveal_at = (
+            0.35 if callable(while_held)
+            and (self.mode in ("world_marker", "world_roam") or observing_target)
+            else None
+        )
         while held < limit - 1e-9:
             if reveal_at is not None and held < reveal_at - 1e-9:
                 step = 0.01
@@ -158,6 +165,10 @@ class FlowSession:
                     and self.mode in ("world_marker", "world_roam")):
                 # Moving into range reveals the red wanted ring while W is held.
                 self.mode = "alarmed"
+            if (reveal_at is not None and held >= reveal_at - 1e-9
+                    and self.observing and self.mode in ("close_ring", "observe_offset")):
+                # Only while the observe button is held does 「揭发」 show up.
+                self.mode = "prompt"
             if callable(while_held) and while_held():
                 break
             if callable(release_when) and release_when():
@@ -188,7 +199,14 @@ class FlowSession:
             def __enter__(self_inner):
                 guard()
                 session.events.append(("held", key))
+                if key == "right":
+                    session.observing = True
+                    if session.turn_on_observe and session.mode == "close_ring":
+                        session.mode = "observe_offset"
             def __exit__(self_inner, *exc):
+                if key == "right":
+                    session.observing = False
+                session.events.append(("unheld", key))
                 return False
         return _Ctx()
 
@@ -204,11 +222,16 @@ class FakeVision:
         return None if frame == "unknown" else frame
 
     def alarmed(self, frame):
-        return frame in ("alarmed", "prompt", "offset_ring", "aligned_ring")
+        return frame in ("alarmed", "prompt", "offset_ring", "aligned_ring",
+                         "close_ring", "observe_offset")
 
     def ring(self, frame):
         if frame == "offset_ring":
             return sv.Ring(sv.RED, sv.NEAR, 20.0)
+        if frame == "close_ring":
+            return sv.Ring(sv.RED, sv.BESIDE, None)
+        if frame == "observe_offset":
+            return sv.Ring(sv.RED, sv.NEAR, 15.0)
         return RED_RING if frame in ("alarmed", "prompt", "aligned_ring") else None
 
     def watching(self, frame):
@@ -418,6 +441,65 @@ class TestStreetHuntFlow(unittest.TestCase):
         end = next(i for i, event in enumerate(session.events)
                    if event[0] == "hold_end" and event[1] == ("w",))
         self.assertTrue(start < turn_index < end, "steering must happen while W is held")
+
+    def test_close_target_keeps_walking_and_observing_until_expose_prompt(self):
+        """Beside the target the chase must not stand still: W and observe stay down until 「揭发」."""
+        flow, session, vision, nav, combat, _ = self._build(start="close_ring")
+        result = flow.run()
+
+        self.assertEqual(result.caught, 1)
+        self.assertEqual(combat.calls, 1)
+        right_down = session.events.index(("held", "right"))
+        right_up = session.events.index(("unheld", "right"))
+        left_click = session.events.index(("click_mouse", "left"))
+        self.assertLess(right_down, right_up)
+        self.assertLess(right_down, left_click, "「揭发」 is clicked while observe is still held")
+        self.assertLess(left_click, right_up)
+        observing = session.events[right_down:right_up]
+        self.assertTrue(
+            any(e[0] == "activity_keys" and e[1] == ("w",) for e in observing),
+            "W must stay held while observing a close target",
+        )
+        self.assertLess(
+            session.holds[0], 0.5,
+            "the step must end as soon as the prompt appears, not run out its full length",
+        )
+
+    def test_observing_steers_camera_at_red_ring_tip_while_walking(self):
+        """With observe held, a still-off red ring keeps steering the camera while W is down."""
+        flow, session, vision, nav, combat, _ = self._build(start="close_ring")
+        session.turn_on_observe = True
+        result = flow.run()
+
+        self.assertEqual(result.caught, 1)
+        right_down = session.events.index(("held", "right"))
+        right_up = session.events.index(("unheld", "right"))
+        observing = session.events[right_down:right_up]
+        expected = max(-180, min(180, round(15.0 * 0.75 / turn_rate.TURN.value)))
+        hold_start = next(i for i, e in enumerate(observing) if e[0] == "hold_start")
+        hold_end = next(i for i, e in enumerate(observing) if e[0] == "hold_end")
+        turns = [i for i, e in enumerate(observing) if e[0] == "view_turn"]
+        self.assertIn(("view_turn", expected, False), observing)
+        self.assertTrue(
+            any(hold_start < i < hold_end for i in turns),
+            "steering must happen while W is held during observe",
+        )
+
+    def test_observing_gives_up_and_releases_when_target_ring_disappears(self):
+        """A red ring unreadable for several polls while observing ends the chase without clicking."""
+        flow, session, vision, nav, combat, _ = self._build(start="close_ring")
+        original_ring = vision.ring
+        vision.ring = lambda frame: None if session.observing else original_ring(frame)
+        result = flow.run()
+
+        self.assertEqual(result.caught, 0)
+        self.assertEqual(combat.calls, 0)
+        self.assertNotIn(("click_mouse", "left"), session.events)
+        right_down = session.events.index(("held", "right"))
+        right_up = session.events.index(("unheld", "right"))
+        observing = session.events[right_down:right_up]
+        self.assertTrue(any(e[0] == "hold_end" and e[1] == ("w",) for e in observing),
+                        "W must be released before observe is released")
 
     def test_claim_disabled_by_default_declines_offer_and_never_registers(self):
         flow, session, vision, nav, combat, _ = self._build(next_mode="claim")
