@@ -1,4 +1,4 @@
-"""解包《白银之城》版本资源包并生成红藤秘弈本地 SQLite 索引。
+"""解包《白银之城》版本资源包并生成本地 SQLite 索引。
 
 用法（在仓库根目录）::
 
@@ -8,8 +8,7 @@
 产物（默认在 ``D:\\ok-spa-gamedata\\<版本目录>\\``）::
 
     manifest.json          包指纹、解包文件数
-    raw\\01_红藤秘弈\\...    配置表、脚本、界面与配置、图片、协议
-    raw\\92_中文文本\\...     多语言文本表（仅保留中文相关表）
+    raw\\<资料分组>\\...      资源包内全部资料分组（配置表、脚本、界面、图片、场景等）
     kb.sqlite              只读知识索引（表定义/行、文本、Lua 常量与原型、UI 部件）
     kb.sqlite.tmp          构建中间文件，成功后原子替换
 
@@ -98,9 +97,12 @@ def ensure_extracted(
     data_dir: str | os.PathLike | None = None,
     *,
     force: bool = False,
-    groups: tuple[str, ...] = GROUPS,
+    groups: tuple[str, ...] | None = None,
 ) -> tuple[Path, dict]:
-    """必要时解包到 ``data_dir/<版本>/raw``，返回 (版本目录, manifest)。"""
+    """必要时解包到 ``data_dir/<版本>/raw``，返回 (版本目录, manifest)。
+
+    ``groups=None``（默认）收录资源包内全部一级分组；传入元组时只解这些分组。
+    """
     zip_path = Path(zip_path)
     base = Path(data_dir) if data_dir is not None else DEFAULT_DATA_DIR
     with zipfile.ZipFile(zip_path) as zf:
@@ -117,7 +119,14 @@ def ensure_extracted(
                 isinstance(old, dict)
                 and old.get("zip", {}).get("sha256") == fp["sha256"]
                 and old.get("zip", {}).get("size") == fp["size"]
-                and sorted(old.get("group_counts", {})) == sorted(groups)
+                and (
+                    (groups is None and old.get("scope") == "all")
+                    or (
+                        groups is not None
+                        and old.get("scope") != "all"
+                        and sorted(old.get("group_counts", {})) == sorted(groups)
+                    )
+                )
                 and (out_dir / "raw").is_dir()
             ):
                 return out_dir, old
@@ -139,7 +148,7 @@ def ensure_extracted(
                 continue
             rel = name[len(root):]
             parts = PurePosixPath(rel).parts
-            if not parts or parts[0] not in groups:
+            if not parts or (groups is not None and parts[0] not in groups):
                 continue
             if any(part in ("..", "") for part in parts) or ":" in parts[0]:
                 raise ValueError(f"可疑的压缩包条目: {name!r}")
@@ -156,7 +165,8 @@ def ensure_extracted(
         "extracted_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "zip": fp,
         "root_in_zip": root,
-        "groups": list(groups),
+        "scope": "all" if groups is None else "selected",
+        "groups": sorted(counts),
         "group_counts": dict(sorted(counts.items())),
         "total_files": sum(counts.values()),
         "total_bytes": total_bytes,
@@ -392,7 +402,7 @@ def _build_config_tables(conn: sqlite3.Connection, entries: list[dict], file_ids
 def _build_scripts(conn: sqlite3.Connection, entries: list[dict], file_ids: dict[str, int]) -> dict[str, int]:
     n_scripts = n_protos = n_instrs = 0
     for entry in entries:
-        if entry["group_name"] != GROUPS[0] or entry["subdir"] != SCRIPT_SUBDIR or entry["ext"] != "luac":
+        if entry["subdir"] != SCRIPT_SUBDIR or entry["ext"] != "luac":
             continue
         data = entry["abs_path"].read_bytes()
         try:
@@ -448,7 +458,7 @@ def _build_scripts(conn: sqlite3.Connection, entries: list[dict], file_ids: dict
 def _build_ui_widgets(conn: sqlite3.Connection, entries: list[dict], file_ids: dict[str, int]) -> int:
     rows: list[tuple] = []
     for entry in entries:
-        if entry["group_name"] != GROUPS[0] or entry["subdir"] != UI_SUBDIR or entry["ext"] != "json":
+        if entry["subdir"] != UI_SUBDIR or entry["ext"] != "json":
             continue
         try:
             obj = json.loads(entry["abs_path"].read_text(encoding="utf-8-sig"))
@@ -549,6 +559,7 @@ def build_database(out_dir: Path) -> Path:
             "version": str(manifest.get("version", out_dir.name)),
             "zip_name": str(manifest.get("zip", {}).get("name", "")),
             "zip_sha256": str(manifest.get("zip", {}).get("sha256", "")),
+            "scope": str(manifest.get("scope", "selected")),
             "built_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
             "stats": json.dumps(stats, ensure_ascii=False),
         }
@@ -596,7 +607,7 @@ def build(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="解包红藤秘弈资源包并生成 SQLite 索引")
+    parser = argparse.ArgumentParser(description="解包游戏资源包并生成 SQLite 索引")
     parser.add_argument("--zip", default=None, help="资源包 zip（默认取 D:\\ok-spa-gamedata 下最新的 zip）")
     parser.add_argument("--out", default=None, help="数据输出根目录（默认 D:\\ok-spa-gamedata）")
     parser.add_argument("--force", action="store_true", help="即使包指纹未变也重新解包")

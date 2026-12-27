@@ -130,7 +130,7 @@ py -3.12 -m venv .venv
 
 `tools/check.py` 会一起执行上述检查。更多说明见[开发与发布](https://yibotvt.github.io/docs/development/)和 [`AGENTS.md`](AGENTS.md)。
 
-红藤卡牌的商店权重与拉格成长可与官方资源表对照校验：`tools/game_kb` 可离线解包游戏资源包、导出卡牌知识，并把文本、脚本摘要、界面、协议与图片清单整理成可检索的本地对话知识库（`knowledge build/search`），`src/cardgame/official_facts.json` 保存校验用的官方数值，见[开发与发布](https://yibotvt.github.io/docs/development/#game-data-kb)与[全量对话知识库](https://yibotvt.github.io/docs/development/#conversation-knowledge)。
+红藤卡牌的商店权重与拉格成长可与官方资源表对照校验：`tools/game_kb` 默认全量解包游戏资源包的全部一级分组、导出卡牌知识，并把全组文本、脚本摘要、界面、协议、图片模板候选、文件目录与配置/文本原文整理成可检索的本地对话知识库（`knowledge build/search`），`src/cardgame/official_facts.json` 保存校验用的官方数值，见[开发与发布](https://yibotvt.github.io/docs/development/#game-data-kb)与[全量对话知识库](https://yibotvt.github.io/docs/development/#conversation-knowledge)。图片模板候选按 `--category image` 检索，分块的 `meta.raw_path` 指向本地原图；是否适配 16:9 与实机模板效果仍需单独验证。把《希尔伯特旅馆》这类整理资料解压到版本目录的 `supplements/` 后，`knowledge build` 会自动纳入 `hotel` 类别，`knowledge search --category hotel` 即可检索，也可用 `--supplements-dir` 指定位置。
 
 ## 许可证与致谢
 

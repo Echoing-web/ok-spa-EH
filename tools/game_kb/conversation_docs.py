@@ -18,6 +18,10 @@ _CATEGORY_DESC = OrderedDict([
     ("ui", "UMG 界面蓝图：控件树、绑定属性、嵌套子界面"),
     ("protocol", "cs_balatro.proto 原文拆分：总览与逐条消息/枚举"),
     ("assets", "PNG 等图片资源清单（逻辑名、尺寸、体积、相对路径）"),
+    ("file", "全量解包文件目录：每个文件的逻辑名、分组、类型、哈希与原始绝对路径"),
+    ("image", "图片模板候选：逻辑名、尺寸、内容哈希、包内相对路径与原始绝对路径"),
+    ("source", "全量配置表/文本原文分块：保留 JSON/CSV 原文，长文件按 10 万字符切块"),
+    ("hotel", "《希尔伯特旅馆》本地补充资料：素材索引、催化剂、事件、礼宾卡、纪念品、层级、商店与玩法文本"),
 ])
 
 
@@ -157,7 +161,7 @@ def _docs_scripts(conn: sqlite3.Connection, docs: Path) -> None:
     index_lines = [
         "# 脚本模块索引", "",
         f"共 {len(rows)} 个分块：{len(modules)} 个模块概览、{len(protos)} 组原型摘要；另有 {len(modules)} 份完整反汇编在 `disasm/<脚本名>.txt`。", "",
-        "> 239 份脚本文件中有 15 组同逻辑名重名文件：每个模块取指令总数最多的一份作为规范内容，其余列在概览的「变体」里。", "",
+        "> 每个模块取指令总数最多的一份作为规范内容；非红藤分组的逻辑名带分组前缀，其余重名变体列在概览的「变体」里。", "",
         "| 脚本 | 原型数 | 指令数 | 变体数 | 模块分块 |", "|---|---:|---:|---:|---|",
     ]
     for name, module in modules.items():
@@ -169,7 +173,7 @@ def _docs_scripts(conn: sqlite3.Connection, docs: Path) -> None:
         body = [
             f"# 脚本 {name}", "",
             "> 模块概览、每个原型的摘要（行号、参数、常量、局部变量、upvalue）在此；完整字节码反汇编见 "
-            f"`disasm/{name}.txt`。", "",
+            f"`disasm/{name.replace('/', '__')}.txt`。", "",
             "## 模块概览", "", module["content"], "",
             f"分块 `{module['id']}` · 来源 `{module['source']}`", "",
         ]
@@ -226,7 +230,7 @@ def _docs_protocol(conn: sqlite3.Connection, docs: Path) -> None:
         index_lines.append(f"| [{stem}]({_safe(stem)}.md) | {len(defs)} | `{header['id']}` |")
         body = [
             f"# 协议 {stem}", "",
-            "> 由 `cs_balatro.proto` 原文拆分，行注释一并保留；每个 message/enum 一个分块。", "",
+            "> 由 `.proto` 原文拆分，行注释一并保留；每个 message/enum 一个分块。", "",
             "## 总览", "", header["content"], "",
             f"分块 `{header['id']}` · 来源 `{header['source']}`", "",
         ]
@@ -261,6 +265,70 @@ def _docs_assets(conn: sqlite3.Connection, docs: Path) -> None:
     _write(out / "png_catalog.md", "\n".join(body))
 
 
+def _docs_hotel(conn: sqlite3.Connection, docs: Path) -> None:
+    rows = conn.execute("SELECT * FROM chunks WHERE category = 'hotel' ORDER BY rowid").fetchall()
+    if not rows:
+        return
+    groups: OrderedDict[str, list[sqlite3.Row]] = OrderedDict()
+    for row in rows:
+        groups.setdefault(row["subcategory"], []).append(row)
+    out = docs / "hotel"
+    out.mkdir(parents=True, exist_ok=True)
+    index_lines = [
+        "# 希尔伯特旅馆补充资料文档索引", "",
+        f"共 {len(rows)} 个分块，按主题拆分为 {len(groups)} 篇文档。每张 CSV 的每一行整理为一节，"
+        "正文展示清洗后的字段，原始字段值保存在分块的 `meta.fields` 中；玩法文本的 `TransInfo` 先解析 JSON "
+        "再展示。素材索引只列 07_原始配置与素材 内的路径，不复制原文件。", "",
+        "| 主题 | 分块数 | 文档 |", "|---|---:|---|",
+    ]
+    for sub, items in groups.items():
+        filename = _safe(sub) + ".md"
+        index_lines.append(f"| {sub} | {len(items)} | [{filename}]({filename}) |")
+        body = [
+            f"# 希尔伯特旅馆 · {sub}", "",
+            "> 由 `tools.game_kb knowledge build` 从本地补充资料生成；每节对应一个知识分块。"
+            "资料属于本地整理数据，不随仓库发布，也不代表实机验收。", "",
+        ]
+        body += [_section(chunk) for chunk in items]
+        _write(out / filename, "\n".join(body))
+    _write(out / "_index.md", "\n".join(index_lines))
+
+
+def _docs_resources(conn: sqlite3.Connection, docs: Path) -> None:
+    images = conn.execute("SELECT * FROM chunks WHERE category = 'image' ORDER BY rowid").fetchall()
+    if not images:
+        return
+    out = docs / "resources"
+    out.mkdir(parents=True, exist_ok=True)
+    stats = conn.execute(
+        "SELECT category, subcategory, COUNT(*) AS n FROM chunks "
+        "WHERE category IN ('file', 'image', 'source') GROUP BY category, subcategory ORDER BY category, subcategory"
+    ).fetchall()
+    index_lines = [
+        "# 全量资源文档索引", "",
+        "> 图片与原始文件只保留在 `raw/`，知识库记录目录、尺寸、哈希与原始绝对路径，不内嵌二进制。", "",
+        "| 类别 | 分组 | 分块数 |", "|---|---|---:|",
+    ]
+    for row in stats:
+        index_lines.append(f"| `{row['category']}` | {row['subcategory']} | {row['n']} |")
+    index_lines += ["", "图片模板候选见 [image_templates.md](image_templates.md)。"]
+    _write(out / "_index.md", "\n".join(index_lines))
+    lines = [
+        "# 图片模板候选清单", "",
+        f"> 共 {len(images)} 张 PNG。按实际分辨率、缩放与界面状态裁剪校准后再用于模板匹配；"
+        "完整绝对路径可用 `knowledge get image/<包内相对路径> --json` 读取 `meta.raw_path`。", "",
+        "| 逻辑名 | 尺寸 | 大小(字节) | 内容哈希 | 包内相对路径 |", "|---|---|---:|---|---|",
+    ]
+    for row in images:
+        meta = json.loads(row["meta_json"] or "{}")
+        cells = [
+            str(meta.get("logical_name", "")), f"{meta.get('width') or '?'}x{meta.get('height') or '?'}",
+            str(meta.get("size_bytes", "")), str(meta.get("content_hash") or "—"), str(meta.get("rel_path", "")),
+        ]
+        lines.append("| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |")
+    _write(out / "image_templates.md", "\n".join(lines))
+
+
 def write_chunk_docs(out_dir: str | Path) -> int:
     """在 out_dir/docs/ 下生成分类文档，返回写出的 Markdown 篇数。"""
     out_dir = Path(out_dir)
@@ -278,6 +346,8 @@ def write_chunk_docs(out_dir: str | Path) -> int:
         _docs_ui(conn, docs)
         _docs_protocol(conn, docs)
         _docs_assets(conn, docs)
+        _docs_resources(conn, docs)
+        _docs_hotel(conn, docs)
     finally:
         conn.close()
     return len(list(docs.rglob("*.md")))
@@ -305,6 +375,22 @@ def _overview_markdown(manifest: dict[str, Any]) -> str:
     lines += ["", "## 覆盖核对", "", "| 项目 | 数量 |", "|---|---:|"]
     for key, value in coverage.items():
         lines.append(f"| `{key}` | {value} |")
+    supplements = manifest.get("supplements") or []
+    if supplements:
+        lines += [
+            "", "## 补充资料", "",
+            "> 以下资料库由用户提供并解压在本地版本目录的 `supplements/` 下，只保存在本机 `knowledge/`，"
+            "不随 ok-spa 仓库发布。它们补充游戏知识，但不代表实机验收结论。", "",
+            "| 资料库 | 分块 | 数据行 | 说明文档 | 原始归档 | 归档文件数 | SHA-256 |",
+            "|---|---:|---:|---:|---|---:|---|",
+        ]
+        for item in supplements:
+            lines.append(
+                f"| {item.get('name', '')} | {item.get('chunks', 0)} | {item.get('rows', 0)} | "
+                f"{item.get('info_docs', 0)} | {item.get('archive') or '—'} | "
+                f"{item.get('archive_files') if item.get('archive_files') is not None else '—'} | "
+                f"`{item.get('archive_sha256') or '—'}` |"
+            )
     lines += [
         "", "## 目录", "",
         "```text",
@@ -323,8 +409,11 @@ def _overview_markdown(manifest: dict[str, Any]) -> str:
         "python -m tools.game_kb knowledge search 可用次数 --category script --limit 5",
         "python -m tools.game_kb knowledge search 重啸 --category text --json",
         "python -m tools.game_kb knowledge search \"提升成对等级\" --substring",
+        "python -m tools.game_kb knowledge search 按钮 --category image --limit 10",
+        "python -m tools.game_kb knowledge search 怪物 --category source --limit 10",
         "python -m tools.game_kb knowledge get text/c_zh/1211403002",
         "python -m tools.game_kb knowledge get cardgame/jokers/1 --json",
+        "python -m tools.game_kb knowledge get image/08_角色与队伍/图片/example.png --json",
         "python -m tools.game_kb knowledge outline",
         "python -m tools.game_kb knowledge stats",
         "```", "",
@@ -337,7 +426,10 @@ def _overview_markdown(manifest: dict[str, Any]) -> str:
         "- 界面蓝图只含控件树、绑定属性、嵌套子界面与扩展解析器类型，不含本地化文案；文案通过文本 ID 在文本表中查。",
         "- 牌组列表的 `suit` / `point`、原型里的枚举数值均保留官方原始值，不猜测其映射。",
         "- 同一 ID 的中文文本在不同拆分源里不一致时，正文只给清洗后的主文本，异文单独成块（`text-conflict`）。",
-        "- 原始解包文件与图片、脚本二进制都不复制进 knowledge/，只在 chunk 的 source / rel_path 中记录位置。", "",
+        "- 原始解包文件与图片、脚本二进制都不复制进 knowledge/；`file` / `image` 分块的 `meta.raw_path` 给出原始绝对路径，"
+        "`source` 分块保存配置表/文本原文（长文件切块），不复制二进制素材。", "",
+        "- `hotel` 逐行索引旅馆补充资料的 17 张 CSV 与两份说明文档；同名不同 ID 的条目保持独立，"
+        "原始字段保留在 `meta.fields`，催化剂简介与效果模板、Cost 与售价等差异不做合并或换算。", "",
     ]
     return "\n".join(lines)
 

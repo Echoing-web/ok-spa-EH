@@ -3,7 +3,7 @@
 输入是 ``tools.game_kb build`` 生成的 ``kb.sqlite`` 与同目录下的 ``raw/`` 解包文件；
 产物是一个独立目录（默认 ``<kb.sqlite 所在版本目录>/knowledge/``）：
 
-- ``chunks.jsonl``：每行一个知识分块（文本、异文、配置、脚本、界面、协议、素材、总览）；
+- ``chunks.jsonl``：每行一个知识分块（文本、异文、配置、脚本、界面、协议、素材、补充资料、总览）；
 - ``index.sqlite``：``chunks`` 原文表 + FTS5 虚表，中文按二元组、英文按单词/驼峰切分；
 - ``docs/``：可直接阅读的 Markdown 文档（按类别/脚本/界面/协议拆分）；
 - ``disasm/``：每个脚本模块的完整 Luau 反汇编文本；
@@ -26,8 +26,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import luac
-from .build import UI_SUBDIR
+from . import hotel_supplement, luac
+from .build import CONFIG_SUBDIR, GROUPS, SCRIPT_SUBDIR, UI_SUBDIR
 from .export_knowledge import (
     BUFF_TABLE,
     CONST_TABLE,
@@ -44,6 +44,9 @@ from .export_knowledge import (
 
 SCHEMA = "ok-spa.gamedata.conversation/1"
 _ASSET_BATCH = 60
+_SOURCE_CHUNK_CHARS = 100_000
+_SOURCE_EXT_RANK = {"json": 0, "csv": 1, "js": 2, "jsonl": 3}
+_SOURCE_SKIP_GROUPS = {"00_资源总览", "92_中文文本"}
 
 _CORE_TABLES = {
     JOKER_TABLE, TAROT_TABLE, PLANET_TABLE, HAND_TABLE, BUFF_TABLE,
@@ -419,11 +422,13 @@ def _proto_summary(name: str, proto: sqlite3.Row, consts: list[sqlite3.Row]) -> 
 def _add_scripts(w: _Writer, conn: sqlite3.Connection, disasm_dir: Path) -> dict[str, int]:
     rows = conn.execute(
         "SELECT id, file_id, logical_name, source_path, n_protos, n_instructions FROM scripts "
-        "ORDER BY logical_name, n_instructions DESC, id"
+        "ORDER BY source_path, logical_name, n_instructions DESC, id"
     ).fetchall()
     groups: OrderedDict[str, list[sqlite3.Row]] = OrderedDict()
     for row in rows:
-        groups.setdefault(row["logical_name"], []).append(row)
+        group_name = row["source_path"].split("/", 1)[0]
+        key = row["logical_name"] if group_name == GROUPS[0] else f"{group_name}/{row['logical_name']}"
+        groups.setdefault(key, []).append(row)
     disasm_dir.mkdir(parents=True, exist_ok=True)
     n_protos_total = 0
     for name, group in groups.items():
@@ -464,7 +469,7 @@ def _add_scripts(w: _Writer, conn: sqlite3.Connection, disasm_dir: Path) -> dict
             id=f"script/{name}", category="script", subcategory="module", title=f"脚本 {name}",
             source=src, content="\n".join(module_lines),
             meta={"script": name, "protos": canon["n_protos"], "instructions": canon["n_instructions"],
-                  "variants": variants},
+                  "variants": variants, "group": canon["source_path"].split("/", 1)[0]},
         )
 
         sections: list[str] = []
@@ -478,7 +483,9 @@ def _add_scripts(w: _Writer, conn: sqlite3.Connection, disasm_dir: Path) -> dict
                       "last_line_defined": proto["last_line_defined"], "n_instructions": proto["n_instructions"]},
             )
             sections.append(_disasm_text(name, proto, consts))
-        (disasm_dir / f"{name}.txt").write_text("\n".join(sections), encoding="utf-8", newline="\n")
+        (disasm_dir / f"{name.replace('/', '__')}.txt").write_text(
+            "\n".join(sections), encoding="utf-8", newline="\n"
+        )
         n_protos_total += len(protos)
     return {"files": len(rows), "canonical": len(groups), "protos": n_protos_total, "disasm_files": len(groups)}
 
@@ -543,13 +550,14 @@ def _ui_content(name: str, canon: sqlite3.Row, variants: list[sqlite3.Row], raw_
 
 def _add_ui(w: _Writer, conn: sqlite3.Connection, raw_dir: Path) -> dict[str, int]:
     rows = conn.execute(
-        "SELECT id, logical_name, rel_path, size_bytes FROM files "
+        "SELECT id, group_name, logical_name, rel_path, size_bytes FROM files "
         "WHERE ext = 'json' AND rel_path LIKE ? ORDER BY logical_name, size_bytes DESC, id",
         (f"%/{UI_SUBDIR}/%",),
     ).fetchall()
     groups: OrderedDict[str, list[sqlite3.Row]] = OrderedDict()
     for row in rows:
-        groups.setdefault(row["logical_name"], []).append(row)
+        key = row["logical_name"] if row["group_name"] == GROUPS[0] else f"{row['group_name']}/{row['logical_name']}"
+        groups.setdefault(key, []).append(row)
     n_widgets = 0
     for name, group in groups.items():
         canon, variants = group[0], group[1:]
@@ -648,11 +656,17 @@ def _proto_header(text: str, spans: list[tuple[int, int]]) -> str:
 
 def _add_protocol(w: _Writer, conn: sqlite3.Connection, raw_dir: Path) -> dict[str, int]:
     rows = conn.execute(
-        "SELECT logical_name, rel_path FROM files WHERE ext = 'proto' ORDER BY logical_name, rel_path"
+        "SELECT group_name, logical_name, rel_path FROM files WHERE ext = 'proto' "
+        "ORDER BY group_name, logical_name, rel_path"
     ).fetchall()
-    n_defs = 0
+    groups: OrderedDict[str, list[sqlite3.Row]] = OrderedDict()
     for row in rows:
-        stem = row["logical_name"]
+        key = row["logical_name"] if row["group_name"] == GROUPS[0] else f"{row['group_name']}/{row['logical_name']}"
+        groups.setdefault(key, []).append(row)
+    n_defs = 0
+    for stem, group in groups.items():
+        row = group[0]
+        variants = [item["rel_path"] for item in group[1:]]
         raw_path = raw_dir / row["rel_path"]
         if not raw_path.is_file():
             raise FileNotFoundError(f"原始解包文件缺失: {raw_path}")
@@ -667,7 +681,8 @@ def _add_protocol(w: _Writer, conn: sqlite3.Connection, raw_dir: Path) -> dict[s
             id=f"protocol/{stem}", category="protocol", subcategory="header", title=f"协议 {stem} 总览",
             source=row["rel_path"], content=header_content,
             meta={"stem": stem, "file": row["rel_path"],
-                  "definitions": [{"kind": k, "name": n} for k, n, _ in defs]},
+                  "definitions": [{"kind": k, "name": n} for k, n, _ in defs],
+                  "variants": variants},
         )
         for kind, name, block in defs:
             w.add(
@@ -682,6 +697,130 @@ def _add_protocol(w: _Writer, conn: sqlite3.Connection, raw_dir: Path) -> dict[s
 # --------------------------------------------------------------------------- #
 # 图片等素材清单
 # --------------------------------------------------------------------------- #
+def _subdir_of(rel_path: str) -> str:
+    parts = rel_path.split("/")
+    return parts[1] if len(parts) > 2 else ""
+
+
+def _add_full_resources(w: _Writer, conn: sqlite3.Connection, raw_dir: Path) -> dict[str, int]:
+    """为全量解包补充文件目录、图片模板候选与配置/文本原文检索分块。"""
+    rows = conn.execute(
+        "SELECT group_name, rel_path, logical_name, ext, content_hash, variant, size_bytes, width, height "
+        "FROM files ORDER BY rel_path"
+    ).fetchall()
+    n_images = 0
+    for row in rows:
+        rel = row["rel_path"]
+        group = row["group_name"]
+        subdir = _subdir_of(rel)
+        logical = row["logical_name"]
+        ext = row["ext"]
+        abs_path = str((raw_dir / rel).resolve())
+        meta = {
+            "rel_path": rel, "raw_path": abs_path, "logical_name": logical, "group_name": group,
+            "subdir": subdir, "ext": ext, "size_bytes": row["size_bytes"],
+            "content_hash": row["content_hash"], "variant": row["variant"],
+        }
+        lines = [
+            f"包内路径: {rel}",
+            f"逻辑名: {logical}",
+            f"分组: {group}",
+            f"子目录: {subdir or '（根目录）'}",
+            f"类型: {ext}",
+            f"大小: {row['size_bytes']} 字节",
+            f"内容哈希: {row['content_hash'] or '—'}",
+            f"变体编号: {row['variant'] if row['variant'] is not None else '—'}",
+            f"原始绝对路径: {abs_path}",
+        ]
+        if ext == "png":
+            lines.insert(5, f"图片尺寸: {row['width'] or '?'}x{row['height'] or '?'}")
+        w.add(
+            id=f"file/{rel}", category="file", subcategory=group,
+            title=f"文件 {logical}.{ext}", source=rel, content="\n".join(lines), meta=meta,
+        )
+        if ext == "png":
+            n_images += 1
+            img_w, img_h = row["width"], row["height"]
+            image_meta = dict(meta, template_candidate=True, width=img_w, height=img_h)
+            image_lines = [
+                f"图片模板候选: {logical}",
+                f"尺寸: {img_w or '?'}x{img_h or '?'}",
+                f"大小: {row['size_bytes']} 字节",
+                f"分组: {group}",
+                f"子目录: {subdir or '（根目录）'}",
+                f"内容哈希: {row['content_hash'] or '—'}",
+                f"变体编号: {row['variant'] if row['variant'] is not None else '—'}",
+                f"包内相对路径: {rel}",
+                f"原始绝对路径: {abs_path}",
+                "用途: 可作为模板匹配候选；使用前按实际分辨率、缩放与界面状态裁剪校准并核对唯一性。",
+            ]
+            w.add(
+                id=f"image/{rel}", category="image", subcategory=group,
+                title=f"图片模板候选 {logical} ({img_w or '?'}x{img_h or '?'})",
+                source=rel, content="\n".join(image_lines), meta=image_meta,
+            )
+
+    # 配置表与文本原文：界面 JSON、红藤配置表已有结构化分块，不重复收录。
+    source_groups: OrderedDict[tuple[str, str, str], list[sqlite3.Row]] = OrderedDict()
+    for row in rows:
+        rel = row["rel_path"]
+        group = row["group_name"]
+        subdir = _subdir_of(rel)
+        ext = row["ext"]
+        if ext not in _SOURCE_EXT_RANK or group in _SOURCE_SKIP_GROUPS:
+            continue
+        if subdir in (UI_SUBDIR, SCRIPT_SUBDIR):
+            continue
+        if group == GROUPS[0] and subdir == CONFIG_SUBDIR:
+            continue
+        source_groups.setdefault((group, subdir, row["logical_name"]), []).append(row)
+
+    n_source_chunks = 0
+    n_source_variants = 0
+    for (group, subdir, logical), variants in source_groups.items():
+        canon = min(
+            variants,
+            key=lambda r: (_SOURCE_EXT_RANK[r["ext"]], -int(r["size_bytes"] or 0), r["rel_path"]),
+        )
+        rel = canon["rel_path"]
+        n_source_variants += len(variants) - 1
+        try:
+            text = (raw_dir / rel).read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if canon["ext"] == "json":
+            try:
+                text = json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":"))
+            except (ValueError, TypeError):
+                pass
+        if not text:
+            text = "（空文件）"
+        total = max(1, (len(text) + _SOURCE_CHUNK_CHARS - 1) // _SOURCE_CHUNK_CHARS)
+        for index in range(1, total + 1):
+            start = (index - 1) * _SOURCE_CHUNK_CHARS
+            suffix = f" [{index}/{total}]" if total > 1 else ""
+            w.add(
+                id=f"source/{rel}/{index}", category="source", subcategory=group,
+                title=f"{logical} · {group}/{subdir or '根目录'}{suffix}", source=rel,
+                content=text[start:start + _SOURCE_CHUNK_CHARS],
+                meta={
+                    "rel_path": rel, "raw_path": str((raw_dir / rel).resolve()),
+                    "logical_name": logical, "group_name": group, "subdir": subdir,
+                    "ext": canon["ext"], "size_bytes": canon["size_bytes"],
+                    "content_hash": canon["content_hash"], "variant": canon["variant"],
+                    "variants": [r["rel_path"] for r in variants if r["rel_path"] != rel],
+                    "chunk": index, "chunks": total,
+                },
+            )
+            n_source_chunks += 1
+
+    return {
+        "files": len(rows), "images": n_images, "source_files": len(source_groups),
+        "source_chunks": n_source_chunks, "source_variants": n_source_variants,
+    }
+
+
 def _add_assets(w: _Writer, conn: sqlite3.Connection) -> dict[str, int]:
     rows = conn.execute(
         "SELECT logical_name, rel_path, width, height, size_bytes FROM files WHERE ext = 'png' ORDER BY rel_path"
@@ -709,10 +848,14 @@ _USAGE = [
     "读取: python -m tools.game_kb knowledge get <分块ID> [--json]",
     "提纲: python -m tools.game_kb knowledge outline",
     "统计: python -m tools.game_kb knowledge stats",
+    "旅馆补充资料: python -m tools.game_kb knowledge search <关键词> --category hotel",
+    "资源检索: python -m tools.game_kb knowledge search <关键词> --category image|file|source",
+    "图片模板: python -m tools.game_kb knowledge get image/<包内相对路径> --json 获取 raw_path 原始路径",
 ]
 
 
-def _overview_content(meta: dict[str, str], counts: dict[str, int], coverage: dict[str, Any]) -> str:
+def _overview_content(meta: dict[str, str], counts: dict[str, int], coverage: dict[str, Any],
+                      supplements: list[dict[str, Any]] | None = None) -> str:
     lines = [
         "红藤秘弈全量对话知识库（资源包总览）",
         f"来源版本: {meta.get('version', '')}",
@@ -724,14 +867,23 @@ def _overview_content(meta: dict[str, str], counts: dict[str, int], coverage: di
         "分类统计:",
     ]
     lines += [f"  - {k}: {v}" for k, v in counts.items()]
+    if supplements:
+        lines += ["", "补充资料库:"]
+        for item in supplements:
+            archive = item.get("archive") or "（未记录归档名）"
+            lines.append(
+                f"  - {item.get('name', '')}: {item.get('chunks', 0)} 块；"
+                f"档案 {archive}；SHA-256 {item.get('archive_sha256') or '（未记录）'}"
+            )
     lines += ["", "覆盖核对:"] + [f"  - {k}: {v}" for k, v in coverage.items()]
     lines += ["", "使用方式（在仓库根目录运行）:"] + [f"  {line}" for line in _USAGE]
     return "\n".join(lines)
 
 
 def build_conversation_kb(db_path: str | Path, out_dir: str | Path | None = None,
-                          raw_dir: str | Path | None = None) -> dict[str, Any]:
-    """从 kb.sqlite 与 raw/ 生成对话知识库目录，返回摘要。"""
+                          raw_dir: str | Path | None = None,
+                          supplements_dir: str | Path | None = None) -> dict[str, Any]:
+    """从 kb.sqlite、raw/ 和可选 supplements/ 生成对话知识库目录，返回摘要。"""
     from .conversation_docs import write_chunk_docs, write_overview_docs
 
     db_path = Path(db_path)
@@ -741,6 +893,16 @@ def build_conversation_kb(db_path: str | Path, out_dir: str | Path | None = None
     raw = Path(raw_dir) if raw_dir is not None else version_dir / "raw"
     if not raw.is_dir():
         raise FileNotFoundError(f"原始解包目录不存在: {raw}（界面蓝图与协议原文需要它，可用 --raw-dir 指定）")
+    explicit_supplements = supplements_dir is not None
+    supplements_root = Path(supplements_dir) if explicit_supplements else version_dir / "supplements"
+    hotel_root: Path | None = None
+    if supplements_root.is_dir():
+        hotel_root = hotel_supplement.find_hotel_supplement(supplements_root)
+    if explicit_supplements and hotel_root is None:
+        raise FileNotFoundError(
+            f"补充资料目录中未找到《希尔伯特旅馆》资料库: {supplements_root}"
+            "（需要 00_素材索引.csv 以及 01_催化剂 等解压目录）"
+        )
     out = Path(out_dir) if out_dir is not None else version_dir / "knowledge"
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.parent / (out.name + ".tmp")
@@ -760,6 +922,8 @@ def build_conversation_kb(db_path: str | Path, out_dir: str | Path | None = None
             ui = _add_ui(w, conn, raw)
             pr = _add_protocol(w, conn, raw)
             assets = _add_assets(w, conn)
+            full = _add_full_resources(w, conn, raw) if meta.get("scope") == "all" else None
+            supplements: list[dict[str, Any]] = []
             coverage = {
                 "text_rows": tx["rows"], "text_conflicts": tx["conflicts"],
                 "conflict_variants": tx["conflict_variants"],
@@ -771,11 +935,21 @@ def build_conversation_kb(db_path: str | Path, out_dir: str | Path | None = None
                 "protocol_files": pr["files"], "protocol_definitions": pr["definitions"],
                 "assets_png": assets["png"],
             }
+            if full is not None:
+                coverage.update({
+                    "resource_files": full["files"], "image_chunks": full["images"],
+                    "source_files": full["source_files"], "source_chunks": full["source_chunks"],
+                    "source_variants": full["source_variants"],
+                })
+            if hotel_root is not None:
+                hotel = hotel_supplement.add_hotel_supplement(w, hotel_root)
+                coverage.update(hotel["coverage"])
+                supplements.append(hotel["manifest"])
             counts = dict(w.counts)
             counts["overview"] = 1
             w.add(
                 id="overview/pack", category="overview", subcategory="资源包", title="红藤秘弈资源包总览",
-                source="kb.sqlite meta", content=_overview_content(meta, counts, coverage),
+                source="kb.sqlite meta", content=_overview_content(meta, counts, coverage, supplements),
                 meta={"version": meta.get("version", ""), "zip_sha256": meta.get("zip_sha256", "")},
             )
         finally:
@@ -796,6 +970,8 @@ def build_conversation_kb(db_path: str | Path, out_dir: str | Path | None = None
             },
             "coverage": coverage,
         }
+        if supplements:
+            manifest["supplements"] = supplements
         write_chunk_docs(tmp)
         docs = list((tmp / "docs").rglob("*.md"))
         manifest["stats"]["docs"] = len(docs) + 1  # 另有 docs/00-概览.md

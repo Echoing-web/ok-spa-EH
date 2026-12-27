@@ -235,7 +235,7 @@ The tool only reads local images; it does not capture the screen, send input, ru
 .\.venv\Scripts\python.exe -m tools.game_kb export-cardgame
 ```
 
-`build` parses the resource pack into `kb.sqlite` under the version directory. The CLI also offers read-only query subcommands such as `tables`, `table`, `text`, `search`, `script`, `widgets`, and `assets`; see `-m tools.game_kb --help` for arguments.
+`build` unpacks every top-level group in the resource pack by default and writes `kb.sqlite` under the version directory; `manifest.json` records `scope: all`, all groups, and file counts. The CLI also offers read-only query subcommands such as `tables`, `table`, `text`, `search`, `script`, `widgets`, and `assets`; see `-m tools.game_kb --help` for arguments.
 
 `export-cardgame` writes two files:
 
@@ -246,7 +246,9 @@ Nine official descriptions have parameters that cannot be rendered directly (for
 
 #### Full conversation knowledge base (`knowledge`) {#conversation-knowledge}
 
-`knowledge build` turns `kb.sqlite` and the unpacked `raw/` directory into a complete corpus for conversational retrieval under `<version directory>/knowledge/` (also outside version control): `chunks.jsonl` (one chunk per line with id, category, subcategory, title, source, content, and meta), `index.sqlite` (a read-only SQLite FTS5 index), `docs/` (topic Markdown documents), `disasm/` (full disassembly text for every script module), plus `manifest.json` and `README.md`. The build only reads the original pack, `raw/`, and `kb.sqlite`; images and script binaries are not copied into the knowledge base.
+`knowledge build` turns `kb.sqlite` and the fully unpacked `raw/` directory into a complete corpus for conversational retrieval under `<version directory>/knowledge/` (also outside version control): `chunks.jsonl` (one chunk per line with id, category, subcategory, title, source, content, and meta), `index.sqlite` (a read-only SQLite FTS5 index), `docs/` (topic Markdown documents), `disasm/` (full disassembly text for every script module), plus `manifest.json` and `README.md`. The build only reads the original pack, `raw/`, and `kb.sqlite`; images and script binaries are not copied into the knowledge base. Full scope adds a catalogue chunk for every file, plus searchable entries for non-Hongteng scripts, UI blueprints, raw configuration/text files, and image-template candidates.
+
+If third-party curated data is unpacked under `<version directory>/supplements/` (subdirectory name starting with `希尔伯特旅馆_完整资料库` and containing `00_素材索引.csv`), `knowledge build` discovers it automatically and writes it into the `hotel` category—no code changes needed. `knowledge build --supplements-dir <dir>` accepts either the unpacked archive directory or its supplements root; an explicitly supplied location without the data is an error. The current `希尔伯特旅馆_完整资料库_20261224.zip` contains 1,661 files; 17 curated CSVs contribute 7,656 rows plus 2 README chunks, for 7,658 chunks and 19 `docs/hotel/` pages. Counts follow the supplied archive and are recorded in `knowledge/manifest.json` under `supplements` (archive name, SHA-256, and file count come from the `.source.json` written at extraction time).
 
 ```powershell
 # Build/rebuild the full knowledge base (reads <version>/kb.sqlite and raw/, writes <version>/knowledge/)
@@ -260,6 +262,17 @@ Nine official descriptions have parameters that cannot be rendered directly (for
 .\.venv\Scripts\python.exe -m tools.game_kb knowledge get text/c_zh/1211403002
 .\.venv\Scripts\python.exe -m tools.game_kb knowledge outline
 .\.venv\Scripts\python.exe -m tools.game_kb knowledge stats
+# Search the Hilbert Hotel supplement (one chunk per row of 17 CSVs, plus 2 READMEs)
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge search "红玉珠" --category hotel --limit 5
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge search "希尔伯特旅馆" --category hotel --topic 玩法文本
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge get hotel/catalyst/1001
+# Full resources: find image-template candidates, file records, and raw config/text by path or name
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge search "角色立绘" --category image --limit 10
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge get image/08_角色与队伍/图片/<filename>.png --json
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge search "技能配置" --category source --limit 5
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge search "UMG_Battle" --category ui
+# Point to another location explicitly (the unpacked directory or its supplements root)
+.\.venv\Scripts\python.exe -m tools.game_kb knowledge build --supplements-dir D:\path\to\supplements
 ```
 
 Chunk categories:
@@ -271,9 +284,15 @@ Chunk categories:
 - `ui`: widget trees, bound properties, and nested sub-widgets of the UMG UI blueprints.
 - `protocol`: an overview of `cs_balatro.proto` plus one chunk per message definition.
 - `assets`: the PNG catalogue (logical name, dimensions, size, pack-relative path).
+- `file`: the full unpacked-file catalogue, one chunk per file (`file/<pack-relative path>`), with logical name, group, subdirectory, extension, size, hash, and original image dimensions.
+- `image`: PNG image-template candidates, one chunk per file (`image/<pack-relative path>`); `meta.raw_path` points to the local original, `meta.width`/`height` come from the index, and `meta.template_candidate` is `true`. Whether a template fits 16:9, duplicates another image, or works in the live game still requires verification under the project's visual conventions; the knowledge base does not copy the originals.
+- `source`: raw configuration/text files not covered by structured `cardgame` tables (JSON, CSV, JS, JSONL), chunked by file at roughly 100,000 characters (`source/<pack-relative path>/<n>`); `meta.raw_path` points to the original, `meta.chunk`/`chunks` give the chunk position, and `meta.variants` lists same-logical-name variants. `00_资源总览`, `92_中文文本`, script/UI directories, and Hongteng configuration tables do not use raw source chunks.
+- `hotel`: the third-party curated Hilbert Hotel data — one chunk per row of 17 CSVs plus one per README (2). It covers the material index, catalysts (pool references, level parameters, reshape sources), random events (catalogue, options, nodes, dialogue), concierge cards, souvenirs, floor entrances and steps, shop goods, membership perks, and gameplay text. Ids are `hotel/<kind>/<key>` (for example `hotel/catalyst/1001`, `hotel/level-step/10101-1`; the material index uses its CSV row number as `hotel/asset/<row>`); `outline` / `stats` lists every topic.
 - `overview`: resource-pack summary and retrieval notes.
 
 `knowledge search` filters categories with `--category` and subcategories with `--topic` (for example `c_zh`, `小丑`, `配置表:p_balatropveleveltable`); `--json` returns full-content records, `knowledge get <chunk id>` fetches one chunk, and `outline` / `stats` summarize the categories and manifest. No full Lua decompiler is implemented: the knowledge base gives line numbers, proto structure, constants, and bytecode disassembly as evidence, so source-level meaning must be inferred from the disassembly rather than guessed. UI blueprints carry no localized text; text is looked up by id in the text tables, and differing variants of one text id are listed without picking a winner. The game prose and UI text in `knowledge/` belong to the game itself; never commit the original assets or build outputs to the repository.
+
+`hotel` chunks keep the source granularity of one row per fact: rows are not merged across tables, units are not converted, and identically titled entries with different primary keys are not collapsed (two event ids sharing a title each get a chunk). `content` is presentation-ready: rich-text tags such as `<color>` are removed and line endings normalized, while original values are preserved verbatim in `meta.fields` keyed by the original CSV header. When a gameplay-text `TransInfo` value is a JSON string, its decoded form is stored in `meta.decoded_fields` and shown in `content`. Duplicate primary keys, missing files, or missing headers fail the build and leave the previous index untouched; PNG originals are not copied into the knowledge base. The unpacked directory, archive, and index are all local data and still must not be committed; the dataset is curated reference material, not live acceptance evidence.
 
 ## Offline replay {#offline-replay}
 

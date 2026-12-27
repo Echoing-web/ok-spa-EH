@@ -76,14 +76,13 @@ FINAL_FINE_PX = 70
 FINAL_SMALL_PX = 300
 FINAL_TARGET_Y_MIN = 100
 FINAL_TARGET_Y_MAX = 480
-# In the fifth room (template 62) the distant door badge can fade out while
-# the floating lodging-reward label is still readable.  That label is only a
-# temporary walking waypoint there: never an interaction target.  It sits
-# lower than the final-room labels, so search a taller region and do not reuse
-# the final-room vertical bound.
-FIFTH_ROOM_WAYPOINT_SEARCH = (320, 40, 1880, 660)
-FIFTH_ROOM_WAYPOINT_Y_MIN = 100
-FIFTH_ROOM_WAYPOINT_Y_MAX = 620
+# The distant door badge can fade out while the floating lodging-reward label
+# is still readable.  That label is only a temporary walking waypoint in any
+# room: never an interaction target.  It sits lower than the final-room labels,
+# so search a taller region and do not reuse the final-room vertical bound.
+BONUS_WAYPOINT_SEARCH = (320, 40, 1880, 660)
+BONUS_WAYPOINT_Y_MIN = 100
+BONUS_WAYPOINT_Y_MAX = 620
 # A fight room's hourglass carries the same floating battle badge as a door
 # (for example 精英战斗).  Unlike a door badge, it floats directly above the
 # glass, so the horizontal aim point is the screen centre.
@@ -377,18 +376,27 @@ def _bright(frame, box, minimum: int = 3000) -> bool:
     return int((frame[t:b, l:r, :3].min(axis=2) > 175).sum()) >= minimum
 
 
-def parse_progress(words) -> tuple[int, int] | None:
-    """Read exactly one consistent ``current/total`` hotel counter."""
+def parse_progress(words, *, require_level: bool = True) -> tuple[int, int] | None:
+    """Read exactly one consistent ``current/total`` hotel counter.
+
+    ``require_level=False`` is for the narrow counter crop that only carries
+    ``进度 current/total`` without the tier header; door labels can cover the
+    wide HUD while this counter stays readable.
+    """
     values: set[tuple[int, int]] = set()
     words = tuple(words)
     joined = "".join(words)
-    if not any(level in joined for level in HOTEL_LEVELS):
+    if require_level and not any(level in joined for level in HOTEL_LEVELS):
         return None
     for index, word in enumerate(words):
         match = _PROGRESS.fullmatch(word)
         if not match:
             continue
-        if not word.startswith("进度") and "进度" not in words[max(index - 1, 0):index + 2]:
+        if (
+            require_level
+            and not word.startswith("进度")
+            and "进度" not in words[max(index - 1, 0):index + 2]
+        ):
             return None
         values.add((int(match.group(1)), int(match.group(2))))
     if len(values) != 1:
@@ -953,8 +961,8 @@ def final_room_target(
     return (x, y)
 
 
-def fifth_room_waypoint(view: FrameView) -> tuple[int, int] | None:
-    """Return the floating 住宿激励 label used as a temporary room-5 waypoint.
+def bonus_waypoint(view: FrameView) -> tuple[int, int] | None:
+    """Return the floating 住宿激励 label used as a temporary walking waypoint.
 
     The caller must only use this while no door target is visible, must switch
     back to a door as soon as one is recognized, and must never press F from
@@ -962,11 +970,11 @@ def fifth_room_waypoint(view: FrameView) -> tuple[int, int] | None:
     template 62 (about y=470) at long range.
     """
     candidates: list[tuple[int, int, int]] = []
-    for word in view.locate(FIFTH_ROOM_WAYPOINT_SEARCH, scale=view.door_scale):
+    for word in view.locate(BONUS_WAYPOINT_SEARCH, scale=view.door_scale):
         if FINAL_REWARD_LABEL not in _door_key(word.text):
             continue
         x, y = word.center
-        if not (FIFTH_ROOM_WAYPOINT_Y_MIN <= y <= FIFTH_ROOM_WAYPOINT_Y_MAX):
+        if not (BONUS_WAYPOINT_Y_MIN <= y <= BONUS_WAYPOINT_Y_MAX):
             continue
         if word.width < 20 or word.width > 360 or word.height < 10:
             continue
@@ -1072,8 +1080,12 @@ def room_evidence(
     line/tight crops when those samples are inconclusive.  Tier ``I`` still
     needs one of the non-HUD crops to agree.
     """
+    progress = parse_progress(
+        view.words(ROOM_COUNTER, scale=view.text_scale), require_level=False
+    )
     words = view.words(ROOM_HUD, scale=view.text_scale)
-    progress = parse_progress(words)
+    if progress is None:
+        progress = parse_progress(words)
     if progress is None:
         return None, None
     if not include_tier:

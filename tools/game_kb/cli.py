@@ -413,7 +413,9 @@ def cmd_knowledge_build(args) -> int:
     from .conversation_kb import build_conversation_kb
 
     db = resolve_db(args.data_dir, args.db)
-    result = build_conversation_kb(db, args.out, raw_dir=args.raw_dir)
+    result = build_conversation_kb(
+        db, args.out, raw_dir=args.raw_dir, supplements_dir=args.supplements_dir
+    )
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
@@ -501,7 +503,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", default=None, help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("build", help="解包资源包并重建索引")
+    p = sub.add_parser("build", help="解包资源包全部分组并重建索引")
     p.add_argument("--zip", default=None)
     p.add_argument("--out", default=None)
     p.add_argument("--force", action="store_true")
@@ -573,12 +575,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = knowledge_sub.add_parser("build", parents=[common], help="从 kb.sqlite 与原始解包目录生成知识库")
     p.add_argument("--out", default=None, help="输出目录（默认 <索引所在版本目录>/knowledge）")
     p.add_argument("--raw-dir", default=None, help="原始解包目录（默认 <索引所在版本目录>/raw）")
+    p.add_argument(
+        "--supplements-dir", default=None,
+        help="补充资料根目录或《希尔伯特旅馆》资料目录（默认 <索引所在版本目录>/supplements；显式指定但未找到时报错）",
+    )
     p.set_defaults(func=cmd_knowledge_build)
 
     p = knowledge_sub.add_parser("search", parents=[common, kindex], help="检索对话知识分块（FTS5，中文按二元组）")
     p.add_argument("query")
     p.add_argument("--limit", type=int, default=8)
-    p.add_argument("--category", default=None, help="只看某个类别，如 cardgame / text / script / ui / protocol / assets")
+    p.add_argument("--category", default=None, help="只看某个类别，如 cardgame / text / script / ui / protocol / assets / file / image / source")
     p.add_argument("--topic", default=None, help="只看某个子类别，如 小丑 / 牌型 / c_zh / 配置表:p_balatropveleveltable")
     p.add_argument("--all", action="store_true", help="所有词都必须命中（默认任一命中即可）")
     p.add_argument("--substring", action="store_true", help="跳过 FTS，直接按子串匹配")
