@@ -18,6 +18,7 @@ import json, os, sys, tempfile, time
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QPushButton, QTextBrowser
+from ok.ui.qt.common.config import Language, cfg
 from src.axis import model
 from src.axis.page import AxisPage
 from src.workshop_client import Client
@@ -25,6 +26,7 @@ from src.workshop_install import WorkshopInstaller
 from src.workshop_mock import MockWorkshopService, axis_blob, plugin_archive, work_row
 from src.workshop_page import WorkshopPage
 
+cfg.language = Language.CHINESE_SIMPLIFIED
 APP = "1.1.0"
 TEXT = "\\n".join([
     "名称: 演示轴",
