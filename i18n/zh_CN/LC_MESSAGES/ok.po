@@ -2607,3 +2607,15 @@ msgid ""
 "attack back afterwards."
 msgstr ""
 "配合游戏内简化战斗并开启进攻辅助：出现战斗界面后，按一次锁定键（默认中键），再按住鼠标左键完成连击。已经锁定的目标不会重复锁定。战斗特效导致界面短暂消失时保持按住，无法确认战斗状态时松开。任务启用期间，出现「化解」提示时按空格，出现「闪避」提示时按闪避键，随后从新画面恢复按住攻击。"
+
+msgid "Daily Stabilizer Limit"
+msgstr "每日稳定剂上限"
+
+msgid ""
+"Daily Training only. Use at most this many inventory stabilizers per day "
+"when a single run is unaffordable and the stamina objective is incomplete. 0"
+" disables use. Never buys stamina."
+msgstr "仅限日常历练。精力不够单次且精力消耗任务未完成时，每天最多使用指定数量的背包稳定剂。0 表示关闭。不会购买精力。"
+
+msgid "Daily Stabilizer Limit must be an integer from 0 to 3."
+msgstr "每日稳定剂上限必须是 0 到 3 的整数。"

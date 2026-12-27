@@ -10,23 +10,24 @@ Each claim is verified by its receipt and :class:`TrainingBudget` decides
 single/double rewards and when to stop.  Before a claim click is sent the
 planned charge is written to a durable pending ledger (:mod:`src.pending_charges`);
 a click whose receipt cannot be verified blocks later training until the
-player checks the game and archives that single record.  No stamina refill or
-team change is performed: ``重案回顾`` dungeons use the current party, always
-claim the single 60-stamina reward and stop when the weekly attempt count is
-exhausted.
+player checks the game and archives that single record. Only the opt-in daily
+step can use inventory stabilizers. Weekly bosses use the current party,
+claim the single 60-stamina reward and stop once attempts are exhausted.
 """
 from dataclasses import dataclass, field
 
 from src.daily_rewards import (STOPPED_MESSAGE, DailyRewardsRunner, RewardsError,
                                RewardsReport)
 from src.daily_rewards_reader import normalize_frame as normalize_daily_frame
+from src.daily_stabilizer import DailyStabilizer
 from src.pending_charges import (PendingChargeError, PendingChargeLedger,
                                  default_ledger)
 from src.task_control import is_task_cancel, task_is_disabled
-from src.training_budget import TrainingBudget, TrainingBudgetError
+from src.training_budget import TrainingBudgetError
+from src.training_energy import STABILIZER_ENERGY, TrainingEnergy
 from src.training_flow import (TrainingExhausted, TrainingFlow, TrainingSkip,
                                TrainingTargetUnavailable)
-from src.training_options import GOAL_CHOOSE, GOAL_MATERIALS
+from src.training_options import DAILY_STABILIZER_MAX, GOAL_CHOOSE, GOAL_MATERIALS
 from src.training_reader import (TRAINING_DUNGEON_OPTIONS, TrainingReader, TrainingReceipt,
                                  training_group)
 
@@ -97,7 +98,7 @@ class TrainingRunner(DailyRewardsRunner):
     def __init__(self, session, *, mode="until_empty", limit_runs=3, multiplier="auto",
                  unit=30, reserve=0, dungeon=None, combat_timeout=270.0, poll=.20,
                  stability_timeout=8.0, journal=None, skip_unavailable=False,
-                 goal_material=_UNSET_GOAL, total_budget=480):
+                 goal_material=_UNSET_GOAL, total_budget=480, daily_stabilizer_limit=0):
         task = getattr(session, "task", None)
         if task is None:
             raise ValueError("TrainingRunner needs a session with a task for input and OCR")
@@ -129,10 +130,16 @@ class TrainingRunner(DailyRewardsRunner):
         super().__init__(session, reader=TrainingReader(task=task),
                          stability_timeout=stability_timeout, poll=.35,
                          sections=("training",))
-        self.budget = TrainingBudget(
+        if type(daily_stabilizer_limit) is not int or not 0 <= daily_stabilizer_limit <= DAILY_STABILIZER_MAX:
+            raise ValueError("Daily Stabilizer Limit must be an integer from 0 to 3.")
+        allowed = bool(daily_stabilizer_limit and not (self.weekly or self.follow_goal or skip_unavailable))
+        self.energy = TrainingEnergy(
             mode, limit_runs, "1x" if self.weekly else multiplier,
-            60 if self.weekly else 30, reserve=reserve, total_budget=total_budget)
+            60 if self.weekly else 30, reserve=reserve, total_budget=total_budget,
+            allow_energy_use=allowed, stabilizer_max=daily_stabilizer_limit)
+        self.budget = self.energy.budget
         self.journal = journal if journal is not None else default_ledger()
+        self.stabilizer = DailyStabilizer(session, self.journal, self.energy) if allowed else None
         self.combat_timeout = float(combat_timeout)
         self.poll = float(poll)
         self.skip_unavailable = bool(skip_unavailable)
@@ -143,6 +150,17 @@ class TrainingRunner(DailyRewardsRunner):
             combat_guard=self._combat_guard, clock=self._clock,
             goal_material=self.goal_material,
         )
+
+    def _needs_stabilizer_check(self, available):
+        if self.stabilizer is None:
+            return False
+        # For an opted-in daily, read the starting progress before even a
+        # naturally affordable bill. A restart must not reuse a stale Roam row.
+        if self.budget.can_afford_next(available):
+            return True
+        return (available < self.budget.unit
+                and self.energy.stabilizers_used < self.energy.stabilizer_max
+                and self.budget.can_afford_next(available + STABILIZER_ENERGY))
 
     def _combat_guard(self, *, owned_controls=()):
         """Keep all safety checks; exclude only buttons our own hold injected."""
@@ -275,6 +293,7 @@ class TrainingRunner(DailyRewardsRunner):
                         "doubled": charge.doubled,
                         "energy_before": baseline,
                         "energy_verified": verified.energy,
+                        **(self.stabilizer.battle_detail() if self.stabilizer else {}),
                     },
                     expected={
                         "runs": charge.runs,
@@ -444,6 +463,21 @@ class TrainingRunner(DailyRewardsRunner):
             in_panel = pending_claim is None
             for _ in range(99):
                 self._check()
+                if in_panel and self._needs_stabilizer_check(baseline):
+                    self.report.returned_home = False
+                    list_view = self.stabilizer.prepare(self.flow, list_view)
+                    self.report.notes.extend(self.stabilizer.report.notes)
+                    self.stabilizer.report.notes.clear()
+                    if list_view is None:
+                        self._leave_panel()
+                        if self.budget.mode == "fixed" and not self.budget.finished(baseline):
+                            raise RewardsError("日常历练已停止，未达到指定轮数。", code="training_budget")
+                        if not self.report.confirmed_runs:
+                            skipped = True
+                            self.report.outcome = "skipped"
+                            self.report.reason = "日常精力任务已结束或没有可用的稳定剂。"
+                        break
+                    baseline = list_view.energy
                 charge = self.budget.next_charge(baseline)
                 if charge is None:
                     if pending_claim is not None:
@@ -454,7 +488,7 @@ class TrainingRunner(DailyRewardsRunner):
                         self._exit_result(retry_from)
                         retry_from = None
                         in_panel = False
-                    if in_panel and (self.budget.reserve > 0 or self.weekly):
+                    if in_panel and (self.budget.reserve > 0 or self.weekly or self.stabilizer):
                         self._leave_panel()
                         in_panel = False
                     if not self.budget.finished(baseline):
@@ -532,7 +566,7 @@ class TrainingRunner(DailyRewardsRunner):
                     self._note(
                         "Training · 重案回顾没有再来一次按钮，已重新打开历练列表并确认精力")
                     continue
-                if self.budget.reserve > 0:
+                if self.budget.reserve > 0 or self._needs_stabilizer_check(available_after):
                     # With a stamina reserve the result page's Retry button is
                     # never used.  Exit through the world HUD and re-read the
                     # actual balance from the training list before planning
@@ -542,7 +576,8 @@ class TrainingRunner(DailyRewardsRunner):
                     retry_from = None
                     self._note(
                         "Training · reserve enabled; re-reading stamina from the training "
-                        "list instead of using the Retry button")
+                        "list instead of using the Retry button" if self.budget.reserve
+                        else "Training · re-reading the daily objective before another battle")
                     next_dungeon = self._next_goal_target()
                     if next_dungeon is not None and next_dungeon != self.selected_dungeon:
                         self._switch_goal_target(next_dungeon)

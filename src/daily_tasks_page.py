@@ -796,7 +796,7 @@ class DailyTasksPage(CustomTab):
         detail.addWidget(self.detail_description)
         detail.addSpacing(4)
         self.training_panel = DailyTrainingOptions(
-            _default_display_config(), self.detail_card,
+            _default_display_config(), self.detail_card, daily=True,
         )
         self.training_panel.value_changed.connect(self._on_training_changed)
         self.training_panel.hide()

@@ -54,6 +54,18 @@ The capability is shared: when Auto Training withdraws from a dungeon, result, o
 
 Offline tests cover queue order, read-only and switch preconditions, continuing after failure, blocking after exit failure, stopping, and boundary states. The new manual queue reuse and safe exit have not been verified item by item end to end in the real game. For first use, schedule one manual row and observe its full exit and report before arranging several rows.
 
+## Inventory stabilizers for Daily Training {#daily-stabilizer}
+
+Select the built-in **Auto Training** row under **Daily Tasks**, choose a dungeon and set **Stabilizers**. The default is Off. Choose a limit of 1, 2 or 3 bottles per day. The limit resets at 04:00 UTC+8 and survives restarts. It is tracked by masked UID, so roles with the same masked UID share the limit.
+
+![Auto Training settings with a daily limit of three bottles. The default is Off.](../daily-stabilizer.png)
+
+When enabled, the task checks Roam progress and claims ready objectives and activity rewards before each battle. It uses one ordinary inventory stabilizer only if stamina is below the 30 points needed for a single run, activity is below 100, the 150-point stamina objective is incomplete and one bottle enables another run within the reserve and budget. It never uses a bottle just for a double reward or spends currency. After using a bottle, the task checks progress again before another battle and stops at the target.
+
+No refill is sent while a battle charge is missing from today's Roam progress, a previous charge is under review or the day's older records cannot identify the role and starting progress. Independent reward claims can continue.
+
+Standalone training, manual rows in the Daily queue, training queues, weekly bosses, goal-based training and read-only preview cannot use items. The task verifies the role, selection, item and inventory before confirming. A receipt must show one fewer bottle and an increase of 60 stamina, allowing one extra point from natural recovery. Uncertain results remain in pending review without a retry.
+
 ## Standalone Auto Training {#auto-training}
 
 Auto Training remains a separate manual entry with its own settings and **does not replace the built-in training step on Daily Tasks or a manually added training row** (nor vice versa). All three share the training implementation, but each stores or reads its own dungeon selection, mode, and switches: built-in training uses the Daily page's settings, while a manually added training row and the standalone entry read Auto Training's own settings (the former gets a configuration snapshot each run). The standalone entry is independent of the page switches and `Read Only (No Claim)`; a manual training row is scheduled by the daily queue and obeys its rules.
@@ -65,7 +77,7 @@ Auto Training remains a separate manual entry with its own settings and **does n
 
 When entering training from the main menu or open world, a leftover estate report/estate page or a confirmed partner profile left by a previous item is handled as a known page: the training flow asks shared recovery to navigate back once, requires the world or main menu, and restarts its bounded entrance wait on fresh frames. The estate assist report is accepted only from the full estate reader. Other pages, including frames still showing training itself, are not backed out as leftovers; failed cleanup reports an unconfirmed entrance without more clicks. See [Shared page recovery](recovery.md).
 
-The standalone entry also offers `Training Total Stamina Budget` (default 480, range 0–480). The cap counts only confirmed battle charges; natural recovery and stamina items do not raise it, and 0 means one battle only. A fixed run target still stops early when the budget is insufficient. `Allow Stamina Item Use` (off by default) and `Training Stabilizer Limit` (default 0) have policy validation only: this version does not yet read or use stamina items through the game UI, so it never buys or consumes stabilizers; the queue never uses them either.
+The standalone entry also offers `Training Total Stamina Budget` (default 480, range 0–480). The cap counts only confirmed battle charges; natural recovery and stamina items do not raise it, and 0 means one battle only. A fixed run target still stops early when the budget is insufficient. `Allow Stamina Item Use` (off by default) and `Training Stabilizer Limit` (default 0) only validate the standalone task configuration. Neither enables stabilizers for Daily Training.
 
 ## 重案回顾 (Weekly Boss) {#weekly-boss}
 

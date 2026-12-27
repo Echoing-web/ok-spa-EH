@@ -2991,3 +2991,18 @@ msgstr ""
 "combat cannot be confirmed. While the task is enabled, it answers the 化解 "
 "prompt with Space and the 闪避 prompt with the dodge key, chaining the held "
 "attack back afterwards."
+
+msgid "Daily Stabilizer Limit"
+msgstr "Daily Stabilizer Limit"
+
+msgid ""
+"Daily Training only. Use at most this many inventory stabilizers per day "
+"when a single run is unaffordable and the stamina objective is incomplete. 0"
+" disables use. Never buys stamina."
+msgstr ""
+"Daily Training only. Use at most this many inventory stabilizers per day "
+"when a single run is unaffordable and the stamina objective is incomplete. 0"
+" disables use. Never buys stamina."
+
+msgid "Daily Stabilizer Limit must be an integer from 0 to 3."
+msgstr "Daily Stabilizer Limit must be an integer from 0 to 3."

@@ -1,0 +1,411 @@
+"""Daily-only stabilizer use. All geometry refers to the normalized 1280x720 client."""
+import re
+import time
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from src import keybindings
+from src.accounts import mask_uid
+from src.click_timing import click_task_relative
+from src.daily_rewards import DailyRewardsRunner, RewardsError
+from src.daily_rewards_reader import HEIGHT, WIDTH, gray
+from src.frame_geometry import geometry_of, map_reference_point
+from src.pending_charges import PendingChargeError
+from src.runtime_clock import timing_paused
+from src.training_energy import STABILIZER_ENERGY, USE_STABILIZER, StabilizerReceipt
+
+_KIND = "training_stabilizer"
+_PLUS = (1121, 41)
+_TARGET = 150
+_OBJECTIVE = "累计消耗150点精力"
+
+
+def daily_remaining(words):
+    """Associate the counter and +60 reward with the same incomplete row."""
+    titles = [(x, y) for text, x, y in words if text == _OBJECTIVE]
+    if len(titles) != 1:
+        return None
+    x, y = titles[0]
+    progress = [int(match[1]) for text, u, v in words
+                if abs(x - u) < 96 and 26 <= v - y <= 68
+                and (match := re.fullmatch(r"进度(0|[1-9][0-9]{0,2})/150", text))]
+    points = [text for text, u, v in words if u - x > 300 and 4 <= v - y <= 45 and text == "+60"]
+    if len(progress) == len(points) == 1 and progress[0] < _TARGET:
+        return _TARGET - progress[0]
+    return None
+
+
+def refill_button(image):
+    """Require the bright plus itself, not just the digits next to it."""
+    patch = gray(image[29:53, 1109:1133])
+    if patch.shape != (24, 24):
+        return False
+    arms = np.minimum(patch[11:13, 6:18], patch[6:18, 11:13].T)
+    corners = patch[np.ix_([7, 8, 15, 16], [7, 8, 15, 16])]
+    return bool(arms.mean() > 130 and corners.max() < 72)
+
+
+def _selected(image):
+    """Purple item on the left, gold currency on the right. Only the left is outlined."""
+    hsv = cv2.cvtColor(image[296:326, 519:747], cv2.COLOR_BGR2HSV)
+    purple = cv2.inRange(hsv[:, :85], (118, 51, 45), (161, 255, 255))
+    gold = cv2.inRange(hsv[:, -85:], (10, 54, 45), (40, 255, 255))
+    if purple.mean() < 90 or gold.mean() < 90:
+        return None
+    lines = (image[234:309, :, :3].min(axis=2) > 165).mean(axis=0)
+
+    def edge(x):
+        return lines[x - 11:x + 12].max() > .84
+
+    return edge(503) and edge(630) and not edge(769)
+
+
+@dataclass(frozen=True)
+class Offer:
+    bottles: int | None = None
+    confirm: tuple | None = None
+
+
+def _single_digit(task, image):
+    """OnnxOCR's text detector often omits a single digit on the dark stock strip."""
+    # Find the bright card lip first. The selected and unselected cards move
+    # vertically, so a fixed crop can include the border instead of the number.
+    lip = gray(image[320:341, 518:614])
+    rows = np.flatnonzero((lip > 120).mean(axis=1) > .6)
+    if len(rows) < 3:
+        return None
+    top = 322 + int(rows[-1])
+    band = image[top:top + 20, 518:614, :3]
+    y, x = np.nonzero(gray(band) >= 150)
+    if not 16 <= len(x) <= 190:
+        return None
+    w, h = np.ptp(x) + 1, np.ptp(y) + 1
+    if not (4 <= w <= 18 and 12 <= h <= 20 and abs(int(x.min() + x.max()) - 96) <= 24):
+        return None
+    crop = np.ascontiguousarray(band[:, x.min() - 5:x.max() + 6])
+    values = []
+    for frame in (crop, 255 - crop):
+        try:
+            boxes = task.ocr(frame=frame, det=False, threshold=.96,
+                             log=False, screenshot=False) or ()
+        except (TypeError, ValueError):  # a backend without recognition-only OCR
+            return None
+        if len(boxes) != 1 or not re.fullmatch("[0-9]", boxes[0].name or ""):
+            return None
+        values.append(int(boxes[0].name))
+    return values[0] if values[0] == values[1] else None
+
+
+def _offer(reader, image):
+    """Read inventory even when the game selects currency after the last bottle."""
+    header = reader.words(image, 111, 80, 528, 164, .85, 2)
+    if sum(text in ("补充精力", "精力补充") for text, _, _ in header) != 1:
+        return None
+    buttons = reader.words(image, 293, 538, 983, 623, .86, 2)
+    if sum(t == "取消" and 430 <= x <= 496 for t, x, y in buttons) != 1:
+        return None
+    selected = _selected(image)
+    if selected is None:
+        return Offer()
+    amounts = reader.words(image, 508, 326, 624, 373, .87, 3)
+    if not amounts:
+        count = _single_digit(reader.task, image)
+        if count is None:
+            return Offer()
+    elif len(amounts) == 1 and re.fullmatch(r"(0|[1-9][0-9]{0,3})", amounts[0][0]):
+        count = int(amounts[0][0])
+    else:
+        return Offer()
+    confirm = [(x, y) for t, x, y in buttons
+               if t == "确认" and 765 <= x <= 827 and 560 <= y <= 600]
+    if not count or not selected or len(confirm) != 1 or len(buttons) != 2:
+        return Offer(count)
+    # The same dialog also offers the same +60 for currency. Require the entire
+    # consumption sentence. Reject timed variants, quantity pickers and warnings.
+    rows = reader.words(image, 237, 374, 1045, 534, .83, 2)
+    if len(rows) != 1 or not re.fullmatch(
+            r"(?:消耗|使用)1(?:个|瓶)?稳定剂[,，]?(?:可)?(?:补充|恢复)60(?:点)?精力[。.]?", rows[0][0]):
+        return Offer(count)
+    x, y = confirm[0]
+    text = gray(image[y - 13:y + 14, x - 27:x + 28])
+    if text.mean() < 145 or (text < 105).mean() < .04:
+        return Offer(count)  # disabled or not a light confirm button
+    return Offer(count, (x, y))
+
+
+def _day_start():
+    # Mainland reset at 04:00 UTC+8, independent of the machine's time zone.
+    return (int(time.time()) + 14400) // 86400 * 86400 - 14400
+
+
+def _role(task, image):
+    """Compare the current role locally. Never log or persist the identifier."""
+    crop = cv2.resize(image[697:717, 55:138], None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+    boxes = task.ocr(frame=np.ascontiguousarray(crop), threshold=.86,
+                     log=False, screenshot=False) or ()
+    if len(boxes) == 1:
+        digits = (boxes[0].name or "").strip()
+        if re.fullmatch("[0-9]{10}", digits):
+            return digits
+    return None
+
+
+class DailyStabilizer(DailyRewardsRunner):
+    """Revisit Roam and re-read the bill before each item. Never retry Confirm."""
+
+    def __init__(self, session, ledger, energy):
+        super().__init__(session, sections=("roam",), ledger=ledger)
+        self.energy = energy
+        self.day = _day_start()
+        self.role = None
+        self.spent = None
+        self.prior_spending = 0
+        self.objective_claimed = False
+
+    def _verified(self, evidence, note=""):
+        claim = self._active_claim or {}
+        super()._verified(evidence, note)
+        if claim.get("section") == "roam" and claim.get("label") == f"task {_OBJECTIVE}":
+            self.objective_claimed = True
+
+    def battle_detail(self):
+        """Carry this battle's starting progress into the existing charge receipt."""
+        if self.spent is None:  # an already open reward resumed without a prior Roam page
+            return {}
+        if self.day != _day_start():
+            raise RewardsError("游戏日已变化，未点击历练奖励。")
+        return {"daily_before": self.spent, "daily_role": mask_uid(self.role)}
+
+    def _battle_reflected(self, row):
+        detail = row["detail"]
+        role = detail.get("daily_role")
+        if not isinstance(role, str) or not re.fullmatch(r"[0-9]{2}\*{3}[0-9]{2}", role):
+            return False  # an older or standalone receipt has no attributable starting progress
+        if role != mask_uid(self.role):
+            return True
+        before, points = detail.get("daily_before"), detail.get("points")
+        return (row["resolution"] == "confirmed" and type(before) is int and 0 <= before < _TARGET
+                and type(points) is int and points in (30, 60) and before + points <= self.spent)
+
+    def _within_limit(self):
+        snapshot = self.ledger.snapshot()
+        # Use the same masked account key as the saved-login settings. Never
+        # refill again after an archived but unverified attempt on this day.
+        if (snapshot.blocked or self.day != _day_start() or type(self.spent) is not int
+                or not 0 <= self.spent < _TARGET):
+            return False
+        role = mask_uid(self.role)
+        used = 0
+        for row in snapshot.archives:
+            if row["kind"] == "training" and row["archived_ts"] >= self.day:
+                if row["resolution"] != "withdrawn_before_send" and not self._battle_reflected(row):
+                    return False
+                continue
+            if row["kind"] != _KIND or row["phase"] != "dispatched" or row["created_ts"] < self.day:
+                continue
+            detail = row["detail"]
+            if detail["role"] != role:
+                continue
+            if row["resolution"] != "confirmed" or detail["spent"] >= self.spent:
+                return False  # unverified use, or the same objective progress after a restart
+            used += 1
+        return used < self.energy.stabilizer_max
+
+    def _wallet(self, image):
+        if self.reader.scene(image) != "todo" or not refill_button(image):
+            return None
+        words = self.reader.words(image, 1028, 18, 1141, 62, .83, 2.5)
+        if len(words) != 1:
+            return None
+        balance = re.fullmatch(r"(0|[1-9][0-9]{0,2})/240\+?", words[0][0])
+        role = _role(self.session.task, image)
+        if balance and int(balance[1]) <= 240 and role and self.role in (None, role):
+            return role, int(balance[1])
+        return None
+
+    def _progress(self, image):
+        if (self.reader.scene(image) != "roam" or self.reader.activity_step(image) != ()
+                or self.reader.finished_task(image) != () or _role(self.session.task, image) != self.role):
+            return None
+        activity = [int(s) for s, x, y in self.reader.words(image, 149, 483, 327, 570, .83, 2.5)
+                    if 205 <= x <= 285 and 528 <= y <= 559 and re.fullmatch(r"0|[1-9][0-9]?", s)]
+        if len(activity) != 1 or any(self.reader.collected(image, tier) != (tier <= activity[0])
+                                     for tier in (20, 40, 60, 80)):
+            return None
+        return daily_remaining(self.reader.words(image, 320, 180, 954, 576, .83, 2.5))
+
+    def prepare(self, flow, view):
+        """Return the verified list or stop with no new battle."""
+        self.role, start = self._stable(self._wallet, "未确认历练精力及当前角色。")
+        if start < view.energy or self.day != _day_start():
+            raise RewardsError("精力或游戏日已变化，未使用稳定剂。")
+        self._check_pending("roam")
+        self._click(244, 160)
+
+        def on_roam(frame):
+            if self.reader.scene(frame) == "roam" and _role(self.session.task, frame) == self.role:
+                return True
+            return None
+
+        self._stable(on_roam, "未确认原角色的城中漫游。")
+        self._collect_roam_rows()
+        full, _ = self._collect_tiers()
+        if full:
+            self._note("城中漫游已达 100，停止补充精力。")
+            return None
+        if self.objective_claimed:
+            self._note("精力任务已领取，停止补充精力。")
+            return None
+        remaining = self._stable(self._progress, "未核实城中漫游的精力消耗任务，未使用稳定剂。")
+        budget = self.energy.budget
+        self.spent = _TARGET - remaining
+        # A confirmed bill survives a restart even when the previous bottle
+        # left enough stamina to enter another battle without a refill.
+        stale = any(row["kind"] == "training" and row["resolution"] == "confirmed"
+                    and row["archived_ts"] >= self.day and row["detail"].get("daily_role") == mask_uid(self.role)
+                    and not self._battle_reflected(row) for row in self.ledger.snapshot().archives)
+        if stale or self.spent < self.prior_spending + budget.confirmed_points:
+            raise RewardsError("日常精力进度未刷新，未进入下场历练或使用稳定剂。")
+        self.prior_spending = self.spent - budget.confirmed_points
+        if remaining <= budget.unit:
+            if budget.multiplier == "2x":
+                return None
+            if budget.multiplier == "auto":
+                budget.multiplier = "1x"
+        view = flow.goto_list()
+        if view.energy < start or self.day != _day_start():
+            raise RewardsError("精力或游戏日已变化，未使用稳定剂。")
+        if view.energy < budget.unit:
+            if not self.refill(view.energy):
+                return None
+            previous = view.energy
+            view = flow.goto_list()
+            if not previous + STABILIZER_ENERGY <= view.energy <= previous + STABILIZER_ENERGY + 1:
+                raise RewardsError("补充后的历练余额未确认，未进入下一场。")
+        return view
+
+    def _checked_click(self, point, verify):
+        self._check()
+        geometry = geometry_of(self._last_frame)
+        x, y = map_reference_point(*point, (WIDTH, HEIGHT), geometry)
+
+        def recheck():
+            image = self._capture()
+            if geometry_of(image) != geometry or self.day != _day_start():
+                raise RewardsError("窗口或游戏日已变化，已停止操作。")
+            self._check()
+            return verify(image)
+
+        if not click_task_relative(self.session.task, x, y, recheck=recheck):
+            raise RewardsError("精力补充界面已变化，未点击。")
+
+    def _dialog(self, image):
+        """Bind every recognised dialog frame to the role that opened it."""
+        offer = _offer(self.reader, image)
+        if offer is not None and _role(self.session.task, image) != self.role:
+            raise RewardsError("无法确认补充界面的当前角色，未继续操作。")
+        return offer
+
+    def _open(self, available):
+        wallet = self._stable(self._wallet, "未确认当前精力和补充入口。")
+        if wallet != (self.role, available):
+            raise RewardsError("历练余额或角色变化，未打开精力补充。")
+        self._checked_click(_PLUS, lambda frame: self._wallet(frame) == wallet)
+        return self._stable(self._dialog, "未确认精力补充界面。")
+
+    def _close(self):
+        self._press(keybindings.key_for("back"))
+        return self._stable(self._wallet, "退出精力补充后未确认原角色和余额。")[1]
+
+    def _recheck_offer(self, image, offer):
+        """Disk writes and a pause can both outlive the hovered quote."""
+        def unchanged(frame):
+            if geometry_of(frame) != geometry_of(image) or self._dialog(frame) != offer:
+                raise RewardsError("记录写入期间补充界面发生变化，未确认。")
+            return None if timing_paused(self.session.task) else True
+
+        self._check()
+        if unchanged(self._capture()) is None:
+            self._check()  # the existing foreground session waits for resume
+            self._stable(unchanged, "暂停恢复后未确认原稳定剂选项。")
+        self._check()
+        if self.day != _day_start():
+            raise RewardsError("游戏日已变化，未确认补充。")
+
+    def _send(self, offer, plan):
+        """One verified hover and one durable dispatch. Never retry a missing receipt."""
+        record_id = None
+
+        def recheck(image):
+            nonlocal record_id
+            if self._dialog(image) != offer or not self._within_limit():
+                raise RewardsError("稳定剂选项、数量、角色或日期已变化，未点击确认。")
+            self._check()
+            record_id = self.ledger.begin(
+                _KIND, task="AutoDailyTask",
+                detail={"bottles": plan.bottles_before, "energy": plan.energy_before,
+                        "spent": self.spent, "role": mask_uid(self.role)},
+                expected={"bottles": plan.expected_bottles_after, "energy": plan.expected_energy},
+            )["id"]
+
+            dispatched = False
+            try:
+                self._recheck_offer(image, offer)
+                dispatched = self.ledger.mark_dispatched(record_id)
+                if not dispatched:
+                    raise PendingChargeError("未保存稳定剂发送记录。")
+            finally:
+                if not dispatched:
+                    self._discard_prepared(record_id)
+            # Once marked, never withdraw or repeat an unverified operation.
+            self._recheck_offer(image, offer)
+
+        self._checked_click(offer.confirm, recheck)
+        return record_id
+
+    def _receipt(self, plan):
+        def read(image):
+            dialog = self._dialog(image)
+            if dialog is None:
+                return self._wallet(image)
+            if dialog.bottles == plan.expected_bottles_after:
+                return dialog
+            return None
+
+        state = self._stable(read, "未确认稳定剂扣除，保留待核记录，不重试。")
+        if isinstance(state, Offer):
+            count = state.bottles
+        else:
+            _, balance = state
+            if not plan.min_energy_after <= balance <= plan.max_energy_after:
+                raise RewardsError("补充后的精力变化异常，不重试。")
+            # If the game dismissed the dialog, re-open only to read inventory.
+            count = self._open(balance).bottles
+        return StabilizerReceipt(count, self._close())
+
+    def refill(self, available):
+        """Use one regular bottle after a verified daily deficit; return on the list."""
+        budget = self.energy.budget
+        if (not self.role or not self.energy.allow_energy_use or self.energy.queue
+                or self.energy.pending_use or type(available) is not int or not 0 <= available < budget.unit
+                or not self._within_limit()
+                or budget.preview(available + STABILIZER_ENERGY) is None):
+            return False
+        offer = self._open(available)
+        if not offer.confirm:
+            self._close()
+            self._note("未确认可用的背包稳定剂，未购买或使用。")
+            return False
+        step = self.energy.next_step(available, offer.bottles, entered=True)
+        if step.action != USE_STABILIZER:
+            self._close()
+            return False
+        record_id = self._send(offer, step.use)
+        receipt = self._receipt(step.use)
+        self.energy.confirm_stabilizer(receipt)
+        if not self.ledger.settle(record_id):
+            raise RewardsError("稳定剂回执无法入账，请核对。", code="pending_review")
+        self._note(f"背包稳定剂减少 1 瓶，精力 {available} → {receipt.energy_after}。")
+        return True

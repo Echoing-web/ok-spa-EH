@@ -168,6 +168,11 @@ class AutoDailyTask(AutoEstateTask):
                                          "never switch billing.",
             "Training Combat Timeout (s)": "Maximum seconds per fight before releasing the "
                                            "held mouse button and stopping (30–900).",
+            training_options.DAILY_STABILIZER_LIMIT: (
+                "Daily Training only. Use at most this many inventory stabilizers per day "
+                "when a single run is unaffordable and the stamina objective is incomplete. "
+                "0 disables use. Never buys stamina."
+            ),
             "Training Reserved Stamina": "Stamina kept aside for other activities (0–240, "
                                          "default 0). When above zero, Training never uses the "
                                          "result page's Retry button: after each verified "
@@ -212,6 +217,7 @@ class AutoDailyTask(AutoEstateTask):
         for key in (*training_options.SELECTION_KEYS, "Run Auto Training",
                     "Training Mode", "Training Runs", "Training Claim Multiplier",
                     training_options.TRAINING_RESERVED_STAMINA,
+                    training_options.DAILY_STABILIZER_LIMIT,
                     "Training Combat Timeout (s)", *training_queue.QUEUE_KEYS):
             self.config_type.setdefault(key, {})["hidden"] = True
         self._last_estate_run = None
@@ -307,6 +313,10 @@ class AutoDailyTask(AutoEstateTask):
                     <= value
                     <= training_options.TRAINING_RUNS_MAX):
                 return "Training Runs must be an integer from 1 to 99."
+            return None
+        if key == training_options.DAILY_STABILIZER_LIMIT:
+            if type(value) is not int or not 0 <= value <= training_options.DAILY_STABILIZER_MAX:
+                return "Daily Stabilizer Limit must be an integer from 0 to 3."
             return None
         if key == training_options.TRAINING_RESERVED_STAMINA:
             if (isinstance(value, bool) or not isinstance(value, int)
@@ -510,13 +520,19 @@ class AutoDailyTask(AutoEstateTask):
                 ), None
             kind, value = selection
             dungeon, goal_material = (value, None) if kind == "dungeon" else (None, value)
+            # The standalone training task also calls this method. Its legacy
+            # policy-only switches and borrowed queue rows cannot opt into Daily.
+            daily = {}
+            key = training_options.DAILY_STABILIZER_LIMIT
+            if key in self.default_config and self.config.get("Read Only (No Claim)") is False:
+                daily["daily_stabilizer_limit"] = self.config.get(key, 0)
             runner = TrainingRunner(
                 TaskRewardsSession(self), mode=mode,
                 limit_runs=int(self.config.get(
                     "Training Runs", training_options.TRAINING_DEFAULTS["Training Runs"])),
                 multiplier=multiplier, dungeon=dungeon,
                 combat_timeout=combat_timeout, reserve=reserve,
-                goal_material=goal_material,
+                goal_material=goal_material, **daily,
             )
         report = runner.run()
         if report.outcome in ("not_applicable", "skipped"):

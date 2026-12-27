@@ -90,7 +90,12 @@ TRAINING_RESERVED_STAMINA = "Training Reserved Stamina"
 TRAINING_RESERVED_STAMINA_DEFAULT = 0
 TRAINING_RESERVED_STAMINA_MIN = 0
 TRAINING_RESERVED_STAMINA_MAX = 240
+# Daily may finish the 150-point roam objective, at most three 60-point
+# bottles from zero.  An old validation-only standalone setting is not consent.
+DAILY_STABILIZER_LIMIT = "Daily Stabilizer Limit"
+DAILY_STABILIZER_MAX = 3
 TRAINING_DEFAULTS = {
+    DAILY_STABILIZER_LIMIT: 0,
     "Training Mode": TRAINING_MODE_UNTIL_EMPTY,
     "Training Runs": TRAINING_RUNS_DEFAULT,
     "Training Claim Multiplier": "Auto",
