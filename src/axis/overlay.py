@@ -7,9 +7,10 @@
 本地适配：
 - ok-script 3.0.31 的 Win32GdiOverlay 只能画矩形、线和文字，画不了这里的圆角卡片、
   图标与进度填充；因此沿用仓库日志小窗的 PySide6 透明覆盖层写法。
-- 不内置角色头像（本地没有角色名录映射与头像清单），切人格子用名字首字代替。
+- 切人格子显示角色头像（`assets/axis/avatars/`），未收录或素材缺失时用名字首字代替。
 - 尺寸判断复用 src.resolution.supports_resolution，只支持项目约定的 16:9。
 """
+from pathlib import Path
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -17,6 +18,17 @@ from functools import lru_cache
 from src.resolution import supports_resolution
 
 from .model import KINDS, how, number
+
+AVATAR_DIR = Path(__file__).resolve().parents[2] / 'assets' / 'axis' / 'avatars'
+AVATAR_SLUGS = {
+    '侦探': 'detective-muninn', '海基': 'detective-huginn', '法索': 'firtho',
+    '阿芙': 'alf', '格林': 'grimm', '劳伦': 'lorin', '尔阁': 'argos',
+    '边沁': 'bentham', '咯噔队长': 'captain-kaboom', '蓝舌': 'skink',
+    '考狄莱': 'cordelia', '梭闪': 'susan', '菲斯': 'feys', '古科': 'gucia',
+    '灰姑娘': 'cinderella', '库拉蒂': 'gratia', '雷可司': 'rex',
+    '红蔷薇': 'red-rose', '馨西亚二世': 'cynthia-ii', '摩戈': 'morgane',
+    '汀思黎': 'tinsley',
+}
 
 COLORS = {1: '#FFB65C', 2: '#6EC8FF', 3: '#86E08F', 4: '#D7A2FF'}  # 四个位置各一种颜色，同一个人的步骤连成一段
 DULL = '#8A93A6'          # 提醒不准时整条换成灰色
@@ -59,6 +71,32 @@ def hide():
 def current():
     source = _source
     return source.view() if source is not None else None
+
+
+def avatar_file(name, *, asset_dir=None):
+    """Return the bundled avatar image path for a known character, else None."""
+    if not isinstance(name, str) or not name.strip():
+        return None
+    from .roster import canonical
+    canonical_name = canonical(name)
+    slug = AVATAR_SLUGS.get(canonical_name)
+    if canonical_name == '侦探' and 'huginn' in name.casefold():
+        slug = 'detective-huginn'
+    if slug is None:
+        return None
+    path = Path(asset_dir or AVATAR_DIR) / f'{slug}.png'
+    return path if path.is_file() else None
+
+
+@lru_cache(maxsize=None)
+def avatar(name):
+    """Return a character avatar pixmap, or None to fall back to the first character."""
+    path = avatar_file(name)
+    if path is None:
+        return None
+    from PySide6.QtGui import QPixmap
+    picture = QPixmap(str(path))
+    return None if picture.isNull() else picture
 
 
 def places(axis, n, height, missed=None):
@@ -139,7 +177,19 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
     if step.kind == 'switch':
         name = team[step.slot - 1] if 0 < step.slot <= len(team) else ''
         spot = QRectF(rect.center().x() - 27 * u, rect.top() + 8 * u, 54 * u, 54 * u)
-        text(spot, name[:1] or '?', 34, accent.name(), True)
+        picture = avatar(name) if name else None
+        if picture is not None:
+            clip = QPainterPath()
+            clip.addEllipse(spot)
+            painter.save()
+            painter.setClipPath(clip)
+            painter.drawPixmap(spot, picture, QRectF(picture.rect()))
+            painter.restore()
+            painter.setPen(QPen(accent, 3 * u))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(spot)
+        else:
+            text(spot, name[:1] or '?', 34, accent.name(), True)
         cap = QRectF(rect.left() + 5 * u, rect.top() + 5 * u, 27 * u, 27 * u)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(accent)

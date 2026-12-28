@@ -68,16 +68,24 @@ SAMPLE = """名称: 灰姑娘队（示例）
 """
 
 
+def _known(name):
+    """Canonical character name when listed, else the input stripped."""
+    if not isinstance(name, str):
+        return name
+    from .roster import canonical
+    return canonical(name)
+
+
 def suggest(team):
     """给这支队伍排一套参考循环，返回步骤。同类角色里，排在前面的位置后上场。"""
     def rank(name):
-        return ORDER.get(ROLES.get(name), 2)
+        return ORDER.get(ROLES.get(_known(name)), 2)
     slots = sorted((n for n, name in enumerate(team, 1) if name != EMPTY), key=lambda n: (rank(team[n - 1]), -n))
     if not slots:
         raise AxisError(['还没选队伍'])
     lines, joined = [], False
     for slot in slots:
-        use = USES.get(team[slot - 1], OTHER)
+        use = USES.get(_known(team[slot - 1]), OTHER)
         lines.append(f'{"+" * joined}{slot} {use.line}')
         joined = use.quick
     loop = parse('\n'.join([f'队伍: {", ".join(team)}', '[循环]', *lines]), draft=True).loop
@@ -103,18 +111,19 @@ def tips(axis):
                 stays[-1][1].append(step)
         alone = len(stays) < 2 and steps is axis.loop  # 整圈只有一个人，不会切走
         for name, own in stays:
-            use, kinds = USES.get(name), [step.kind for step in own]
+            known = _known(name)
+            use, kinds = USES.get(known), [step.kind for step in own]
             if use is None:
                 continue
             if use.hold and 'skill' in kinds:
-                say(f'{name}的技能要按住才有用，把「技能」换成「长按技能」')
-            if name == '库拉蒂' and ('skill', 'ultimate') in zip(kinds, kinds[1:]):
+                say(f'{known}的技能要按住才有用，把「技能」换成「长按技能」')
+            if known == '库拉蒂' and ('skill', 'ultimate') in zip(kinds, kinds[1:]):
                 say('库拉蒂要先绝技后技能，反过来技能会被吞掉')
-            if name == '灰姑娘' and kinds.count('ultimate') > 1:
+            if known == '灰姑娘' and kinds.count('ultimate') > 1:
                 say('灰姑娘上场一次只放一个绝技，再按一次会提前结束爆发')
             if use.stay and not alone and use.stay[0] in kinds:
                 at = len(kinds) - 1 - kinds[::-1].index(use.stay[0])
                 spent = sum(step.seconds for step in own[at + 1:] if KINDS[step.kind].seconds)
                 if spent < use.stay[1]:
-                    say(f'{name}{use.stay[2]}，后面只留了 {spent:g} 秒，切走就打不完')
+                    say(f'{known}{use.stay[2]}，后面只留了 {spent:g} 秒，切走就打不完')
     return found

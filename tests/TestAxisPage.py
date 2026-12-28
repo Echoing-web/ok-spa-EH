@@ -33,9 +33,26 @@ def settle():
 assert page.axis is None
 assert not page.editor.isVisible()
 assert page.empty_label.isVisible()
+assert page.empty_actions.isVisible()
+assert page.sample_button.isVisible()
 assert not page.open_button.isEnabled()
 assert page.new_button.isEnabled()
 assert page.pick.count() == 0
+
+# Preset sample: creates a usable axis, shows avatars, and can be re-suggested.
+page.sample_button.click()
+settle()
+assert page.current == '灰姑娘队（示例）', page.current
+assert page.editor.isVisible() and not page.empty_actions.isVisible()
+assert page.problems == [], page.problems
+assert page.team_avatars[0].pixmap() is not None
+assert not page.team_avatars[0].pixmap().isNull()
+assert not page.lists['loop'].item(0).icon().isNull()
+assert page.suggest(ask=False) is True
+assert page.axis.opening == () and page.axis.loop
+assert '参考轴' in page.message
+assert page.delete_current(ask=False) is True
+assert page.axis is None and page.sample_button.isVisible()
 
 # New through the real button -> starts blank and explains what is missing.
 page.new_button.click()
@@ -193,6 +210,7 @@ assert page.script_panel.isVisible()
 assert page.script_edit.toPlainText() == 'switch(2), E, attack(0.5)'
 assert not page.add_button.isEnabled()
 assert not page.join_button.isEnabled()
+assert not page.suggest_button.isEnabled()
 assert page.save_script('E; import os') is False
 assert '没有保存' in page.message
 assert store.load('脚本导入').script == 'switch(2), E, attack(0.5)'
@@ -205,6 +223,7 @@ page.import_text('名称: 旧式\n队伍: 甲\n[循环]\n甲 普攻 1秒\n')
 assert page.current == '旧式' and not page.axis.is_script
 assert not page.script_panel.isVisible()
 assert page.add_button.isEnabled()
+assert page.suggest_button.isEnabled()
 
 # Delete the active axis: the page falls back to another saved axis.
 page.delete_current(ask=False)

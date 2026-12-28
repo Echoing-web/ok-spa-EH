@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from src.axis import resources, roster
+from src.axis import overlay, resources, roster
 from src.axis.profiles import crop_portrait
 
 IMAGES = Path(__file__).resolve().parent / 'images'
@@ -180,6 +180,23 @@ class TestAxisRoster(unittest.TestCase):
         self.assertEqual(crop.shape, (43, 42, 3))
         self.assertIsNone(crop_portrait(np.zeros((10, 10, 3), np.uint8)))
         self.assertIsNone(crop_portrait('bad'))
+
+
+class TestAxisAvatars(unittest.TestCase):
+    def test_avatar_files_cover_known_characters_and_aliases(self):
+        for name in overlay.AVATAR_SLUGS:
+            path = overlay.avatar_file(name)
+            self.assertIsNotNone(path, name)
+            self.assertTrue(path.is_file(), name)
+        self.assertEqual(overlay.avatar_file('厄什栗').name, 'cinderella.png')
+        self.assertEqual(overlay.avatar_file('gratia').name, 'gratia.png')
+        self.assertEqual(overlay.avatar_file('海基').name, 'detective-huginn.png')
+        self.assertEqual(overlay.avatar_file('侦探').name, 'detective-muninn.png')
+        self.assertEqual(overlay.avatar_file('huginn').name, 'detective-huginn.png')
+        self.assertIsNone(overlay.avatar_file('查无此人'))
+        self.assertIsNone(overlay.avatar_file(''))
+        self.assertIsNone(overlay.avatar_file(None))
+        self.assertIsNone(overlay.avatar_file('灰姑娘', asset_dir='missing-dir'))
 
 
 if __name__ == '__main__':
