@@ -4909,6 +4909,41 @@ class TestHotelEngine(unittest.TestCase):
         self.assertEqual(session.actions.count(("press", "2")), 2)
         self.assertEqual(session.actions.count(("press", "f")), 2)
 
+    def test_engine_retries_unreadable_entry_frames_before_middle_fallback(self):
+        from src.hotel.card_policy import CardPolicy, POLICY_PATH
+
+        policy = CardPolicy(json.loads(POLICY_PATH.read_text(encoding="utf-8")))
+        policy.team = ("1501", "1004", "1014", "1005")
+        session = FakeSession()
+        card_rows = {
+            264: [("Lv1>Lv2", 331, 281), ("Lv1>Lv2", 640, 281), ("Lv2>Lv3", 949, 281),
+                  ("沸腾矾", 331, 305), ("透绿柱", 640, 304), ("斜长晶", 949, 305)],
+            420: [("高频", 901, 443), ("直伤", 999, 443), ("低频", 283, 473),
+                  ("直伤", 381, 473), ("持续", 592, 473), ("直伤", 690, 474)],
+        }
+
+        def reader(frame):
+            presses = [key for kind, key in session.actions if kind == "press"]
+            if presses.count("f"):
+                return home_view()
+            chosen = presses.count("1")
+            if session.time < 0.8:
+                # 选卡页入场动画尚未稳定，前三帧 OCR 读不全。
+                return card_view("催化剂选择", selected=False)
+            return policy_card_view("催化剂选择", card_rows, selected=chosen >= 1)
+
+        engine = HotelEngine(session, mode="lowest", reader=reader)
+        engine._card_policy = policy
+        engine._exit_clicked_at = 0.0
+        result = engine.run()
+        self.assertTrue(result.ok, f"{result.message} actions={session.actions}")
+        self.assertEqual(
+            [key for kind, key in session.actions if kind == "press"], ["1", "f"],
+        )
+        self.assertNotIn(
+            "三张牌的名称/等级/徽章未全部可靠识别", "\n".join(session.logs),
+        )
+
     def test_card_selection_is_handled_before_registration_or_first_room(self):
         session = FakeSession()
         engine = HotelEngine(
@@ -4917,6 +4952,10 @@ class TestHotelEngine(unittest.TestCase):
             hit_factory=lambda f: None,
         )
         view = card_view("礼宾卡选择", selected=False)
+        action = engine._next_action(view, view.frame)
+        self.assertIsNone(action)
+        self.assertTrue(engine._known_wait)
+        session.time = hotel_engine.CARD_READ_GRACE_SECONDS + 0.01
         action = engine._next_action(view, view.frame)
         self.assertIsNotNone(action)
         self.assertEqual((action.kind, action.key), ("press", "2"))

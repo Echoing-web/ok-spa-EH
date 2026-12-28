@@ -62,8 +62,20 @@ LOCAL_FRAME_SIZE = (1080, 1920)
 LOCAL_TO_REFERENCE_SCALE = LOCAL_FRAME_SIZE[1] / REFERENCE_FRAME_SIZE[1]
 
 
+# 部分旧版本 OCR 会把礼宾卡读成旧显示名；按规范名计分，避免整行身份丢失。
+GIFT_ALIASES = {
+    "烧录唱片": "刻录唱片",
+    "齿轮啮合": "齿轮咬合",
+    "默默成长": "隐秘的成长",
+    "多工作业": "多线程工作",
+    "转动扳手": "拧动扳手",
+}
+_TITLE_PUNCTUATION = str.maketrans("", "", "·・•‧")
+
+
 def _clean(text: str) -> str:
-    return "".join(unicodedata.normalize("NFKC", str(text)).split()).lower()
+    normalized = unicodedata.normalize("NFKC", str(text)).translate(_TITLE_PUNCTUATION)
+    return "".join(normalized.split()).lower()
 
 
 @dataclass(frozen=True)
@@ -114,7 +126,7 @@ def _row_words(view, box, scale: float, threshold: float = .80):
     return out
 
 
-def _unique_by_name(rows: dict, *, score: bool = False) -> dict:
+def _unique_by_name(rows: dict, *, score: bool = False, aliases: dict | None = None) -> dict:
     """同名不同词条不能拿来做稳定的无徽章身份。"""
     counts: dict[str, int] = {}
     for value in rows.values():
@@ -128,6 +140,10 @@ def _unique_by_name(rows: dict, *, score: bool = False) -> dict:
             continue
         base = float(value[1]) if score else float(BASE_WEIGHTS.get(value[1], 0))
         out[key] = (str(cid), value[0], base)
+    for alias, canonical in (aliases or {}).items():
+        target = _clean(canonical)
+        if target in out:
+            out[_clean(alias)] = out[target]
     return out
 
 
@@ -156,14 +172,18 @@ def _read_offers(stage: str, reader, data: dict, *, high_res: bool = False):
             if stage == "cards":
                 # 游戏字体繁简混排；用该替换保证同一名称可比较。
                 text = text.replace("煙", "烟")
-            slots[i].append(text)
-    if any(len(slot) != 1 for slot in slots):
+            slots[i].append((cx, text))
+    if any(not slot for slot in slots):
         return None
-    titles = [slot[0] for slot in slots]
+    # 带间隔号的卡名可能被 OCR 拆成多个词框；按横坐标拼回同一列的完整标题。
+    titles = ["".join(text for _, text in sorted(slot)) for slot in slots]
     if len(set(titles)) != 3:
         return None
     if stage == "gift" or not any(levels):
-        index = _unique_by_name(data[stage], score=(stage == "gift"))
+        index = _unique_by_name(
+            data[stage], score=(stage == "gift"),
+            aliases=GIFT_ALIASES if stage == "gift" else None,
+        )
         cards = [index.get(title) for title in titles]
         # 个别整帧 2x 会漏掉「鸣铳」一类的细笔画；只在其余两列身份不变时用
         # 新的 3x 整行读数，避免把错字也留住。这是读取重试，不是购买门禁。
@@ -195,7 +215,7 @@ def _read_offers(stage: str, reader, data: dict, *, high_res: bool = False):
             return None
         matches = [
             (cid, name, tag) for cid, (name, tag) in data["cards"].items()
-            if _clean(name) == titles[i] and _clean(tag) == a + "·" + b
+            if _clean(name) == titles[i] and _clean(tag) == _clean(a + b)
         ]
         # 同名普通/升级牌靠显示的两个徽章区分；仍不唯一则宁可交回兜底。
         if len(matches) != 1:

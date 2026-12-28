@@ -182,6 +182,23 @@ class HotelCardPolicyTests(unittest.TestCase):
         bad.locate = drift
         self.assertIsNone(offers_for_view("gift", bad, self.data))
 
+    def test_gift_normalizes_dots_split_names_and_old_titles(self):
+        split = CardOcrView(gift=[
+            ("矩阵乘法", 330, 285), ("Ⅰ", 345, 285),
+            ("矩阵乘法", 633, 285), ("Ⅱ", 648, 285),
+            ("矩阵乘法", 931, 285), ("Ⅲ", 946, 285),
+        ])
+        offers = offers_for_view("gift", split, self.data)
+        self.assertEqual(
+            [o.name for o in offers],
+            ["矩阵乘法·Ⅰ", "矩阵乘法·Ⅱ", "矩阵乘法·Ⅲ"],
+        )
+        alias = CardOcrView(gift=[
+            ("烧录唱片", 344, 285), ("火海流淌", 643, 285), ("独舞之人", 941, 285),
+        ])
+        offers = offers_for_view("gift", alias, self.data)
+        self.assertEqual([(o.cid, o.name) for o in offers][0], ("10108", "刻录唱片"))
+
     def test_same_name_plain_catalyst_without_badges_falls_back_instead_of_guessing(self):
         view = CardOcrView(card=[("紫金砂", 332, 266), ("发烟硫", 640, 266), ("翠玉铜", 948, 266)])
         self.assertIsNone(offers_for_view("cards", view, self.data))

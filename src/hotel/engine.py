@@ -50,6 +50,7 @@ SEEK_TURN = "right"
 SUPPLY_BYPASS_WALK_SECONDS = 1.0
 SUPPLY_BYPASS_WALK_LIMIT = 3
 CARD_SELECT_RETRY_SECONDS = 1.0
+CARD_READ_GRACE_SECONDS = 2.0
 CARD_SELECT_TIMEOUT_SECONDS = 30.0
 CARD_CONFIRM_TIMEOUT_SECONDS = 6.0
 CARD_TOOLTIP_RETRY_SECONDS = 1.0
@@ -469,6 +470,8 @@ class HotelEngine:
         self._card_page = None
         self._card_select_at = None
         self._card_select_started_at = None
+        self._card_read_started_at = None
+        self._card_pick_unreadable = False
         self._card_confirm_at = None
         self._pending_card_title = None
         self._card_tooltip_at = None
@@ -2723,6 +2726,8 @@ class HotelEngine:
         self._card_page = None
         self._card_select_at = None
         self._card_select_started_at = None
+        self._card_read_started_at = None
+        self._card_pick_unreadable = False
         self._card_confirm_at = None
         self._pending_card_title = None
         self._card_tooltip_at = None
@@ -2768,20 +2773,27 @@ class HotelEngine:
 
         stage = CARD_STAGE_BY_TITLE.get(title)
         policy = self._card_policy_or_none()
+        self._card_pick_unreadable = False
         if stage is None or policy is None:
             return None
         note = None
         choice = None
+        retry_wait = False
         try:
             offers = offers_for_view(stage, view, policy.data)
-            choice = policy.choose(stage, offers)
             if offers is None:
+                self._card_pick_unreadable = True
+                if self._card_read_started_at is None:
+                    self._card_read_started_at = now
+                retry_wait = now - self._card_read_started_at < CARD_READ_GRACE_SECONDS
                 note = f"{title}：三张牌的名称/等级/徽章未全部可靠识别，沿用中间卡，不记录词条"
-            elif choice is None:
-                note = f"{title}：三张牌均未达到正分阈值，沿用中间卡，不记录词条"
+            else:
+                choice = policy.choose(stage, offers)
+                if choice is None:
+                    note = f"{title}：三张牌均未达到正分阈值，沿用中间卡，不记录词条"
         except Exception as exc:
             note = f"{title}：自动评分异常，沿用中间卡：{type(exc).__name__}: {exc}"
-        if note is not None and note != self._card_policy_last_note:
+        if note is not None and not retry_wait and note != self._card_policy_last_note:
             self._log(note)
             self._card_policy_last_note = note
         if choice is None:
@@ -2822,6 +2834,8 @@ class HotelEngine:
             self._card_page = title
             self._card_select_at = None
             self._card_select_started_at = None
+            self._card_read_started_at = None
+            self._card_pick_unreadable = False
             self._card_confirm_at = None
             self._card_tooltip_at = None
             self._card_tooltip_clicks = 0
@@ -2845,6 +2859,8 @@ class HotelEngine:
                 self._card_confirm_at = None
                 self._card_select_at = None
                 self._card_select_started_at = None
+                self._card_read_started_at = None
+                self._card_pick_unreadable = False
                 self._card_tooltip_at = None
                 self._card_tooltip_clicks = 0
                 # 同一个标题可能连续出现（一张天赋给多次选牌）。确认键
@@ -2864,7 +2880,16 @@ class HotelEngine:
                     return None
             self._pending_card_title = title
             pick = self._card_pick_action(title, view, now)
-            return pick if pick is not None else action
+            if pick is not None:
+                return pick
+            if (self._card_pick_unreadable
+                    and self._card_read_started_at is not None
+                    and now - self._card_read_started_at < CARD_READ_GRACE_SECONDS):
+                # 选卡页刚入场时卡牌仍在滑入/淡入，先等画面稳定再读；
+                # 不在第一两帧读不全时立刻退回中间键。
+                self._known_wait = True
+                return None
+            return action
         if self._card_confirm_at is not None:
             if now - self._card_confirm_at >= CARD_CONFIRM_TIMEOUT_SECONDS:
                 return HotelAction(
