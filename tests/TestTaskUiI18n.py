@@ -18,6 +18,7 @@ from src.tasks.AutoDailyTask import AutoDailyTask
 from src.tasks.AutoEstateTask import AutoEstateTask
 from src.tasks.AutoFollowQuestTask import AutoFollowQuestTask
 from src.tasks.AutoPrologueAssistTask import AutoPrologueAssistTask
+from src.tasks.AutoGatherRouteTask import AutoGatherRouteTask
 from src.tasks.AutoLoginTask import AutoLoginTask
 from src.tasks.AutoNewspaperTask import AutoNewspaperTask
 from src.tasks.AutoRedeemCodeTask import AutoRedeemCodeTask
@@ -41,6 +42,7 @@ TASKS = (
     AutoDailyTask,
     AutoEstateTask,
     AutoFollowQuestTask,
+    AutoGatherRouteTask,
     AutoLoginTask,
     AutoPrologueAssistTask,
     AutoRedeemCodeTask,

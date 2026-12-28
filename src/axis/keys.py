@@ -6,30 +6,24 @@ player keyboard/mouse state (its input layer only sends input; the project's
 only keys the QTE task needs and not the mouse button).  The reminder must not
 send input, so it only calls ``GetAsyncKeyState`` (a passive query) and never
 touches the input backend.  The probe is injectable so tests stay synthetic.
+
+The passive Win32 probe itself lives in :mod:`src.key_state` so route
+recording can reuse it without importing the reminder.
 """
 from __future__ import annotations
 
-import sys
+from src import key_state
 
 # Keys the manual reminder follows, in the order a wrong press is reported.
 KEY_CODES = {
     '1': 0x31, '2': 0x32, '3': 0x33, '4': 0x34,
     'e': 0x45, 'q': 0x51, 'shift': 0x10, 'lmb': 0x01,
 }
-_HELD = 0x8000
+_HELD = key_state.HELD
 
 
 def _system_probe():
-    if sys.platform != 'win32':
-        return None
-    try:
-        import ctypes
-        function = ctypes.windll.user32.GetAsyncKeyState
-        function.argtypes = [ctypes.c_int]
-        function.restype = ctypes.c_short
-        return function
-    except Exception:
-        return None
+    return key_state._system_probe()
 
 
 def held_keys(probe=None):
@@ -41,4 +35,5 @@ def held_keys(probe=None):
     function = probe if probe is not None else _system_probe()
     if function is None:
         raise OSError('keyboard state probe unavailable')
-    return frozenset(name for name, code in KEY_CODES.items() if function(code) & _HELD)
+    held = key_state.held_codes(KEY_CODES.values(), probe=function)
+    return frozenset(name for name, code in KEY_CODES.items() if code in held)

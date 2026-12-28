@@ -94,6 +94,7 @@ class TestOkSpaTasks(TaskTestCase):
                 ['src.tasks.AutoHotelTask', 'AutoHotelTask'],
                 ['src.tasks.AutoBountyTask', 'AutoBountyTask'],
                 ['src.tasks.AutoStreetHuntTask', 'AutoStreetHuntTask'],
+                ['src.tasks.AutoGatherRouteTask', 'AutoGatherRouteTask'],
                 ['src.tasks.TaskProfileTask', 'TaskProfileTask'],
                 ['src.tasks.DailyAssistanceTask', 'DailyAssistanceTask'],
                 ['src.tasks.AutoInspectTask', 'AutoInspectTask'],

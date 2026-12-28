@@ -37,6 +37,7 @@ TASK_ICON_KEYS = {
     "AutoNewspaperTask": "newspaper",
     "AutoTradePortTask": "tradeport",
     "GachaTask": "gacha",
+    "AutoGatherRouteTask": "gather_route",
 }
 
 
