@@ -2887,34 +2887,26 @@ msgstr "未识别画面（例如过渡动画期间）可持续的秒数；超过
 msgid "Auto Skill"
 msgstr "自动释放 E 技能"
 
-
 msgid "Skill Key"
 msgstr "技能按键"
-
 
 msgid "Skill Hold (s)"
 msgstr "技能按键时长（秒）"
 
-
 msgid "Skill Cooldown (s)"
 msgstr "技能冷却（秒）"
-
 
 msgid "Auto Ultimate"
 msgstr "自动释放 Q 终结技"
 
-
 msgid "Ultimate Key"
 msgstr "终结技按键"
-
 
 msgid "Ultimate Hold (s)"
 msgstr "终结技按键时长（秒）"
 
-
 msgid "Ultimate Cooldown (s)"
 msgstr "终结技冷却（秒）"
-
 
 msgid ""
 "Press Skill Key when the E skill icon is confirmed ready for two fresh "
@@ -2922,19 +2914,15 @@ msgid ""
 "skill yourself."
 msgstr "连续两帧确认 E 技能图标就绪，且上次按下后图标已重新变暗时，自动按技能键。关闭后由你自己释放技能。"
 
-
 msgid "Key to press when the E skill icon is ready (default: e)."
 msgstr "E 技能图标就绪时要按下的按键（默认 e）。"
-
 
 msgid "How long to hold the skill key down, in seconds (0-1; default 0.05)."
 msgstr "技能按键按下的持续时间（秒，0-1，默认 0.05）。"
 
-
 msgid ""
 "Minimum seconds between two automatic E skill presses (0-10; default 0.45)."
 msgstr "两次自动释放 E 技能之间的最小间隔秒数（0-10，默认 0.45）。"
-
 
 msgid ""
 "Press Ultimate Key when the Q ultimate icon is confirmed ready for two fresh"
@@ -2942,21 +2930,17 @@ msgid ""
 "yourself."
 msgstr "连续两帧确认 Q 终结技图标就绪，且上次按下后已重新变暗时，自动按终结技键。关闭后由你自己释放终结技。"
 
-
 msgid "Key to press when the Q ultimate icon is ready (default: q)."
 msgstr "Q 终结技图标就绪时要按下的按键（默认 q）。"
-
 
 msgid ""
 "How long to hold the ultimate key down, in seconds (0-1; default 0.05)."
 msgstr "终结技按键按下的持续时间（秒，0-1，默认 0.05）。"
 
-
 msgid ""
 "Minimum seconds between two automatic Q ultimate presses (0-10; default "
 "0.45)."
 msgstr "两次自动释放 Q 终结技之间的最小间隔秒数（0-10，默认 0.45）。"
-
 
 msgid ""
 "For in-game simplified combat with offensive assistance enabled: when the "
@@ -2973,7 +2957,6 @@ msgstr ""
 "配合游戏内简化战斗并开启进攻辅助：识别到战斗界面后，按一次鼠标中键锁定目标，再按住鼠标左键完成连击。已经锁定的目标不会重复按键。战斗特效导致界面短暂消失时保持按住，无法确认战斗状态时松开。任务启用期间，识别到「化解」提示时按空格，识别到「闪避」提示时按配置的闪避键，并在"
 " E 技能或 Q 终结技图标连续两帧确认就绪后按配置的技能键；随后从新画面恢复按住攻击。可分别关闭「自动化解」「自动闪避」「自动释放 E "
 "技能」「自动释放 Q 终结技」，由你自己处理对应输入。"
-
 
 msgid ""
 "Automatically select and clear a training dungeon and claim its rewards. "
@@ -3008,7 +2991,6 @@ msgstr ""
 "时，仅当下一场计划战斗原本无法负担时，才会在历练面板消耗已拥有的稳定剂；每瓶都按相同的预算与预留规划，在确认前写入待核账本并核对药数与精力回执，结果不明会停止且不重试。历练队列永不使用稳定剂。默认使用前台键鼠，也可选用实验性的"
 " CursorSyncBackground 后台后端；仅支持简体中文界面和 16:9。"
 
-
 msgid ""
 "Choose the dungeon to clear automatically in this category. The task selects"
 " this card in the game's training list and takes the highest unlocked "
@@ -3024,7 +3006,6 @@ msgstr ""
 " 60 精力无法负担但 30 精力可负担时会自动降为单倍）。周本重案回顾固定按单倍领取 60 "
 "精力档奖励，忽略「领奖倍率」设置，沿用当前队伍战斗，并在本周可收取次数用尽后停止。不会购买体力或更换队伍。"
 
-
 msgid ""
 "Auto and 2x claim the doubled reward whenever the current stamina and "
 "remaining budget can pay 60; when only 30 can be paid they automatically "
@@ -3034,7 +3015,6 @@ msgstr ""
 "「自动」和「双倍」在当前精力与剩余预算足够支付 60 时领取双倍奖励；只够支付 30 时自动降为单倍领取。显式选择「单倍」始终按 30 "
 "精力单倍领取。周本重案回顾固定按单倍领取 60 精力档奖励。"
 
-
 msgid ""
 "Explicitly allow consuming stabilizer bottles when the current stamina "
 "cannot pay the next planned battle. Off by default; without this "
@@ -3043,7 +3023,6 @@ msgid ""
 "uncertain. The training queue never uses stabilizers."
 msgstr ""
 "显式允许在当前精力无法支付下一场计划战斗时消耗稳定剂。默认关闭；未开启授权时不会打开或使用任何道具。每次使用都会核对药数与精力回执，结果不明时停止且不重试。历练队列永不使用稳定剂。"
-
 
 msgid ""
 "Maximum stabilizer bottles this run may consume (0-10); 0 disables use even "
@@ -3087,7 +3066,7 @@ msgid "Reorder Informants"
 msgstr "知者重排"
 
 msgid "Runs"
-msgstr "单局模式局数"
+msgstr "次数"
 
 msgid "Retry On Defeat"
 msgstr "失败自动重试次数"
@@ -3403,7 +3382,7 @@ msgid "Finale Mode must be Tally, Finale or Auto."
 msgstr "终局模式必须是点击结算、进入红藤之末或自动。"
 
 msgid "Runs must be an integer from 1 to 99."
-msgstr "单局模式局数必须是 1 到 99 之间的整数。"
+msgstr "次数必须是 1 到 99 的整数。"
 
 msgid "Retry On Defeat must be an integer from 0 to 99."
 msgstr "失败自动重试次数必须是 0 到 99 之间的整数。"
@@ -3636,3 +3615,185 @@ msgstr "「保留银币下限」必须是 0、100000 或 250000。"
 
 msgid "Max Purchases Per Run must be an integer from 1 to 12."
 msgstr "「单次最多购买数」必须是 1 到 12 的整数。"
+
+msgid ""
+"Automates the Hilbert Hotel run (Simplified Chinese UI, 16:9 at 1920x1080 "
+"reference): from the open-world HUD open 待办事项 with F2, switch to the 希尔伯特旅馆 "
+"tab, wait for the 每周积分 summary, click the hotel card, then press F at the "
+"entrance. It can also start from an already-open 待办事项 page, the entrance "
+"prompt, lobby, or registration page. Choose the requested difficulty, "
+"register, find battle doors, walk through rooms, fight simplified battles, "
+"confirm the middle post-battle card, choose the configured final lodging "
+"reward (Decline for free by default; Single x60 or Double x120 only when "
+"explicitly opted in), close reward popups, and exit from the settlement "
+"summary. When Resume Current Run is enabled, starting inside a room or fight"
+" reads the current level, difficulty and progress from the top-left HUD and "
+"continues that run instead of registering again. Stops and saves a "
+"screenshot on unclear difficulty or progress, untrusted pages, combat "
+"failure, lost focus, or timeout. It never buys items or stamina, and never "
+"retries a failed battle. Paid lodging rewards are gated on the stamina "
+"balance shown on the offer dialog: it must read as N/240 on two consecutive "
+"fresh frames and cover 60 (Single) or 120 (Double); an unreadable, changing "
+"or insufficient balance stops without clicking, and a paid claim is clicked "
+"at most once (if the dialog stays open it stops for manual checking). Old "
+"saved paid choices from the previous default are migrated to Decline until "
+"the player opts in again. When Max Rooms is set to 1, 3, 6 or 12 rooms, the "
+"task stops starting new rooms once that many rooms have been cleared: after "
+"the post-battle card selection is finished and the room is confirmed safe "
+"and out of combat, it presses Esc, clicks Keep Progress in the pause menu to"
+" save and leave, and ends. It never saves or leaves from an unknown page or "
+"during a battle. Runs repeats completed hotel runs up to 99 times, returning"
+" to the lobby and stopping on any failure or quota save-exit. Run Mode can "
+"finish after room 1's card selection (First Room Weekly) or after the 5/12 "
+"elite battle, card selection and next-room prompt (Four-Floor Speedrun, "
+"12-room route only) through the pause-menu exit and settlement summary; "
+"speedrun modes disable paid lodging rewards, stop on an existing save, and "
+"stop on an 8-room route. Stamina Budget is shared per run across the 5/12 "
+"chest and final reward, deducted when a claim click is sent and never "
+"refilled. Weekly Free Rewards claims six weekly tiers after verifying each "
+"green check; Auto Membership Perks conservatively activates at most one "
+"affordable node per lobby visit using only in-game stamps."
+msgstr ""
+"自动完成希尔伯特旅馆流程（简体中文界面，参考分辨率 1920×1080、画面比例 16:9）：在大世界 HUD 按 F2 "
+"打开「待办事项」，切到「希尔伯特旅馆」页签，等待每周积分摘要并点击旅馆卡片，到达入口后按 F "
+"进入。也可从已打开的待办事项页、入口提示、大厅或登记页启动。按所选关卡、难度和推荐/手动队伍登记入住，逐房间寻路、战斗并在战后选卡时确认中间一张，按预算与弹窗余额预检领取"
+" 5/12 中途宝箱及最终住宿激励（默认免费放弃），关闭奖励弹窗并从结算页退出。开启「中途继续当前对局」时按左上角 HUD "
+"接管进行中的房间或战斗。「刷取次数」可连续完成 1–99 "
+"轮，任一轮失败会停止；「运行模式」支持完整通关、首房周常和四层速刷，速刷在目标房间战斗胜利、选卡完成并确认选门提示后通过 "
+"Esc→退出战斗→确认→住宿中止结算页退出，仅使用新开的对局，遇旧存档、8 间路线或战斗失败会停止且禁用付费住宿奖励。「单局精力预算」由 5/12 "
+"宝箱和最终住宿激励共用，领取点击发出时扣减且本局不补充，余额或结果无法确认时停止且不重试；「最大房间数」仅在完整通关生效，达到配额且战后选卡完成、确认脱战安全室内状态后按"
+" Esc 点击「保留进度」保存离店。完成后可核对每周免费报酬的六个档位（共 3000 "
+"功绩）的绿勾，或谨慎激活最多一个印章足够的会员特权节点。任务不会购买物品或精力，也不会伪造或跳过未确认的结果。"
+
+msgid ""
+"Number of hotel runs to complete consecutively (1-99). Each run creates a "
+"fresh engine and per-run stamina budget; after a completed run the task "
+"waits briefly and returns to the lobby before starting the next one. Any "
+"failure stops the remaining runs, and a Max Rooms save-exit also stops "
+"before the next run."
+msgstr ""
+"要连续完成的旅馆轮数（1–99）。每轮创建独立引擎和单局精力预算；完成一轮后短暂等待并返回大厅再开始下一轮。任一失败会停止剩余轮次；「最大房间数」保存退出也会在下一轮前停止。"
+
+msgid "Run Mode"
+msgstr "运行模式"
+
+msgid ""
+"Full Run plays the complete run and allows paid rewards and the full 5/12 "
+"chest. First Room Weekly only starts a new run, clears room 1, finishes card"
+" selection, confirms the next-room prompt, then exits through Esc -> Exit "
+"Battle -> confirm -> settlement Exit. Four-Floor Speedrun only accepts the "
+"12-room route, clears through 5/12 elite battle, handles cards and confirms "
+"the next-room prompt, then exits the same way; an 8-room route stops and "
+"preserves the scene. Speedrun modes stop on an existing save or active "
+"battle without taking over, disable paid lodging rewards, and do not auto-"
+"retry defeat."
+msgstr ""
+"完整通关会打完整个流程，允许付费奖励和 5/12 中途宝箱。首房周常仅新开一局，清完第 1 间并完成选卡、确认下一房间选门提示后，通过 "
+"Esc→退出战斗→确认→住宿中止结算页退出。四层速刷仅接受 12 间路线，通关至 5/12 精英战斗并完成选卡与选门提示后同样提前退出；8 "
+"间路线会停止并保留画面。速刷模式遇已有存档或进行中战斗不会接管，禁用付费住宿奖励，战斗失败也不自动重试。"
+
+msgid "Stamina Budget"
+msgstr "单局精力预算"
+
+msgid ""
+"Per-run stamina spending budget (60, 120, or 240) shared by the 5/12 mid-run"
+" chest and the final lodging reward in Full Run. A charge is deducted when "
+"its claim click is sent, is never refilled within the run, and is not "
+"retried when the receipt is unconfirmed; pending-charge records fail closed "
+"before any new stamina charge."
+msgstr ""
+"完整通关中每轮使用的精力预算（60、120 或 240），由 5/12 "
+"中途宝箱与最终住宿激励共用。领取点击发出时即扣减，本轮内不会补充，结果无法确认时不会重试；待核记录会在新扣费前阻止继续。"
+
+msgid "Weekly Free Rewards"
+msgstr "领取每周免费报酬"
+
+msgid ""
+"After a completed hotel run returns to the lobby, open the Weekly Rewards "
+"page and claim up to six ready tiers (3000 weekly points) one at a time, "
+"confirming each green check before clicking the next; an unconfirmed tier "
+"stops without clicking it again. Default off."
+msgstr ""
+"完成一轮返回大厅后打开每周报酬页，按顺序逐档点击至多六个可领取档位（共 3000 "
+"功绩），每档需确认绿勾后再点击下一档；未确认的档位会停止且不重复点击。默认关闭。"
+
+msgid "Auto Membership Perks"
+msgstr "自动使用会员特权"
+
+msgid ""
+"After a completed hotel run returns to the lobby, open Membership Perks, "
+"select a visible node, and conservatively activate at most one clearly "
+"affordable node per visit using only the displayed in-game membership "
+"stamps; never resets or buys stamps, and stops without clicking if the node,"
+" price, or result is unclear. Default off."
+msgstr ""
+"完成一轮返回大厅后打开会员特权页，选择可见节点，每次最多谨慎激活一个信息完整且会员印章足够的节点，仅使用界面显示的会员印章，不重置也不购买印章；节点、价格或结果无法确认时不点击并停止。默认关闭。"
+
+msgid ""
+"Lodging reward to claim in Full Run after the 12/12 final room and the 5/12 "
+"mid-run chest when available: Decline (Free) is the default and spends no "
+"stamina. Single (x60), Double (x120), or Prefer Double (x120/x60) is a paid "
+"opt-in gated by the per-run Stamina Budget and the offer dialog's N/240 "
+"balance confirmed on two consecutive frames. Prefer Double chooses x120 when"
+" budget and current stamina allow, otherwise x60, otherwise declines. "
+"Speedrun modes disable paid lodging rewards. An unreadable, changing or "
+"insufficient balance falls back to Decline without a paid click, and a paid "
+"claim is clicked at most once. The task never buys stamina."
+msgstr ""
+"完整通关在 12/12 最终房间以及可用时的 5/12 "
+"中途宝箱领取的住宿激励：默认免费放弃；单倍（x60）、双倍（x120）或优先双倍（x120/x60）为付费选项，受单局精力预算与弹窗连续两帧确认的 "
+"N/240 "
+"余额限制。优先双倍在预算和当前精力允许时选双倍，否则单倍，否则放弃。速刷模式强制放弃付费住宿奖励。余额无法读取、变化或不足时改为放弃且不发送付费点击；每次付费领取最多点击一次。任务不会购买精力。"
+
+msgid ""
+"Off (Full Run) keeps the original behaviour and plays the whole run to the "
+"final settlement. 1 Room, 3 Rooms, 6 Rooms or 12 Rooms sets a maximum number"
+" of cleared rooms for this task: once the quota is reached, no new room or "
+"battle is started; only after the post-battle card selection is complete and"
+" the room is confirmed safe and out of combat does the task press Esc and "
+"click Keep Progress in the pause menu to save and leave. Unknown pages, an "
+"unfinished battle or an unreadable room never trigger the save-exit. Ignored"
+" in speedrun modes, which stop multi-run repeats after a quota save-exit."
+msgstr ""
+"关闭（完整通关）保持原有行为并打完整个流程。1/3/6/12 间会设置最多清房数：达到配额后不再开新房间或战斗；仅当战后选卡完成且确认房间安全脱战后才按"
+" Esc 点击暂停菜单「保留进度」保存离店。未知页面、战斗未结束或房间不可读时不会保存退出。速刷模式忽略本设置，并在保存退出后停止多轮刷取。"
+
+msgid "Prefer Double (x120/x60)"
+msgstr "优先双倍（x120/x60）"
+
+msgid "Full Run"
+msgstr "完整通关"
+
+msgid "First Room Weekly"
+msgstr "首房周常"
+
+msgid "Four-Floor Speedrun"
+msgstr "四层速刷"
+
+msgid "60"
+msgstr "60 精力"
+
+msgid "120"
+msgstr "120 精力"
+
+msgid "240"
+msgstr "240 精力"
+
+msgid ""
+"Final Reward must be Double (x120), Single (x60), Prefer Double (x120/x60), "
+"or Decline (Free)."
+msgstr ""
+"最终住宿激励必须是 Double (x120)、Single (x60)、Prefer Double (x120/x60) 或 Decline "
+"(Free)。"
+
+msgid "Run Mode must be Full Run, First Room Weekly, or Four-Floor Speedrun."
+msgstr "运行模式必须是 Full Run、First Room Weekly 或 Four-Floor Speedrun。"
+
+msgid "Stamina Budget must be 60, 120, or 240."
+msgstr "单局精力预算必须是 60、120 或 240。"
+
+msgid "Weekly Free Rewards must be true or false."
+msgstr "领取每周免费报酬必须是 true 或 false。"
+
+msgid "Auto Membership Perks must be true or false."
+msgstr "自动使用会员特权必须是 true 或 false。"

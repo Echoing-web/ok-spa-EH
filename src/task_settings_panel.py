@@ -215,7 +215,20 @@ _HOTEL_TEAM_OPTIONS = (
 _HOTEL_REWARD_OPTIONS = (
     ("Double (x120)", "双倍领取（消耗 120 精力）", "Double (x120)"),
     ("Single (x60)", "单倍领取（消耗 60 精力）", "Single (x60)"),
+    ("Prefer Double (x120/x60)", "优先双倍（不足时单倍）", "Prefer Double (x120/x60)"),
     ("Decline (Free)", "放弃（不消耗精力）", "Decline (free)"),
+)
+
+_HOTEL_RUN_MODE_OPTIONS = (
+    ("Full Run", "完整通关", "Full Run"),
+    ("First Room Weekly", "首房周常", "First Room Weekly"),
+    ("Four-Floor Speedrun", "四层速刷", "Four-Floor Speedrun"),
+)
+
+_HOTEL_STAMINA_BUDGET_OPTIONS = (
+    ("60", "60 精力", "60 stamina"),
+    ("120", "120 精力", "120 stamina"),
+    ("240", "240 精力", "240 stamina"),
 )
 
 _HOTEL_MAX_ROOMS_OPTIONS = (
@@ -466,8 +479,8 @@ TASK_SETTINGS: dict[str, dict] = {
         "note_en": "Only the 理论与实践 five-cup fast clear and its 20-idle-stamina claim are used; it never buys stamina, refills, or claims other level prices, and stops when balance or receipt readings are incomplete.",
     },
     "AutoHotelTask": {
-        "summary_zh": "从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；按所选关卡、难度和队伍设置登记入住，逐房间战斗并默认在最终住宿激励中选择免费放弃（付费的双倍/单倍需显式选择并通过精力余额预检），随后从结算页退出；也可在房间或战斗中途接管当前对局。",
-        "summary_en": "Opens 待办事项 from the open-world HUD with F2, switches to the 希尔伯特旅馆 tab, clicks the hotel card, and presses F at the entrance; registers with the chosen level, difficulty, and recommended or manual party, clears the rooms in simplified combat, and by default declines the final lodging reward for free (paid Double/Single require an explicit opt-in and pass a stamina-balance precheck), then exits from the settlement summary; it can also resume an active room or battle from the top-left HUD.",
+        "summary_zh": "从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；按所选关卡、难度和队伍设置登记入住，可连续刷取多轮，支持完整通关、首房周常与四层速刷，逐房间战斗并按预算与余额预检领取 5/12 宝箱及最终住宿激励，完成后可选择核对每周免费报酬与谨慎激活会员特权。",
+        "summary_en": "Opens 待办事项 with F2, enters Hilbert Hotel, registers with the chosen level, difficulty, and party, and can repeat multiple runs in Full Run, First Room Weekly, or Four-Floor Speedrun mode; it clears rooms, claims the 5/12 chest and final lodging reward only within the per-run stamina budget and balance precheck, and can verify weekly free rewards or cautiously activate one membership perk after returning to the lobby.",
         "fields": (
             _field(
                 "Level", "旅馆关卡", "Hotel level", kind="enum",
@@ -494,10 +507,10 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_en="Empty party: Recommended 1–3 applies the Nth enabled row and Manual sets it yourself, without replacing existing members.",
             ),
             _field(
-                "Final Reward", "最终住宿激励", "Final lodging reward",
+                "Final Reward", "住宿激励档位", "Lodging reward tier",
                 kind="enum", options=_HOTEL_REWARD_OPTIONS,
-                tip_zh="最终住宿激励：默认免费「放弃」，双倍（120 精力）与单倍（60 精力）需显式选择且经弹窗精力余额预检后才领取，缺失所选档位或无法确认余额时停止。",
-                tip_en="Final lodging bonus: Decline is the free default; paid Double (120) and Single (60) require explicit opt-in and a confirmed stamina balance.",
+                tip_zh="住宿激励档位：默认免费放弃，付费档位受单局预算与弹窗精力余额预检限制，速刷模式强制放弃。",
+                tip_en="Lodging reward tier: Decline is free, paid tiers use the per-run budget and stamina precheck, and speedruns decline.",
             ),
             _field(
                 "Resume Current Run", "中途继续当前对局", "Resume current run",
@@ -511,9 +524,37 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_zh="达到设定的清房数后不再开新房间，仅在战后选卡完成且确认脱战安全室内状态时按 Esc 并点击暂停菜单「保留进度」保存离店。",
                 tip_en="Stop starting new rooms after this quota, saving with Esc and Keep Progress only after card selection in a safe out-of-combat room.",
             ),
+            _field(
+                "Runs", "刷取次数", "Run count",
+                kind="int", minimum=1, maximum=99, step=1, decimals=0,
+                tip_zh="连续完成的旅馆轮数，每轮使用独立的单局精力预算，任一轮失败即停止。",
+                tip_en="Consecutive hotel runs, each with its own stamina budget; any failed run stops the remaining runs.",
+            ),
+            _field(
+                "Run Mode", "运行模式", "Run mode", kind="enum",
+                options=_HOTEL_RUN_MODE_OPTIONS,
+                tip_zh="运行模式：完整通关、首房周常或四层速刷，速刷模式强制放弃住宿激励且不接管旧存档。",
+                tip_en="Run mode: Full Run, First Room Weekly, or Four-Floor Speedrun; speedruns decline paid rewards and never adopt an existing save.",
+            ),
+            _field(
+                "Stamina Budget", "单局精力预算", "Per-run stamina budget", kind="enum",
+                options=_HOTEL_STAMINA_BUDGET_OPTIONS,
+                tip_zh="单局精力预算，供 5/12 宝箱与最终住宿激励共用，领取点击发出时扣减且本局不补充。",
+                tip_en="Per-run stamina budget shared by the 5/12 chest and final reward, deducted when a claim click is sent and never refilled in the run.",
+            ),
+            _field(
+                "Weekly Free Rewards", "领取每周免费报酬", "Claim weekly free rewards", kind="bool",
+                tip_zh="完成后回到大厅打开每周报酬，逐档确认绿勾领取最多六档共 3000 功绩。",
+                tip_en="After returning to the lobby, open Weekly Rewards and claim up to six ready tiers with a green-check verification for each.",
+            ),
+            _field(
+                "Auto Membership Perks", "自动使用会员特权", "Auto membership perks", kind="bool",
+                tip_zh="完成后回到大厅打开会员特权，每次最多谨慎激活一个印章足够且信息清晰的节点。",
+                tip_en="After returning to the lobby, open Membership Perks and cautiously activate at most one affordable clearly identified node per visit.",
+            ),
         ),
-        "note_zh": "启动后会实际开战、在战后选卡时用数字键 2 选中间一张再按 F 确认（不点击卡面）、关闭奖励弹窗，并按「最终住宿激励」选择领取（默认放弃，付费档位需显式选择并通过精力余额连续两帧预检），随后从结算页退出；不购买物品或体力、不重新挑战。只有四个队伍槽位都确认是空位且能看到「推荐搭档」时才会按推荐队伍设置应用方案；已有阵容、手动编队或无法确认时会停下。遇到特殊页面、关卡/难度不明、战斗失败或房号冲突时会停下并截图。可从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；也可在入口、大厅、登记页或房间、战斗中途启动；开启「中途继续当前对局」时按左上角 HUD 接管当前对局。设置「最大房间数」后，达到配额并确认战后选卡完成、处于脱战安全室内状态时，按 Esc 并点击「保留进度」保存离店；未知页或战斗未结束时不保存离店。",
-        "note_en": "Starting the task really starts fights, selects the middle card with the number key 2 and confirms it with F whenever a post-battle selection appears (never clicking the card face), closes reward popups, and claims the configured final lodging reward (Decline is the default; paid tiers require an explicit opt-in and a stamina balance confirmed on two consecutive frames), then exits from the settlement summary. It never buys items, buys stamina, or retries a failed battle. It applies the configured recommended team only when all four party slots are confirmed empty and 推荐搭档 is visible; it leaves the party unchanged and stops for an existing party, Manual, or an unconfirmed lineup. It stops and saves a screenshot on special pages, unclear level or difficulty, battle failure, or conflicting room numbers. From the open-world HUD, press F2 to open 待办事项, switch to the 希尔伯特旅馆 tab, click the hotel card, and press F at the entrance; it can also start at the entrance, lobby, registration page, room, or battle. With Resume Current Run enabled, adopt a run inside a room or battle from the top-left HUD. With Max Rooms set, once the quota is cleared and post-battle card selection is complete in a confirmed safe out-of-combat room state, press Esc and click Keep Progress to save and leave; never on unknown pages or while a battle is unfinished.",
+        "note_zh": "启动后会实际开战并支持多轮连续刷取；默认完整通关，首房周常与四层速刷会在目标房间选卡完成并确认选门提示后经暂停菜单退出结算，速刷遇旧存档或 8 间路线会停止。单局精力预算默认 60，由 5/12 宝箱与最终住宿激励按遇到顺序共用，付费点击发出即扣减且结果未知时停止不重试；每周报酬逐档确认绿勾，会员特权每次最多激活一个节点。",
+        "note_en": "Starting the task really starts fights and can repeat runs; Full Run is the default, while First Room Weekly and Four-Floor Speedrun exit via the pause menu after target-room card selection and next-room prompt, stopping on an existing save or an 8-room route. The per-run stamina budget defaults to 60 and is shared in encounter order by the 5/12 chest and final lodging reward, deducted when a paid click is sent and never retried on an uncertain result; weekly rewards verify each tier's green check and membership perks activate at most one node per visit.",
     },
     "AutoCollectCluesTask": {
         "summary_zh": "自动识别并点击画面中的线索，没有线索时按住 S 转动镜头继续寻找，最后结束观察。",
