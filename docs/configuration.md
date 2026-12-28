@@ -287,6 +287,7 @@ UID 遮挡框按 16:9 实机截图标定，只覆盖左下角 UID 文本及其�
 | `configs/sound/settings.json` | 「游戏声音」页的后台静音与提示观察开关（默认均关闭），损坏时备份后按关闭处理 |
 | `configs/sound/combat_audio.json` | 本机声音提示的频谱特征与统计（不含录音、PID 或时间戳），可在页面清空 |
 | `configs/recovery/` | 自动历练、咖啡工坊、红藤卡牌和日常各领取步骤共用的待核扣费与归档记录；损坏时同目录保留 `pending_charges.corrupt.json`，详见[待核扣费记录](daily.md#pending-charges) |
+| `configs/workshop/` | 创意工坊登录令牌（仅在显式配置 `OK_SPA_WORKSHOP_URL` 并登录后写入；Windows 上按当前用户 DPAPI 加密，其他平台为 0600 文件；不保存密码，退出登录或令牌失效时清理），详见[创意工坊](workshop.md) |
 | `ok_templates/` | 模板图片、标注和模板分组 |
 | `reports/daily/` | 「日常任务」页的运行报告（启用并实际执行历练时包含该步结果），保留最近 30 份 |
 | `reports/daily/diagnostics/` | 日常奖励、可选章节或自动历练失败时尝试保存的脱敏诊断图片（PNG）与同名说明（JSON），详见[运行报告](daily.md#run-reports) |

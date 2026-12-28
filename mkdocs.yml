@@ -52,6 +52,10 @@ nav:
       - 跟随任务与开荒辅助: quest-follow.md
       - 采集路线（实验）: gather-route.md
       - 创意工坊: workshop.md
+      - 打轴（手动提醒 / 自动按键）: axis.md
+      - 自动刷狼人: street-hunt.md
+      - 创意工坊: workshop.md
+      - 创意工坊服务（自托管）: workshop-server.md
       - 抽卡分析: gacha.md
       - 多账号（可选）: accounts.md
       - 常见问题: faq.md
@@ -76,6 +80,10 @@ nav:
       - Quest Follow and Prologue Assist: en/quest-follow.md
       - Gather Routes (Experimental): en/gather-route.md
       - Workshop: en/workshop.md
+      - Axis (manual reminder / automatic driving): en/axis.md
+      - Auto Street Hunt: en/street-hunt.md
+      - Workshop: en/workshop.md
+      - Workshop Service (self-hosted): en/workshop-server.md
       - Gacha Analysis: en/gacha.md
       - Accounts (Optional): en/accounts.md
       - FAQ: en/faq.md

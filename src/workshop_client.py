@@ -1,36 +1,44 @@
-"""Read-only workshop protocol client.
+"""Workshop protocol client with read-only catalog and optional accounts.
 
-The client has no built-in service address and no credentials.  Callers supply
-an origin (HTTPS, or loopback HTTP for a local service) and may inject a
-transport.  Downloaded plugin archives are validated without importing or
-executing any code from them; installation is delegated elsewhere to the
-public ok-script plugin entry points.
+The client has no built-in service address.  Callers supply an origin (HTTPS,
+or loopback HTTP for a local service) and may inject a transport.  Downloaded
+plugin archives are validated without importing or executing any code from
+them; installation is delegated elsewhere to the public ok-script plugin
+entry points.  Account tokens are sent only as a bearer header to that origin
+and can be kept in the OS-protected credential store.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
 import re
+import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from src import workshop_axis
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_PLUGIN_BYTES = 8 * 1024 * 1024
+MAX_COVER_BYTES = 256 * 1024
 # A data work (kind=axis schema=1) is text only and much smaller than a plugin.
 MAX_DATA_BYTES = 256 * 1024
 MAX_PREVIEW_CHARS = 32768
 MAX_LISTING_ROWS = 150
 MAX_DETAIL_VERSIONS = 200
+MAX_COMMENTS = 200
 # Uncompressed content cap for an inspected package; the public ok-script
 # validator also caps member count, paths, links and total unpacked size.
 _MAX_UNPACKED_BYTES = 64 * 1024 * 1024
+# Request body caps for authenticated write endpoints (submission is larger
+# because the content is base64 inside JSON).
+_MAX_JSON_BYTES = 16 * 1024 * 1024
 
 STATUSES = ("published", "pending", "withdrawn", "rejected")
 PLUGIN_KIND = "plugin"
@@ -80,6 +88,26 @@ class UnavailableError(WorkshopError):
 
 class IntegrityError(WorkshopError):
     """Downloaded package bytes, manifest or entry points failed verification."""
+
+
+class AuthError(WorkshopError):
+    """Authentication is required or the stored session is no longer valid."""
+
+
+class ForbiddenError(WorkshopError):
+    """The signed-in account is not allowed to perform the action."""
+
+
+class ConflictError(WorkshopError):
+    """The request conflicts with existing workshop state (for example a version)."""
+
+
+class RateLimitError(WorkshopError):
+    """The service refused the request because a rate limit was reached."""
+
+
+class ValidationError(WorkshopError):
+    """The service rejected submitted data or a query."""
 
 
 def version_tuple(value: str) -> tuple[int, int, int]:
@@ -166,6 +194,8 @@ class Work:
     liked: bool = False
     saved: bool = False
     follow: bool = False
+    license: str = ""
+    my_rating: int = 0
 
     @property
     def is_plugin(self) -> bool:
@@ -276,6 +306,12 @@ def parse_work(row) -> Work:
     cover = row.get("cover", False)
     if cover not in (True, False, 0, 1):
         raise ProtocolError("封面标记无效")
+    license_value = row.get("license", "")
+    if license_value is None:
+        license_value = ""
+    if not isinstance(license_value, str) or len(license_value) > 64 or any(
+            char in "<>\x00" or not char.isprintable() for char in license_value):
+        raise ProtocolError("许可证信息无效")
     return Work(
         id=slug,
         name=_text(row, "title", 48),
@@ -307,10 +343,82 @@ def parse_work(row) -> Work:
         liked=row.get("liked", 0) == 1,
         saved=row.get("saved", 0) == 1,
         follow=row.get("follow", 0) == 1,
+        license=license_value,
+        my_rating=_integer(row, "my_rating", 0, 5, default=0),
     )
 
 
-def _loads_strict(data: bytes):
+@dataclass(frozen=True)
+class Comment:
+    id: int
+    work: int
+    author: str
+    body: str
+    created: int
+    updated: int
+    display_name: str = ""
+    mine: bool = False
+
+
+@dataclass(frozen=True)
+class AuthorProfile:
+    login: str
+    display_name: str
+    bio: str
+    joined: int
+    works_count: int
+    published_count: int
+
+
+def parse_comment(row) -> Comment:
+    if not isinstance(row, dict):
+        raise ProtocolError("评论数据不是对象")
+    body = _text(row, "body", 500, multiline=True)
+    display = row.get("display_name", "")
+    if display is None:
+        display = ""
+    if not isinstance(display, str) or len(display) > 32 or any(
+            char in "<>\x00" or not char.isprintable() for char in display):
+        raise ProtocolError("评论作者信息无效")
+    return Comment(
+        id=_integer(row, "id", 1),
+        work=_integer(row, "work", 1),
+        author=_text(row, "author", 40),
+        body=body,
+        created=_integer(row, "created"),
+        updated=_integer(row, "updated", default=_integer(row, "created")),
+        display_name=display,
+        mine=row.get("mine", False) in (True, 1),
+    )
+
+
+def parse_author_profile(row) -> AuthorProfile:
+    if not isinstance(row, dict):
+        raise ProtocolError("作者信息不是对象")
+    bio = row.get("bio", "")
+    if bio is None:
+        bio = ""
+    if not isinstance(bio, str) or len(bio) > 200 or any(
+            char in "<>\x00" or (ord(char) < 32 and char not in "\n\r\t") or ord(char) == 127
+            for char in bio):
+        raise ProtocolError("作者简介无效")
+    display = row.get("display_name", "")
+    if display is None:
+        display = ""
+    if not isinstance(display, str) or len(display) > 32 or any(
+            char in "<>\x00" or not char.isprintable() for char in display):
+        raise ProtocolError("作者显示名称无效")
+    return AuthorProfile(
+        login=_text(row, "login", 40),
+        display_name=display,
+        bio=bio,
+        joined=_integer(row, "joined"),
+        works_count=_integer(row, "works_count"),
+        published_count=_integer(row, "published_count"),
+    )
+
+
+def _loads_strict(data: bytes) -> dict:
     """Decode JSON text, rejecting duplicate keys and non-standard numbers."""
 
     def unique(pairs):
@@ -341,52 +449,100 @@ class HttpResponse:
 
 
 class HttpTransport:
-    """Default transport: GET only, no redirects, streamed with a byte cap.
+    """Default transport: no redirects, streamed with a byte cap.
 
-    The client re-checks status and body size, so an injected transport cannot
-    bypass those checks either.  A transport raises TransportError for network
-    failures and ResponseTooLarge before buffering more than ``limit`` bytes.
+    Idempotent GET requests are retried on connection errors, timeouts and
+    transient 502/503/504 responses (bounded attempts with a short backoff).
+    POST/DELETE are never retried by the transport, avoiding duplicate writes.
     """
 
-    def __init__(self, *, timeout=(5, 18), trust_env=True):
+    def __init__(self, *, timeout=(5, 18), trust_env=True, retries: int = 2,
+                 retry_backoff: float = 0.05):
         self.timeout = timeout
         self.trust_env = trust_env
+        self.retries = max(0, int(retries))
+        self.retry_backoff = max(0.0, float(retry_backoff))
 
-    def get(self, url: str, *, headers: dict, limit: int) -> HttpResponse:
+    def request(self, method: str, url: str, *, headers: dict, limit: int,
+                json_body=None, retry: bool = False) -> HttpResponse:
         import requests
 
-        try:
-            with requests.Session() as session:
-                session.trust_env = self.trust_env
-                with session.get(
-                    url, headers=headers, stream=True, allow_redirects=False,
-                    timeout=self.timeout,
-                ) as response:
-                    status = response.status_code
-                    response_headers = {key.lower(): value for key, value in response.headers.items()}
-                    if 300 <= status < 400:
-                        return HttpResponse(status, response_headers, b"")
-                    if status != 200:
-                        return HttpResponse(status, response_headers, b"")
-                    declared = response_headers.get("content-length")
-                    if declared is not None:
-                        try:
-                            if int(declared) > limit:
-                                raise ResponseTooLarge("工坊响应超过大小限制")
-                        except ValueError:
-                            pass
-                    buffer = bytearray()
-                    for chunk in response.iter_content(chunk_size=64 * 1024):
-                        if not chunk:
+        attempts = self.retries + 1 if retry and method == "GET" else 1
+        last_error = None
+        for attempt in range(attempts):
+            try:
+                with requests.Session() as session:
+                    session.trust_env = self.trust_env
+                    response = session.request(
+                        method, url, headers=headers, json=json_body, stream=True,
+                        allow_redirects=False, timeout=self.timeout,
+                    )
+                    with response:
+                        status = response.status_code
+                        response_headers = {
+                            key.lower(): value for key, value in response.headers.items()
+                        }
+                        transient = status in (502, 503, 504)
+                        if transient and attempt + 1 < attempts:
+                            last_error = TransportError("工坊服务暂时不可用")
+                            if self.retry_backoff:
+                                time.sleep(self.retry_backoff * (attempt + 1))
                             continue
-                        buffer.extend(chunk)
-                        if len(buffer) > limit:
-                            raise ResponseTooLarge("工坊响应超过大小限制")
-                    return HttpResponse(status, response_headers, bytes(buffer))
-        except (ResponseTooLarge, RedirectRejected):
-            raise
-        except requests.RequestException as error:
-            raise TransportError("无法连接工坊服务") from error
+                        if 300 <= status < 400:
+                            return HttpResponse(status, response_headers, b"")
+                        if not 200 <= status < 300:
+                            # Include a small error body for status classification
+                            # (for example 429 retry-after/details) without ever
+                            # buffering an unbounded response.
+                            declared = response_headers.get("content-length")
+                            if declared is not None:
+                                try:
+                                    if int(declared) > min(limit, 4096):
+                                        return HttpResponse(status, response_headers, b"")
+                                except ValueError:
+                                    pass
+                            buffer = bytearray()
+                            for chunk in response.iter_content(chunk_size=4096):
+                                if not chunk:
+                                    continue
+                                buffer.extend(chunk)
+                                if len(buffer) > min(limit, 4096):
+                                    break
+                            return HttpResponse(status, response_headers, bytes(buffer))
+                        declared = response_headers.get("content-length")
+                        if declared is not None:
+                            try:
+                                if int(declared) > limit:
+                                    raise ResponseTooLarge("工坊响应超过大小限制")
+                            except ValueError:
+                                pass
+                        buffer = bytearray()
+                        for chunk in response.iter_content(chunk_size=64 * 1024):
+                            if not chunk:
+                                continue
+                            buffer.extend(chunk)
+                            if len(buffer) > limit:
+                                raise ResponseTooLarge("工坊响应超过大小限制")
+                        return HttpResponse(status, response_headers, bytes(buffer))
+            except (ResponseTooLarge, RedirectRejected):
+                raise
+            except requests.RequestException as error:
+                last_error = TransportError("无法连接工坊服务")
+                if attempt + 1 < attempts:
+                    if self.retry_backoff:
+                        time.sleep(self.retry_backoff * (attempt + 1))
+                    continue
+                raise last_error from error
+        raise last_error or TransportError("无法连接工坊服务")
+
+    def get(self, url: str, *, headers: dict, limit: int) -> HttpResponse:
+        return self.request("GET", url, headers=headers, limit=limit, retry=True)
+
+    def post(self, url: str, *, headers: dict, json_body=None, limit: int) -> HttpResponse:
+        return self.request("POST", url, headers=headers, json_body=json_body, limit=limit)
+
+    def delete(self, url: str, *, headers: dict, limit: int) -> HttpResponse:
+        return self.request("DELETE", url, headers=headers, limit=limit)
 
 
 def _config_version() -> str:
@@ -408,6 +564,8 @@ class Client:
         app_version: str | None = None,
         timeout=(5, 18),
         previews=None,
+        credentials_dir=None,
+        token: str | None = None,
     ):
         self.origin = normalize_origin(origin)
         self.app_version = str(app_version) if app_version is not None else _config_version()
@@ -415,32 +573,105 @@ class Client:
             transport = HttpTransport(timeout=timeout, trust_env=not is_loopback_origin(self.origin))
         self.transport = transport
         self.previews = dict(PREVIEWS if previews is None else previews)
+        self._credentials = None
+        if credentials_dir is not None or token is None:
+            try:
+                from src.workshop_credentials import TokenStore
+                folder = (Path(__file__).resolve().parent.parent / "configs" / "workshop"
+                          if credentials_dir is None else credentials_dir)
+                self._credentials = TokenStore(folder, self.origin)
+            except Exception:  # pragma: no cover - storage is optional
+                self._credentials = None
+        if token is not None and isinstance(token, str) and token:
+            self.token = token
+            self.token_persisted = False
+        elif self._credentials is not None:
+            self.token = self._credentials.load()
+            self.token_persisted = bool(self.token)
+        else:
+            self.token = ""
+            self.token_persisted = False
+
+    @property
+    def is_authenticated(self) -> bool:
+        return bool(self.token)
 
     # -- transport ---------------------------------------------------------
-    def _request(self, endpoint: str, *, limit: int = MAX_RESPONSE_BYTES) -> bytes:
+    def _request(
+        self, endpoint: str, *, limit: int = MAX_RESPONSE_BYTES,
+        method: str = "GET", json_body=None, public: bool = False,
+    ) -> bytes:
         if not isinstance(endpoint, str) or not endpoint or endpoint.startswith(("/", "http", "\\")):
             raise ProtocolError("工坊请求地址无效")
         headers = {"X-Workshop": "1", "X-Workshop-Types": "1", "Accept": "application/json"}
+        if self.token and not public:
+            headers["Authorization"] = "Bearer " + self.token
+        body = None
+        if json_body is not None:
+            try:
+                body = json.dumps(json_body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except (TypeError, ValueError) as error:
+                raise ProtocolError("工坊请求数据无效") from error
+            if len(body) > _MAX_JSON_BYTES:
+                raise ResponseTooLarge("工坊请求数据超过大小限制")
+            headers["Content-Type"] = "application/json"
         url = f"{self.origin}/api/v1/{endpoint}"
         try:
-            response = self.transport.get(url, headers=headers, limit=limit)
-        except (WorkshopError,):
+            if method == "GET":
+                response = self.transport.get(url, headers=headers, limit=limit)
+            elif method == "POST":
+                sender = getattr(self.transport, "post", None)
+                if not callable(sender):
+                    raise TransportError("工坊传输不支持写入操作")
+                response = sender(url, headers=headers, json_body=json_body, limit=limit)
+            elif method == "DELETE":
+                sender = getattr(self.transport, "delete", None)
+                if not callable(sender):
+                    raise TransportError("工坊传输不支持删除操作")
+                response = sender(url, headers=headers, limit=limit)
+            else:
+                raise ProtocolError("工坊请求方法无效")
+        except WorkshopError:
             raise
         except Exception as error:  # an injected transport failed unexpectedly
             raise TransportError("无法连接工坊服务") from error
         status = getattr(response, "status", None)
-        body = getattr(response, "body", None)
-        if type(status) is not int or not isinstance(body, (bytes, bytearray)):
+        response_body = getattr(response, "body", None)
+        if type(status) is not int or not isinstance(response_body, (bytes, bytearray)):
             raise ProtocolError("工坊响应格式无效")
         if 300 <= status < 400:
             raise RedirectRejected("工坊响应要求跳转，已拒绝")
+        body_bytes = bytes(response_body)
+        if 200 <= status < 300:
+            if len(body_bytes) > limit:
+                raise ResponseTooLarge("工坊响应超过大小限制")
+            return body_bytes
+        detail = ""
+        if body_bytes and len(body_bytes) <= 4096:
+            try:
+                document = json.loads(body_bytes.decode("utf-8"))
+                candidate = document.get("detail") if isinstance(document, dict) else None
+                if (isinstance(candidate, str) and 0 < len(candidate) <= 200
+                        and all(char not in "<>\x00" and (char.isprintable() or char in "\n\t")
+                                for char in candidate)):
+                    detail = candidate
+            except (UnicodeDecodeError, ValueError):
+                detail = ""
+        if status == 400 or status == 422:
+            raise ValidationError(detail or "工坊拒绝了请求")
+        if status == 401:
+            raise AuthError(detail or "登录状态无效或已过期")
+        if status == 403:
+            raise ForbiddenError(detail or "没有权限执行此操作")
         if status == 404:
-            raise NotFoundError("工坊没有返回这件作品")
-        if status != 200:
-            raise TransportError("工坊请求未完成")
-        if len(body) > limit:
-            raise ResponseTooLarge("工坊响应超过大小限制")
-        return bytes(body)
+            raise NotFoundError(detail or "工坊没有返回这件作品")
+        if status == 409:
+            raise ConflictError(detail or "工坊状态冲突")
+        if status == 413:
+            raise ResponseTooLarge(detail or "工坊请求或响应超过大小限制")
+        if status == 429:
+            raise RateLimitError(detail or "请求过于频繁，请稍后再试")
+        raise TransportError(detail or "工坊请求未完成")
 
     # -- catalog -----------------------------------------------------------
     def listing(self, tab: str = "all") -> tuple[tuple[Work, ...], str]:
@@ -538,6 +769,317 @@ class Client:
         if published.number != number:
             raise ProtocolError("分享码与作品不一致")
         return published, versions
+
+    # -- service discovery and account session -----------------------------
+    def meta(self) -> dict:
+        """Read and validate the service capability advertisement."""
+        document = _loads_strict(self._request("meta", public=True))
+        if not isinstance(document, dict):
+            raise ProtocolError("无效的工坊服务信息")
+        name = document.get("name")
+        api = document.get("api")
+        capabilities = document.get("capabilities")
+        license_value = document.get("license")
+        if (not isinstance(name, str) or not name.strip() or len(name) > 64
+                or any(char in "<>\x00" or not char.isprintable() for char in name)):
+            raise ProtocolError("无效的工坊服务信息")
+        if type(api) is not int or api < 1:
+            raise ProtocolError("工坊服务版本无效")
+        if not isinstance(capabilities, dict) or any(
+                not isinstance(key, str) or len(key) > 32 for key in capabilities):
+            raise ProtocolError("工坊能力信息无效")
+        if license_value is not None and (not isinstance(license_value, str) or len(license_value) > 64
+                                          or any(char in "<>\x00" for char in license_value)):
+            raise ProtocolError("工坊许可证信息无效")
+        return document
+
+    def _require_auth(self) -> str:
+        if not self.token:
+            raise AuthError("请先登录工坊账号")
+        return self.token
+
+    def _parse_auth_response(self, body: bytes) -> tuple[str, dict]:
+        document = _loads_strict(body)
+        if not isinstance(document, dict):
+            raise ProtocolError("无效的登录响应")
+        token = document.get("token")
+        if (not isinstance(token, str) or len(token) != 64
+                or not _HEX64.fullmatch(token)):
+            raise ProtocolError("工坊会话令牌无效")
+        user = document.get("user")
+        if not isinstance(user, dict):
+            raise ProtocolError("无效的账号信息")
+        login = user.get("login")
+        if (not isinstance(login, str) or not login.strip() or len(login) > 64
+                or any(char in "<>\x00" or not char.isprintable() for char in login)):
+            raise ProtocolError("无效的账号信息")
+        role = user.get("role", "user")
+        if role not in ("user", "admin"):
+            raise ProtocolError("无效的账号角色")
+        display = user.get("display_name", login)
+        if display is None:
+            display = login
+        if (not isinstance(display, str) or len(display) > 32
+                or any(char in "<>\x00" or not char.isprintable() for char in display)):
+            raise ProtocolError("无效的账号显示名称")
+        parsed = {"login": login, "display_name": display, "role": role}
+        if isinstance(user.get("bio"), str):
+            parsed["bio"] = user["bio"][:200]
+        return token, parsed
+
+    def _apply_session(self, token: str, remember: bool) -> None:
+        self.token = token
+        self.token_persisted = False
+        if remember and self._credentials is not None:
+            try:
+                self._credentials.save(token)
+                self.token_persisted = True
+            except Exception:
+                self.token_persisted = False
+
+    def login(self, username: str, password: str, *, remember: bool = True) -> dict:
+        if not isinstance(username, str) or not isinstance(password, str):
+            raise ValidationError("请输入用户名和密码")
+        body = self._request(
+            "auth/login", method="POST",
+            json_body={"username": username, "password": password}, public=True,
+        )
+        token, user = self._parse_auth_response(body)
+        self._apply_session(token, remember)
+        return user
+
+    def register(self, username: str, password: str, *, remember: bool = True,
+                 display_name: str = "", bio: str = "") -> dict:
+        if not isinstance(username, str) or not isinstance(password, str):
+            raise ValidationError("请输入用户名和密码")
+        payload = {"username": username, "password": password}
+        if display_name:
+            payload["display_name"] = display_name
+        if bio:
+            payload["bio"] = bio
+        body = self._request("auth/register", method="POST", json_body=payload, public=True)
+        token, user = self._parse_auth_response(body)
+        self._apply_session(token, remember)
+        return user
+
+    def logout(self) -> dict:
+        """Invalidate the remote session when possible and always clear local state."""
+        remote = False
+        try:
+            if self.token:
+                self._request("auth/logout", method="POST", json_body={})
+                remote = True
+        except WorkshopError:
+            remote = False
+        finally:
+            self.token = ""
+            self.token_persisted = False
+            if self._credentials is not None:
+                self._credentials.clear()
+        return {"ok": True, "remote": remote}
+
+    def me(self) -> dict:
+        self._require_auth()
+        document = _loads_strict(self._request("me"))
+        if not isinstance(document, dict) or not isinstance(document.get("user"), dict):
+            raise ProtocolError("无效的账号信息")
+        user = document["user"]
+        login = user.get("login")
+        if (not isinstance(login, str) or not login.strip() or len(login) > 64
+                or any(char in "<>\x00" or not char.isprintable() for char in login)):
+            raise ProtocolError("无效的账号信息")
+        role = user.get("role", "user")
+        if role not in ("user", "admin"):
+            raise ProtocolError("无效的账号角色")
+        display = user.get("display_name", login)
+        if display is None:
+            display = login
+        if (not isinstance(display, str) or len(display) > 32
+                or any(char in "<>\x00" or not char.isprintable() for char in display)):
+            raise ProtocolError("无效的账号显示名称")
+        return {"login": login, "display_name": display, "role": role,
+                "bio": user.get("bio", "") if isinstance(user.get("bio"), str) else ""}
+
+    def _parse_work_rows(self, body: bytes) -> tuple[Work, ...]:
+        document = _loads_strict(body)
+        if not isinstance(document, dict) or not isinstance(document.get("items"), list):
+            raise ProtocolError("无效的工坊作品列表")
+        rows = document["items"]
+        if len(rows) > MAX_LISTING_ROWS * 8:
+            raise ProtocolError("无效的工坊作品列表")
+        result = []
+        for row in rows:
+            result.append(parse_work(row))
+        return tuple(result)
+
+    def search(self, query: str = "", category: str = "", *,
+               sort: str = "updated", limit: int = 150) -> tuple[tuple[Work, ...], str]:
+        """Browse with server-side filtering (still keeping existing listing())."""
+        if not isinstance(query, str) or not isinstance(category, str):
+            raise ValidationError("搜索条件无效")
+        if sort not in ("updated", "downloads", "rating", "stars", "name"):
+            raise ValidationError("排序方式无效")
+        if type(limit) is not int or not 1 <= limit <= MAX_LISTING_ROWS:
+            raise ValidationError("条数无效")
+        params = {"tab": "all", "sort": sort, "limit": str(limit)}
+        if query.strip():
+            params["q"] = query.strip()
+        if category.strip():
+            params["category"] = category.strip()
+        document = _loads_strict(self._request("works?" + urlencode(params)))
+        if not isinstance(document, dict) or not isinstance(document.get("items"), list):
+            raise ProtocolError("无效的工坊目录")
+        rows = document["items"]
+        if len(rows) > MAX_LISTING_ROWS:
+            raise ProtocolError("无效的工坊目录")
+        items = []
+        for row in rows:
+            try:
+                work = parse_work(row)
+            except (ProtocolError, ValueError, TypeError, KeyError, OverflowError):
+                continue
+            if work.status == "published":
+                items.append(work)
+        if rows and not items:
+            raise ProtocolError("没有有效的工坊数据")
+        login = ""
+        user = document.get("user")
+        if isinstance(user, dict) and isinstance(user.get("login"), str):
+            login = user["login"]
+        return tuple(items), login
+
+    def my_works(self) -> tuple[Work, ...]:
+        self._require_auth()
+        return self._parse_work_rows(self._request("me/works"))
+
+    def collections(self, key: str = "save") -> tuple[Work, ...]:
+        if key not in ("save", "follow", "like"):
+            raise ValidationError("收藏类型无效")
+        self._require_auth()
+        return self._parse_work_rows(self._request("me/collections?" + urlencode({"key": key})))
+
+    # -- community actions -------------------------------------------------
+    def vote(self, work, key: str, value: int) -> Work:
+        if key not in ("like", "save", "follow", "star"):
+            raise ValidationError("投票类型无效")
+        if type(value) is not int or (value not in (0, 1) if key != "star" else not 0 <= value <= 5):
+            raise ValidationError("投票值无效")
+        number = work.number if isinstance(work, Work) else None
+        if number is None:
+            try:
+                number = _work_number(work)
+            except ValueError as error:
+                raise ValidationError("作品编号无效") from error
+        self._require_auth()
+        body = self._request(
+            f"vote/{number}", method="POST", json_body={"key": key, "value": value},
+        )
+        document = _loads_strict(body)
+        if not isinstance(document, dict) or not isinstance(document.get("work"), dict):
+            raise ProtocolError("无效的投票响应")
+        updated = parse_work(document["work"])
+        if updated.number != number:
+            raise ProtocolError("投票响应与作品不一致")
+        return updated
+
+    def comments(self, number: int | str | Work) -> tuple[Comment, ...]:
+        if isinstance(number, Work):
+            work_number = number.number
+        else:
+            try:
+                work_number = _work_number(number)
+            except ValueError as error:
+                raise ValidationError("作品编号无效") from error
+        document = _loads_strict(self._request(f"works/{work_number}/comments"))
+        if not isinstance(document, dict) or not isinstance(document.get("items"), list):
+            raise ProtocolError("无效的评论列表")
+        rows = document["items"]
+        if len(rows) > MAX_COMMENTS:
+            raise ProtocolError("无效的评论列表")
+        comments = []
+        for row in rows:
+            comment = parse_comment(row)
+            if comment.work != work_number:
+                raise ProtocolError("评论与作品不一致")
+            comments.append(comment)
+        return tuple(comments)
+
+    def comment(self, number: int | str | Work, body: str) -> Comment:
+        if not isinstance(body, str) or not body.strip() or len(body) > 500:
+            raise ValidationError("评论内容需为 1–500 个字符")
+        if isinstance(number, Work):
+            work_number = number.number
+        else:
+            try:
+                work_number = _work_number(number)
+            except ValueError as error:
+                raise ValidationError("作品编号无效") from error
+        self._require_auth()
+        response = _loads_strict(self._request(
+            f"works/{work_number}/comments", method="POST", json_body={"body": body},
+        ))
+        if not isinstance(response, dict) or not isinstance(response.get("comment"), dict):
+            raise ProtocolError("无效的评论响应")
+        comment = parse_comment(response["comment"])
+        if comment.work != work_number:
+            raise ProtocolError("评论与作品不一致")
+        return comment
+
+    def delete_comment(self, comment_id: int) -> dict:
+        if type(comment_id) is not int or comment_id < 1:
+            raise ValidationError("评论编号无效")
+        self._require_auth()
+        document = _loads_strict(self._request(f"comments/{comment_id}", method="DELETE"))
+        if not isinstance(document, dict):
+            raise ProtocolError("无效的删除评论响应")
+        return document
+
+    def report(self, target_type: str, target_id: int, reason: str) -> dict:
+        if target_type not in ("work", "comment"):
+            raise ValidationError("举报对象类型无效")
+        if type(target_id) is not int or target_id < 1:
+            raise ValidationError("举报对象编号无效")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
+            raise ValidationError("举报原因需为 1–200 个字符")
+        self._require_auth()
+        document = _loads_strict(self._request(
+            "report", method="POST",
+            json_body={"target_type": target_type, "target_id": target_id, "reason": reason},
+        ))
+        if not isinstance(document, dict) or not isinstance(document.get("id"), int):
+            raise ProtocolError("无效的举报响应")
+        return document
+
+    def author(self, login: str) -> AuthorProfile:
+        if (not isinstance(login, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{2,23}", login)):
+            raise ValidationError("作者名称无效")
+        return parse_author_profile(_loads_strict(self._request(f"authors/{login}")))
+
+    def submit(self, metadata: dict, content: bytes, *, cover: bytes | None = None,
+               cover_type: str = "") -> Work:
+        """Submit a plugin or axis work (or a new version of your own work)."""
+        if not isinstance(metadata, dict):
+            raise ValidationError("作品元数据无效")
+        if not isinstance(content, (bytes, bytearray)) or not content:
+            raise ValidationError("作品内容不能为空")
+        if len(content) > MAX_PLUGIN_BYTES:
+            raise ResponseTooLarge("作品内容超过大小限制")
+        payload = dict(metadata)
+        payload["content_base64"] = base64.b64encode(bytes(content)).decode("ascii")
+        if cover is not None:
+            if not isinstance(cover, (bytes, bytearray)) or not cover:
+                raise ValidationError("封面内容无效")
+            if len(cover) > MAX_COVER_BYTES:
+                raise ResponseTooLarge("封面超过大小限制")
+            payload["cover_base64"] = base64.b64encode(bytes(cover)).decode("ascii")
+            if cover_type:
+                payload["cover_type"] = cover_type
+        self._require_auth()
+        body = self._request("works", method="POST", json_body=payload)
+        document = _loads_strict(body)
+        if not isinstance(document, dict) or not isinstance(document.get("work"), dict):
+            raise ProtocolError("无效的投稿响应")
+        return parse_work(document["work"])
 
     # -- data works (read-only preview / save-as) ---------------------------
     def supports_preview(self, work) -> bool:

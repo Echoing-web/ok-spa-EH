@@ -287,6 +287,7 @@ App and task settings are stored as JSON under `configs/`. Writes go to a tempor
 | `configs/sound/settings.json` | Background mute and prompt observation switches from the **Game Audio** page (both off by default); damaged files are backed up and treated as off |
 | `configs/sound/combat_audio.json` | Local spectral features and statistics for sound prompts (no recordings, PID, or timestamps); clearable from the page |
 | `configs/recovery/` | Pending and archived charge records shared by Auto Training, Coffee, Redvine and the Daily claim steps; when damaged, `pending_charges.corrupt.json` is kept alongside it. See [Pending charge records](daily.md#pending-charges) |
+| `configs/workshop/` | Workshop login token (written only after `OK_SPA_WORKSHOP_URL` is configured and you sign in; encrypted with current-user DPAPI on Windows and a 0600 file elsewhere; no passwords stored; cleared on sign-out or invalid token). See [Workshop](workshop.md) |
 | `ok_templates/` | Template images, annotations, and template groups |
 | `reports/daily/` | Daily Tasks run reports, including the training result when that step is enabled and actually runs; the 30 most recent are kept |
 | `reports/daily/diagnostics/` | Privacy-masked diagnostic pictures (PNG) and same-name descriptions (JSON) that daily rewards, optional sections, or Auto Training try to save when they fail; see [Run reports](daily.md#run-reports) |

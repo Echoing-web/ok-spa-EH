@@ -4591,3 +4591,656 @@ msgstr "遭遇时自动战斗必须是 true 或 false。"
 
 msgid "Combat Timeout (seconds) must be an integer from 10 to 900."
 msgstr "战斗超时（秒）必须是 10 到 900 的整数。"
+
+msgid "创意工坊"
+msgstr "创意工坊"
+
+msgid "插件"
+msgstr "插件"
+
+msgid "战斗轴（只读数据）"
+msgstr "战斗轴（只读数据）"
+
+msgid "未配置工坊服务：设置环境变量 OK_SPA_WORKSHOP_URL 后可浏览目录，本地导入仍可用。"
+msgstr "未配置工坊服务：设置环境变量 OK_SPA_WORKSHOP_URL 后可浏览目录，本地导入仍可用。"
+
+msgid "登录工坊账号"
+msgstr "登录工坊账号"
+
+msgid "注册新账号"
+msgstr "注册新账号"
+
+msgid "用户名"
+msgstr "用户名"
+
+msgid "密码"
+msgstr "密码"
+
+msgid "登录令牌只用于当前工坊服务；Windows 上使用当前用户 DPAPI 加密保存。"
+msgstr "登录令牌只用于当前工坊服务；Windows 上使用当前用户 DPAPI 加密保存。"
+
+msgid "投稿到工坊"
+msgstr "投稿到工坊"
+
+msgid "文件"
+msgstr "文件"
+
+msgid "类型"
+msgstr "类型"
+
+msgid "插件可用清单 file_name；留空自动生成"
+msgstr "插件可用清单 file_name；留空自动生成"
+
+msgid "用逗号分隔，最多 8 个"
+msgstr "用逗号分隔，最多 8 个"
+
+msgid "作品 ID（可留空）"
+msgstr "作品 ID（可留空）"
+
+msgid "标题"
+msgstr "标题"
+
+msgid "版本"
+msgstr "版本"
+
+msgid "最低助手版本"
+msgstr "最低助手版本"
+
+msgid "标签"
+msgstr "标签"
+
+msgid "许可证"
+msgstr "许可证"
+
+msgid "说明"
+msgstr "说明"
+
+msgid "更新说明"
+msgstr "更新说明"
+
+msgid "投稿会先进入待审核状态，通过后公开显示；请勿上传个人配置、账号信息或未授权内容。"
+msgstr "投稿会先进入待审核状态，通过后公开显示；请勿上传个人配置、账号信息或未授权内容。"
+
+msgid ""
+"这里只浏览工坊服务公开的插件目录：下载后校验大小、SHA-256、插件 ID、版本与入口，再经 ok-script "
+"公共插件入口安装、更新或删除，重启后生效。自动更新只在安装时明确勾选同意后，适用于同一工坊安装、同一分享码的已发布兼容更高版本；手动导入（本地 ZIP "
+"或 "
+"GitHub）的插件不会被自动更新接管。战斗轴数据（kind=axis）只做只读预览，确认后另存到「打轴」为新条目：不会执行、不会覆盖同名轴、不会改动正在使用的轴，也不会发送键鼠；数据作品不会作为插件安装。本页不登录、不收藏、不上传，也不内置任何服务地址。"
+msgstr ""
+"这里只浏览工坊服务公开的插件目录：下载后校验大小、SHA-256、插件 ID、版本与入口，再经 ok-script "
+"公共插件入口安装、更新或删除，重启后生效。自动更新只在安装时明确勾选同意后，适用于同一工坊安装、同一分享码的已发布兼容更高版本；手动导入（本地 ZIP "
+"或 "
+"GitHub）的插件不会被自动更新接管。战斗轴数据（kind=axis）只做只读预览，确认后另存到「打轴」为新条目：不会执行、不会覆盖同名轴、不会改动正在使用的轴，也不会发送键鼠；数据作品不会作为插件安装。本页不登录、不收藏、不上传，也不内置任何服务地址。"
+
+msgid "刷新目录"
+msgstr "刷新目录"
+
+msgid "搜索名称、作者、标签或分享码"
+msgstr "搜索名称、作者、标签或分享码"
+
+msgid "查找分享码"
+msgstr "查找分享码"
+
+msgid "登录 / 注册…"
+msgstr "登录 / 注册…"
+
+msgid "退出登录"
+msgstr "退出登录"
+
+msgid "投稿 / 上传…"
+msgstr "投稿 / 上传…"
+
+msgid "尚未加载目录。"
+msgstr "尚未加载目录。"
+
+msgid "公开目录"
+msgstr "公开目录"
+
+msgid "作品详情"
+msgstr "作品详情"
+
+msgid "选择一件作品查看详情。"
+msgstr "选择一件作品查看详情。"
+
+msgid "查看全部版本"
+msgstr "查看全部版本"
+
+msgid "安装"
+msgstr "安装"
+
+msgid "只读预览"
+msgstr "只读预览"
+
+msgid "仅对支持的数据作品（战斗轴 kind=axis）可用：先下载校验，再显示只读预览；不执行、不发送键鼠。"
+msgstr "仅对支持的数据作品（战斗轴 kind=axis）可用：先下载校验，再显示只读预览；不执行、不发送键鼠。"
+
+msgid "作者信息"
+msgstr "作者信息"
+
+msgid "点赞"
+msgstr "点赞"
+
+msgid "收藏"
+msgstr "收藏"
+
+msgid "订阅"
+msgstr "订阅"
+
+msgid "评分"
+msgstr "评分"
+
+msgid "写评论（最多 500 字）…"
+msgstr "写评论（最多 500 字）…"
+
+msgid "发表评论"
+msgstr "发表评论"
+
+msgid "加载评论"
+msgstr "加载评论"
+
+msgid "删除所选"
+msgstr "删除所选"
+
+msgid "本工坊安装的插件（重启后生效）"
+msgstr "本工坊安装的插件（重启后生效）"
+
+msgid "卸载所选插件"
+msgstr "卸载所选插件"
+
+msgid "导入本地 ZIP…"
+msgstr "导入本地 ZIP…"
+
+msgid "从 GitHub 导入…"
+msgstr "从 GitHub 导入…"
+
+msgid ""
+"经 ok-script 公共 GitHub "
+"接口读取仓库发布资产，下载后做清单/入口校验并经风险确认再安装；按手动导入记录，不会被工坊自动更新接管，也不会替换同名已安装插件。"
+msgstr ""
+"经 ok-script 公共 GitHub "
+"接口读取仓库发布资产，下载后做清单/入口校验并经风险确认再安装；按手动导入记录，不会被工坊自动更新接管，也不会替换同名已安装插件。"
+
+msgid "未配置工坊服务，账号与投稿不可用。"
+msgstr "未配置工坊服务，账号与投稿不可用。"
+
+msgid "未配置工坊服务地址。请把环境变量 OK_SPA_WORKSHOP_URL 设置为你信任的 HTTPS 服务或本机回环地址。"
+msgstr "未配置工坊服务地址。请把环境变量 OK_SPA_WORKSHOP_URL 设置为你信任的 HTTPS 服务或本机回环地址。"
+
+msgid "全部分类"
+msgstr "全部分类"
+
+msgid "说明："
+msgstr "说明："
+
+msgid "安装工坊插件"
+msgstr "安装工坊插件"
+
+msgid "同意自动更新此插件（仅同一工坊、同一分享码的已发布兼容更高版本）"
+msgstr "同意自动更新此插件（仅同一工坊、同一分享码的已发布兼容更高版本）"
+
+msgid "从 GitHub 导入插件"
+msgstr "从 GitHub 导入插件"
+
+msgid "更新工坊插件"
+msgstr "更新工坊插件"
+
+msgid "卸载工坊插件"
+msgstr "卸载工坊插件"
+
+msgid "导入本地插件包"
+msgstr "导入本地插件包"
+
+msgid "点赞作品"
+msgstr "点赞作品"
+
+msgid "给作品评分"
+msgstr "给作品评分"
+
+msgid "评分（0 清除，1–5 星）："
+msgstr "评分（0 清除，1–5 星）："
+
+msgid "选择要投稿的作品文件"
+msgstr "选择要投稿的作品文件"
+
+msgid "作品文件 (*.zip *.okscript *.json)"
+msgstr "作品文件 (*.zip *.okscript *.json)"
+
+msgid "投稿到创意工坊"
+msgstr "投稿到创意工坊"
+
+msgid "另存到打轴…"
+msgstr "另存到打轴…"
+
+msgid "关闭"
+msgstr "关闭"
+
+msgid "另存战斗轴"
+msgstr "另存战斗轴"
+
+msgid "选择本地插件包"
+msgstr "选择本地插件包"
+
+msgid "插件包 (*.zip *.okscript)"
+msgstr "插件包 (*.zip *.okscript)"
+
+msgid "GitHub 仓库（owner/repository 或 https://github.com/owner/repository）："
+msgstr "GitHub 仓库（owner/repository 或 https://github.com/owner/repository）："
+
+msgid "选择 GitHub 发布资产"
+msgstr "选择 GitHub 发布资产"
+
+msgid "已发布"
+msgstr "已发布"
+
+msgid "审核中"
+msgstr "审核中"
+
+msgid "已下架"
+msgstr "已下架"
+
+msgid "未通过审核"
+msgstr "未通过审核"
+
+msgid "分享码格式无效，应为 SP-数字。"
+msgstr "分享码格式无效，应为 SP-数字。"
+
+msgid "工坊安装功能不可用。"
+msgstr "工坊安装功能不可用。"
+
+msgid "工坊更新功能不可用。"
+msgstr "工坊更新功能不可用。"
+
+msgid "插件安装功能不可用。"
+msgstr "插件安装功能不可用。"
+
+msgid "更新说明："
+msgstr "更新说明："
+
+msgid "审核说明："
+msgstr "审核说明："
+
+msgid "全部版本："
+msgstr "全部版本："
+
+msgid "暂无评论。点击“加载评论”或登录后发表评论。"
+msgstr "暂无评论。点击“加载评论”或登录后发表评论。"
+
+msgid "分享码格式无效，应为 SP-数字，例如 SP-17。"
+msgstr "分享码格式无效，应为 SP-数字，例如 SP-17。"
+
+msgid "已安装（不由本工坊管理）"
+msgstr "已安装（不由本工坊管理）"
+
+msgid "暂不支持该作品类型"
+msgstr "暂不支持该作品类型"
+
+msgid "暂无本工坊安装的插件"
+msgstr "暂无本工坊安装的插件"
+
+msgid "请输入用户名和密码。"
+msgstr "请输入用户名和密码。"
+
+msgid "进行此操作"
+msgstr "进行此操作"
+
+msgid "收藏作品"
+msgstr "收藏作品"
+
+msgid "评价作品"
+msgstr "评价作品"
+
+msgid "评论"
+msgstr "评论"
+
+msgid "评论内容不能为空。"
+msgstr "评论内容不能为空。"
+
+msgid "删除这条评论"
+msgstr "删除这条评论"
+
+msgid "只能删除自己的评论。"
+msgstr "只能删除自己的评论。"
+
+msgid "删除评论"
+msgstr "删除评论"
+
+msgid "删除这条评论？"
+msgstr "删除这条评论？"
+
+msgid "投稿"
+msgstr "投稿"
+
+msgid "已取消投稿。"
+msgstr "已取消投稿。"
+
+msgid "已取消另存；没有改动任何轴。"
+msgstr "已取消另存；没有改动任何轴。"
+
+msgid "已取消 GitHub 导入。"
+msgstr "已取消 GitHub 导入。"
+
+msgid "已安装并加载。"
+msgstr "已安装并加载。"
+
+msgid "已安装；插件未能立即加载，请重启后在插件页检查。"
+msgstr "已安装；插件未能立即加载，请重启后在插件页检查。"
+
+msgid "战斗轴数据"
+msgstr "战斗轴数据"
+
+msgid "工坊服务：{origin}"
+msgstr "工坊服务：{origin}"
+
+msgid "工坊服务地址无效：{reason}"
+msgstr "工坊服务地址无效：{reason}"
+
+msgid "已保存登录状态（刷新目录后确认账号）。"
+msgstr "已保存登录状态（刷新目录后确认账号）。"
+
+msgid "未登录（可浏览公开目录；登录后可点赞、收藏、订阅、评分、评论和投稿）。"
+msgstr "未登录（可浏览公开目录；登录后可点赞、收藏、订阅、评分、评论和投稿）。"
+
+msgid "  ·  等待重启"
+msgstr "  ·  等待重启"
+
+msgid "  ·  已安装"
+msgstr "  ·  已安装"
+
+msgid "类型：{kind}"
+msgstr "类型：{kind}"
+
+msgid "分享码：{code}    作者：@{author}"
+msgstr "分享码：{code}    作者：@{author}"
+
+msgid "版本：v{version}    大小：{size} 字节    下载：{downloads}"
+msgstr "版本：v{version}    大小：{size} 字节    下载：{downloads}"
+
+msgid "状态：{status}    最低助手版本：v{minimum}"
+msgstr "状态：{status}    最低助手版本：v{minimum}"
+
+msgid "标签：{tags}"
+msgstr "标签：{tags}"
+
+msgid "  （当前列表版本）"
+msgstr "  （当前列表版本）"
+
+msgid "（我）"
+msgstr "（我）"
+
+msgid "作者信息：@{login}"
+msgstr "作者信息：@{login}"
+
+msgid ""
+"作者：@{login}（{display}）\n"
+"加入时间：{joined}\n"
+"公开作品：{published} / 总作品：{total}\n"
+"\n"
+"{bio}"
+msgstr ""
+"作者：@{login}（{display}）\n"
+"加入时间：{joined}\n"
+"公开作品：{published} / 总作品：{total}\n"
+"\n"
+"{bio}"
+
+msgid "未配置工坊服务，无法查找分享码。"
+msgstr "未配置工坊服务，无法查找分享码。"
+
+msgid ""
+"将安装「{name}」 v{version}。安装后，助手将信任并可能加载其中的 Python 插件代码，请只安装你信任来源的作品。确认安装？"
+msgstr ""
+"将安装「{name}」 v{version}。安装后，助手将信任并可能加载其中的 Python 插件代码，请只安装你信任来源的作品。确认安装？"
+
+msgid ""
+"将从 GitHub 仓库 {repository} "
+"下载发布资产「{asset}」并按手动导入安装。手动导入不会被工坊自动更新接管，也不会替换同名已安装插件；请确认来源可信，安装后助手会加载其中的 "
+"Python 代码。确认导入？"
+msgstr ""
+"将从 GitHub 仓库 {repository} "
+"下载发布资产「{asset}」并按手动导入安装。手动导入不会被工坊自动更新接管，也不会替换同名已安装插件；请确认来源可信，安装后助手会加载其中的 "
+"Python 代码。确认导入？"
+
+msgid ""
+"「{name}」将从已安装的 v{old} 更新到 v{new}。更新会在重启后生效；只有同一工坊、同一分享码的更高版本才会自动更新。确认更新？"
+msgstr ""
+"「{name}」将从已安装的 v{old} 更新到 v{new}。更新会在重启后生效；只有同一工坊、同一分享码的更高版本才会自动更新。确认更新？"
+
+msgid "将卸载「{name}」[{namespace}]。删除会在重启后生效；卸载后将不再自动更新。确认卸载？"
+msgstr "将卸载「{name}」[{namespace}]。删除会在重启后生效；卸载后将不再自动更新。确认卸载？"
+
+msgid ""
+"将导入本地插件包「{name}」。手动导入的插件不会被工坊自动更新接管；请确认来源可信，安装后助手会加载其中的 Python 代码。确认导入？"
+msgstr ""
+"将导入本地插件包「{name}」。手动导入的插件不会被工坊自动更新接管；请确认来源可信，安装后助手会加载其中的 Python 代码。确认导入？"
+
+msgid "订阅作者"
+msgstr "订阅作者"
+
+msgid ""
+"将提交「{title}」v{version}（{name}）到工坊。投稿会先进入待审核状态，审核通过后公开显示；请确认内容不含个人配置、账号信息或未授权代码。确认投稿？"
+msgstr ""
+"将提交「{title}」v{version}（{name}）到工坊。投稿会先进入待审核状态，审核通过后公开显示；请确认内容不含个人配置、账号信息或未授权代码。确认投稿？"
+
+msgid "—— 只读预览（不会执行、不会发送键鼠）——"
+msgstr "—— 只读预览（不会执行、不会发送键鼠）——"
+
+msgid "只读预览：{name}"
+msgstr "只读预览：{name}"
+
+msgid ""
+"将把「{name}」的战斗轴另存到「打轴」为新条目。若已有同名轴会自动改名，不会覆盖；不会改动正在使用的轴，也不会开始战斗或发送键鼠。确认另存？"
+msgstr ""
+"将把「{name}」的战斗轴另存到「打轴」为新条目。若已有同名轴会自动改名，不会覆盖；不会改动正在使用的轴，也不会开始战斗或发送键鼠。确认另存？"
+
+msgid "仓库 {repository} 的插件发布资产："
+msgstr "仓库 {repository} 的插件发布资产："
+
+msgid "无法连接工坊，已保留上次加载的目录。"
+msgstr "无法连接工坊，已保留上次加载的目录。"
+
+msgid "已登录工坊账号：@{login}"
+msgstr "已登录工坊账号：@{login}"
+
+msgid "  ·  战斗轴数据"
+msgstr "  ·  战斗轴数据"
+
+msgid "  ·  暂不支持"
+msgstr "  ·  暂不支持"
+
+msgid "许可证：{license}"
+msgstr "许可证：{license}"
+
+msgid "点赞：{likes}    评分：{rating:.1f}（{ratings} 人）"
+msgstr "点赞：{likes}    评分：{rating:.1f}（{ratings} 人）"
+
+msgid "等待重启完成"
+msgstr "等待重启完成"
+
+msgid "需要助手 v{minimum} 或更高"
+msgstr "需要助手 v{minimum} 或更高"
+
+msgid "已收藏"
+msgstr "已收藏"
+
+msgid "已订阅"
+msgstr "已订阅"
+
+msgid "删除将在重启后生效"
+msgstr "删除将在重启后生效"
+
+msgid "更新将在重启后生效"
+msgstr "更新将在重启后生效"
+
+msgid "未配置工坊服务，无法{action}。"
+msgstr "未配置工坊服务，无法{action}。"
+
+msgid "请先登录工坊账号后再{action}。"
+msgstr "请先登录工坊账号后再{action}。"
+
+msgid "已安装 v{v}"
+msgstr "已安装 v{v}"
+
+msgid "已点赞 ({n})"
+msgstr "已点赞 ({n})"
+
+msgid "点赞 ({n})"
+msgstr "点赞 ({n})"
+
+msgid "无法读取投稿文件：{reason}"
+msgstr "无法读取投稿文件：{reason}"
+
+msgid "无法连接工坊：{reason}"
+msgstr "无法连接工坊：{reason}"
+
+msgid "已加载 {count} 件公开作品。"
+msgstr "已加载 {count} 件公开作品。"
+
+msgid "服务 v{version}（支持：{caps}）"
+msgstr "服务 v{version}（支持：{caps}）"
+
+msgid "服务 v{version}"
+msgstr "服务 v{version}"
+
+msgid "更新到 v{v}"
+msgstr "更新到 v{v}"
+
+msgid "我的评分：{n}"
+msgstr "我的评分：{n}"
+
+msgid "可更新到 v{v}"
+msgstr "可更新到 v{v}"
+
+msgid "查找失败：{reason}"
+msgstr "查找失败：{reason}"
+
+msgid "已找到「{name}」 v{version}（{code}）。"
+msgstr "已找到「{name}」 v{version}（{code}）。"
+
+msgid "加载详情失败：{reason}"
+msgstr "加载详情失败：{reason}"
+
+msgid "已加载全部版本（{count} 个）。"
+msgstr "已加载全部版本（{count} 个）。"
+
+msgid "读取 GitHub 发布资产失败：{reason}"
+msgstr "读取 GitHub 发布资产失败：{reason}"
+
+msgid "该作品已不在当前目录中，未显示预览。"
+msgstr "该作品已不在当前目录中，未显示预览。"
+
+msgid "预览失败：{reason}"
+msgstr "预览失败：{reason}"
+
+msgid "已显示只读预览；未保存任何轴。"
+msgstr "已显示只读预览；未保存任何轴。"
+
+msgid "另存失败：{reason}；已有的轴没有改动。"
+msgstr "另存失败：{reason}；已有的轴没有改动。"
+
+msgid "已另存为「{name}」，到「打轴」里选用。正在使用的轴没有改动。"
+msgstr "已另存为「{name}」，到「打轴」里选用。正在使用的轴没有改动。"
+
+msgid "已清除本地登录状态。"
+msgstr "已清除本地登录状态。"
+
+msgid "已退出工坊账号。"
+msgstr "已退出工坊账号。"
+
+msgid "登录失败：{reason}"
+msgstr "登录失败：{reason}"
+
+msgid "已登录工坊账号 @{login}。"
+msgstr "已登录工坊账号 @{login}。"
+
+msgid "已更新作品状态。"
+msgstr "已更新作品状态。"
+
+msgid "操作失败：{reason}"
+msgstr "操作失败：{reason}"
+
+msgid "评论已发布。"
+msgstr "评论已发布。"
+
+msgid "加载评论失败：{reason}"
+msgstr "加载评论失败：{reason}"
+
+msgid "已加载评论（{count} 条）。"
+msgstr "已加载评论（{count} 条）。"
+
+msgid "评论已删除。"
+msgstr "评论已删除。"
+
+msgid "发表评论失败：{reason}"
+msgstr "发表评论失败：{reason}"
+
+msgid "删除评论失败：{reason}"
+msgstr "删除评论失败：{reason}"
+
+msgid "读取作者信息失败：{reason}"
+msgstr "读取作者信息失败：{reason}"
+
+msgid "作者：@{login}，公开作品 {count} 件。"
+msgstr "作者：@{login}，公开作品 {count} 件。"
+
+msgid "已排队卸载，重启 ok-spa 后生效；其后不再自动更新。"
+msgstr "已排队卸载，重启 ok-spa 后生效；其后不再自动更新。"
+
+msgid "已排队卸载，重启后生效。"
+msgstr "已排队卸载，重启后生效。"
+
+msgid "本地插件包已排队替换已安装版本，重启后生效；不会被自动更新接管。"
+msgstr "本地插件包已排队替换已安装版本，重启后生效；不会被自动更新接管。"
+
+msgid "投稿失败：{reason}"
+msgstr "投稿失败：{reason}"
+
+msgid "已提交「{name}」 v{version}（{code}，状态：{status}）。审核通过后公开显示。"
+msgstr "已提交「{name}」 v{version}（{code}，状态：{status}）。审核通过后公开显示。"
+
+msgid "更新"
+msgstr "更新"
+
+msgid "卸载"
+msgstr "卸载"
+
+msgid "导入"
+msgstr "导入"
+
+msgid "GitHub 导入"
+msgstr "GitHub 导入"
+
+msgid "GitHub 插件已排队，重启后生效；不会被自动更新接管。"
+msgstr "GitHub 插件已排队，重启后生效；不会被自动更新接管。"
+
+msgid "更新已排队，重启 ok-spa 后生效。"
+msgstr "更新已排队，重启 ok-spa 后生效。"
+
+msgid "已导入手动插件，重启后生效；不会被工坊自动更新接管。"
+msgstr "已导入手动插件，重启后生效；不会被工坊自动更新接管。"
+
+msgid "已从 GitHub 导入（手动插件）；不会被工坊自动更新接管。"
+msgstr "已从 GitHub 导入（手动插件）；不会被工坊自动更新接管。"
+
+msgid "{action}失败：{reason}"
+msgstr "{action}失败：{reason}"
+
+msgid "已安装，重启后生效。"
+msgstr "已安装，重启后生效。"
+
+msgid "自动更新失败：{reason}"
+msgstr "自动更新失败：{reason}"
+
+msgid "没有可自动更新的插件。"
+msgstr "没有可自动更新的插件。"
+
+msgid "已自动更新 {names}，重启 ok-spa 后生效。"
+msgstr "已自动更新 {names}，重启 ok-spa 后生效。"
+
+msgid "自动更新失败（{details}）；已保留旧版本。"
+msgstr "自动更新失败（{details}）；已保留旧版本。"
+
+msgid "{name}：{reason}"
+msgstr "{name}：{reason}"
+
+msgid "已自动更新 {names}，重启后生效。"
+msgstr "已自动更新 {names}，重启后生效。"
