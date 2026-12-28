@@ -95,4 +95,5 @@ $env:OK_SPA_WORKSHOP_URL = "http://127.0.0.1:8787"
 ## 相关文档
 
 - [创意工坊](workshop.md)
+- [创意工坊服务（Cloudflare Workers）](workshop-cloudflare.md)
 - [设置与配置](configuration.md)

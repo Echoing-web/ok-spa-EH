@@ -2,7 +2,7 @@
 
 The **Workshop** sidebar page is an optional-service public catalog, local plugin import entry and community client. It embeds no workshop service address and never contacts third-party sites on its own: the network catalog and account features are enabled only after a compatible service is explicitly configured through the `OK_SPA_WORKSHOP_URL` environment variable (or an `origin` injected into the page). The address must be HTTPS or a loopback HTTP origin (`127.0.0.1` / `localhost`). When it is unset or invalid, the page explains this and keeps only local plugin import.
 
-The repository ships a small standalone self-hosted service; see [Workshop Service (self-hosted)](workshop-server.md) for deployment and operations.
+The repository ships a small standalone self-hosted service; see [Workshop Service (self-hosted)](workshop-server.md) for deployment and operations, and the [Cloudflare Workers service](workshop-cloudflare.md) for the D1 + R2 option with the same client protocol.
 
 !!! warning "Offline/loopback tests only; not verified in the real app or as a public deployment"
     The client, server, installer adapter, page and axis data works have so far been verified only with local loopback services (including the bundled `workshop_server`), injected transports, temporary SQLite databases and Qt offscreen tests. No public workshop has been contacted or deployed, and layout, theme, dialogs, post-restart activation and the default `ok_import` path have not been checked in the real ok-spa window through project MCP. Real GitHub API downloads are also untested. Trust the service and plugin before installing anything.

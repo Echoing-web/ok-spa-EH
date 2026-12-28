@@ -82,3 +82,7 @@ ok-kit-icons/
 # Local video production working files
 video_raw/
 video_work/
+
+# Wrangler local state
+**/.wrangler/
+workshop_worker/node_modules/

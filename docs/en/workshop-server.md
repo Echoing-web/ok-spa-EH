@@ -95,4 +95,5 @@ Responses are JSON (covers and downloads are raw bytes) and carry `Cache-Control
 ## Related pages
 
 - [Workshop](workshop.md)
+- [Workshop Service (Cloudflare Workers)](workshop-cloudflare.md)
 - [Settings and Configuration](configuration.md)
