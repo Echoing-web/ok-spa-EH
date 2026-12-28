@@ -33,6 +33,12 @@ _KIND_LABELS = {
     "daily_pass": ("日常行令领奖", "Daily pass reward"),
     "daily_plan": ("日常阶段礼领奖", "Daily stage-plan reward"),
     "daily_activity": ("日常活动页领奖", "Daily activity reward"),
+    "daily_reputation": ("日常声望领奖", "Daily reputation reward"),
+    "daily_achievement": ("日常成就领奖", "Daily achievement reward"),
+    "daily_monthly": ("日常小月卡领奖", "Daily monthly-card reward"),
+    "daily_estate_assist": ("日常地产协助", "Daily estate assistance"),
+    "daily_topup_coffee": ("日常补活跃·峰值咖啡", "Daily top-up Peak coffee"),
+    "daily_topup_item": ("日常补活跃·消耗品", "Daily top-up consumable"),
     "daily_mail": ("日常邮件领取", "Daily mailbox claim"),
 }
 _TASK_LABELS = {
@@ -41,6 +47,12 @@ _TASK_LABELS = {
     "daily_pass": ("自动日常（侦探行令）", "Auto Daily (battle pass)"),
     "daily_plan": ("自动日常（阶段计划）", "Auto Daily (stage plan)"),
     "daily_activity": ("自动日常（活动页）", "Auto Daily (activity rewards)"),
+    "daily_reputation": ("自动日常（声望）", "Auto Daily (reputation)"),
+    "daily_achievement": ("自动日常（成就）", "Auto Daily (achievement)"),
+    "daily_monthly": ("自动日常（小月卡）", "Auto Daily (monthly card)"),
+    "daily_estate_assist": ("自动日常（地产协助）", "Auto Daily (estate assistance)"),
+    "daily_topup_coffee": ("自动日常（补活跃·峰值咖啡）", "Auto Daily (activity top-up coffee)"),
+    "daily_topup_item": ("自动日常（补活跃·消耗品）", "Auto Daily (activity top-up consumable)"),
     "daily_mail": ("自动日常（邮件）", "Auto Daily (mailbox)"),
 }
 _MODE_LABELS = {

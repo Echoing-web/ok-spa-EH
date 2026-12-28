@@ -885,6 +885,7 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
         task = AutoDailyTask(Mock(), None)
         task._enabled = True  # executor enables a task before run()
         task.config = dict(task.default_config)
+        task.config["Claim Monthly Card"] = False
         task.info_set = Mock()
         task.log_info = Mock()
         task.log_warning = Mock()
@@ -1005,7 +1006,9 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
         report = self.saved_report()
         self.assertEqual(len(report["modules"]), 1)
         self.assertIn(
-            "Disabled daily steps: roam, pass, plan, activity, mail, training, gifts.",
+            "Disabled daily steps: roam, pass, plan, monthly, reputation, achievement, "
+            "signin, forecast, mail, training, gifts, estate_assist, coffee_topup, "
+            "consumable_topup.",
             report["message"],
         )
 
@@ -1062,7 +1065,8 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
         report = self.saved_report()
         self.assertEqual([m["outcome"] for m in report["modules"][1:]],
                          ["roam=nothing_ready", "plan=nothing_ready"])
-        self.assertEqual(report["queue"][2]["status"], "skipped")
+        pass_row = next(row for row in report["queue"] if row.get("target") == "pass")
+        self.assertEqual(pass_row["status"], "skipped")
 
     def test_estate_not_home_is_reported_and_rewards_still_run(self):
         task = self.make_task()
@@ -1092,7 +1096,9 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
                          ["completed", "completed", "completed"])
         self.assertEqual(report["status"], "partial")
         self.assertIn(
-            "City Estate income=partial; Partner gifts=skipped; Roam rewards=completed; "
+            "Auto Training=skipped; Monthly card daily reward=skipped; "
+            "City Estate income=partial; Estate assistance (claim + dispatch)=skipped; "
+            "Partner gifts=skipped; Roam rewards=completed; "
             "Detective Pass rewards=completed; Stage Plan rewards=completed;",
             report["message"],
         )

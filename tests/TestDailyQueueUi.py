@@ -95,7 +95,7 @@ class TestDailyQueueUi(unittest.TestCase):
                                   'target': 'AutoCoffeeTask', 'enabled': True}
                 assert task.config[daily_queue.QUEUE_KEY] == page._rows
                 assert task.config[daily_queue.QUEUE_VERSION_KEY] == daily_queue.QUEUE_VERSION
-                assert page.count_label.text() == '已启用 5 / 9'
+                assert page.count_label.text() == '已启用 6 / 16'
                 assert page.reset_button.isEnabled()
                 assert '已添加' not in page.queue_error_label.text()
                 assert page.queue_error_label.isHidden()
@@ -142,7 +142,8 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert keys.index(coffee_key) == keys.index('builtin:mail') - 1, keys
                 assert page._drag_key is None
                 assert task.config[daily_queue.QUEUE_KEY] == page._rows
-                reordered_keys = default_keys[:-1] + [coffee_key, default_keys[-1]]
+                reordered_keys = list(default_keys)
+                reordered_keys.insert(reordered_keys.index('builtin:mail'), coffee_key)
 
                 # The switch only changes enabled; it never removes or reorders a row.
                 page._row_widgets[coffee_key].switch.click()
@@ -150,7 +151,7 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert [row['key'] for row in page._rows] == reordered_keys
                 assert next(row for row in task.config[daily_queue.QUEUE_KEY]
                             if row['key'] == coffee_key)['enabled'] is False
-                assert page.count_label.text() == '已启用 4 / 9'
+                assert page.count_label.text() == '已启用 5 / 16'
                 page._row_widgets[coffee_key].switch.click()
                 app.processEvents()
                 assert next(row for row in task.config[daily_queue.QUEUE_KEY]
@@ -249,9 +250,7 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert page._drag_proxy is None
                 assert page._rows == original
                 assert [row['key'] for row in page._rows] == [
-                    'builtin:training', 'builtin:estate', 'builtin:gifts',
-                    'builtin:roam', 'builtin:pass', 'builtin:plan',
-                    'builtin:activity', 'builtin:mail',
+                    daily_queue.builtin_row(step_id)['key'] for step_id in DEFAULT_PLAN_ORDER
                 ]
 
                 # A running task locks the grip before any drag can start.
@@ -395,13 +394,13 @@ class TestDailyQueueUi(unittest.TestCase):
                     page.select_all_checkbox.click()
                     app.processEvents()
                     assert all(row['enabled'] for row in task.config[daily_queue.QUEUE_KEY])
-                    assert page.count_label.text() == '已启用 9 / 9'
+                    assert page.count_label.text() == '已启用 16 / 16'
                     assert not page.run_button.isEnabled()
                     assert '还没选好副本' in page.run_button.toolTip()
                     page.select_all_checkbox.click()
                     app.processEvents()
                     assert not any(row['enabled'] for row in task.config[daily_queue.QUEUE_KEY])
-                    assert page.count_label.text() == '已启用 0 / 9'
+                    assert page.count_label.text() == '已启用 0 / 16'
                     assert not page.run_button.isEnabled()
                     assert '没有启用' in page.run_button.toolTip()
 
@@ -581,7 +580,7 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert page._row_widgets['builtin:estate'] is estate
 
                 changed = daily_queue.add_task(page._rows, 'AutoCoffeeTask')
-                changed = daily_queue.shift_row(changed, 'task:AutoCoffeeTask', -10)
+                changed = daily_queue.shift_row(changed, 'task:AutoCoffeeTask', -100)
                 assert daily_queue.save_rows(task.config, changed) is None
                 page._refresh()
                 app.processEvents()
@@ -589,7 +588,7 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert list(page._row_widgets)[0] == 'task:AutoCoffeeTask'
                 assert page._row_widgets['task:AutoCoffeeTask'].title_label.text() == '咖啡工坊'
                 assert page._row_widgets['builtin:estate'] is not estate
-                assert page.count_label.text() == '已启用 5 / 9'
+                assert page.count_label.text() == '已启用 6 / 16'
                 assert page.reset_button.isEnabled()
                 # A still-present selected row stays selected across the rebuild.
                 assert page._selected_key == 'builtin:estate'
@@ -723,11 +722,11 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert estate.drag_handle.isVisible()
                 assert estate.remove_button.isHidden()
 
-                # The tri-state master switch reports 4/9 as partial, then all
+                # The tri-state master switch reports a partial selection, then all
                 # on / all off; the partial state is distinct from checked.
                 checkbox = page.select_all_checkbox
                 assert checkbox.checkState() == Qt.CheckState.PartiallyChecked
-                assert page.count_label.text() == '已启用 4 / 8'
+                assert page.count_label.text() == '已启用 5 / 15'
                 checkbox.click()
                 app.processEvents()
                 assert checkbox.checkState() == Qt.CheckState.Checked

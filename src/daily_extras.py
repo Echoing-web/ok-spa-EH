@@ -1,26 +1,28 @@
-"""Optional activity-page and mailbox modules for Daily Automation.
+"""Optional activity, monthly card, menu-reward and mailbox modules for Daily Automation.
 
-The merged activity module replaces the former separate 开幕签到 and
-十四日推演 steps.  From the open world it presses the remappable activity key
-(F1 by default) to open 城中大事; from the main menu it clicks the single
-城中大事 entry.  It reads explicit 待领取 labels from the reward grid and
-claims them one at a time.  Already claimed, 待签到 and 明日可领 labels are
-never clicked.
+The former merged activity step is split into independent 开幕签到 and
+十四日推演 sections.  Both open the 城中大事 page (F1 from the world or the
+single 城中大事 entry in the Esc menu) and switch between the two views only
+through their calibrated menu templates.  Each claims only explicit 待领取
+labels and confirms a receipt or a stable state change.
 
-The mailbox uses calibrated visual evidence for its icon-only envelope
-shortcut and for the enabled/disabled claim-all control, because OCR cannot
-distinguish the greyed button from a bright one.  Both modules require
-repeated fresh readings and verify the result before closing it.  Claim clicks
-are written to the durable pending-charge ledger before they are sent (see
-``src.daily_rewards``): ``daily_activity`` and ``daily_mail`` are separate
-blocking groups, so only the module whose own record is unresolved is skipped.
-A receipt immediately settles the current claim. Only a refreshed grid
-can authorize another click. Without a receipt the target must change from
-ready to claimed, not just move or disappear.
+声望 (履迹) and 成就 (总览) are reached from the Esc menu first/second page.
+Their readers require the calibrated page title, explicit button text, a
+unique target and a ready/grey button tone; any conflicting wording stops
+without input.  The small monthly-card popup is handled only when it is
+currently visible: one ledgered claim click, then a receipt/flipped-card check
+and dismissal; absent popups do nothing.
+
+All claim clicks are written to the durable pending-charge ledger before they
+are sent (see ``src.daily_rewards``).  Sign-in and forecast share the original
+``daily_activity`` group so an unresolved older activity claim still blocks
+both; other sections have separate blocking groups.
 """
 
 from src import keybindings
-from src.daily_extras_reader import ActivitySnapshot, DailyExtrasReader, same_activity_cell
+from src.daily_extras_reader import (
+    ActivitySnapshot, DailyExtrasReader, same_activity_cell,
+)
 from src.daily_rewards import (
     STOPPED_MESSAGE, DailyRewardsRunner, RewardsError, _is_stopped_error,
 )
@@ -68,20 +70,40 @@ def _activity_updated(before, after, receipt):
 
 
 class DailyExtrasRunner(DailyRewardsRunner):
-    """Claim explicit activity-page rewards and an explicit mailbox claim-all."""
+    """Claim explicit free rewards from optional daily pages."""
 
-    SECTIONS = ("activity", "mail")
-    SECTION_LABELS = {"activity": "活动页", "mail": "邮件"}
+    SECTIONS = ("signin", "forecast", "reputation", "achievement", "monthly", "mail")
+    SECTION_LABELS = {
+        "signin": "开幕签到", "forecast": "十四日推演",
+        "reputation": "声望", "achievement": "成就",
+        "monthly": "小月卡", "mail": "邮件",
+    }
     CLAIM_KINDS = {
-        "activity": "daily_activity",
+        "signin": "daily_activity",
+        "forecast": "daily_activity",
+        "reputation": "daily_reputation",
+        "achievement": "daily_achievement",
+        "monthly": "daily_monthly",
         "mail": "daily_mail",
     }
     CLAIM_EVIDENCE = {
-        "activity": "活动页领取：已获得浮层，或连续两帧确认目标卡从待领取变为已领取或已签到",
+        "signin": "开幕签到领取：已获得浮层，或连续两帧确认目标格从待领取变为已领取",
+        "forecast": "十四日推演领取：已获得浮层，或连续两帧确认目标卡从待领取变为已领取或已签到",
+        "reputation": "声望奖励领取：已获得浮层，或连续两帧确认同一等级从可领取变为已领取",
+        "achievement": "成就奖励领取：已获得浮层，或连续两帧确认全部领取按钮变灰/消失",
+        "monthly": "小月卡每日奖励：已获得浮层，或连续两帧确认卡面翻为点击空白区域关闭",
         "mail": "邮件一键领取：已获得浮层，或领取按钮连续两帧保持不可领取",
     }
-    ENTRY_NAMES = {"activity": "activity", "mail": "mail"}
-    PAGE_NAMES = {"activity": "活动页", "mail": "邮件"}
+    ENTRY_NAMES = {
+        "signin": "activity", "forecast": "activity",
+        "reputation": "reputation", "achievement": "achievement",
+        "monthly": "monthly", "mail": "mail",
+    }
+    PAGE_NAMES = {
+        "signin": "开幕签到", "forecast": "十四日推演",
+        "reputation": "履迹声望", "achievement": "成就",
+        "monthly": "小月卡", "mail": "邮件",
+    }
 
     def __init__(self, session, reader=None, stability_timeout=15.0, poll=.35,
                  sections=None, report_unselected=True, clock=None,
@@ -116,6 +138,93 @@ class DailyExtrasRunner(DailyRewardsRunner):
             self._wait(self.poll)
         raise RewardsError(reason, code="extras_unknown")
 
+    def _open_menu_page(self, kind):
+        """Open 履迹 or 成就 from the Esc menu's first/second page."""
+        detect = self.reader.reputation if kind == "reputation" else self.reader.achievement
+        deadline = self._clock() + self.navigation_timeout
+        entry_clicked = False
+        back_sent = False
+        clicked_actions = set()
+        while self._clock() < deadline:
+            self._check()
+            image = self._capture()
+            value = detect(image)
+            if value is not None:
+                return
+            if self._dismiss_blocking_dialog(image) is not None:
+                continue
+            if self.reader.scene(image) == "got":
+                self._dismiss_got()
+                continue
+            state = self.reader.menu_state(image)
+            if state is None:
+                if self._is_world(image):
+                    if not back_sent:
+                        self._press(keybindings.key_for("back"))
+                        back_sent = True
+                        self._wait(.6)
+                        continue
+                    self._wait(self.poll)
+                    continue
+                if entry_clicked:
+                    # Loading pages are not a reason to press Esc on top of
+                    # the page that was just requested.
+                    self._wait(self.poll)
+                    continue
+                if not back_sent:
+                    self._press(keybindings.key_for("back"))
+                    back_sent = True
+                    self._wait(.55)
+                    continue
+                self._wait(self.poll)
+                continue
+            back_sent = False
+            if entry_clicked:
+                self._wait(self.poll)
+                continue
+            if kind == "reputation":
+                if state == "second":
+                    action = "menu_back"
+                    point = self.reader.menu_back_point(image)
+                elif state == "first":
+                    action = "rep_entry"
+                    point = self.reader.menu_reputation_point(image)
+                else:
+                    point = None
+                    action = ""
+            else:
+                if state == "first":
+                    action = "menu_next"
+                    point = self.reader.menu_next_point(image)
+                elif state == "second":
+                    action = "achievement_entry"
+                    point = self.reader.menu_achievement_point(image)
+                else:
+                    point = None
+                    action = ""
+            key = (state, action)
+            if point is None:
+                if key in clicked_actions:
+                    self._wait(self.poll)
+                    continue
+                raise RewardsError(
+                    f"The game menu is open but the {self.ENTRY_NAMES[kind]} entry "
+                    "was not unambiguous; stopped without input.",
+                    code="extras_menu",
+                )
+            if key in clicked_actions:
+                self._wait(self.poll)
+                continue
+            self._click(*point)
+            clicked_actions.add(key)
+            if action in ("rep_entry", "achievement_entry"):
+                entry_clicked = True
+            self._wait(.6)
+        raise RewardsError(
+            f"Could not open the {self.PAGE_NAMES[kind]} page; stopped without claiming.",
+            code=f"{kind}_page",
+        )
+
     def _open_extra(self, kind):
         """Reach a recognized page without toggling it closed during slow loads.
 
@@ -125,17 +234,22 @@ class DailyExtrasRunner(DailyRewardsRunner):
         repeats the entry click.  A real failure therefore leaves the failed
         page on screen for the automatic diagnostic screenshot.
 
-        ``activity`` enters from the world with its remappable activity key or
-        from the Esc menu with its single 城中大事 label.  ``mail`` keeps its
-        existing Esc-menu envelope shortcut.
+        ``signin``/``forecast`` enter from the world with the activity key or
+        the menu's 城中大事 entry and switch views through their calibrated
+        side entries.  ``mail`` keeps its Esc-menu envelope shortcut.
         """
+        if kind in ("reputation", "achievement"):
+            return self._open_menu_page(kind)
+        nav_kind = "activity" if kind in ("signin", "forecast") else kind
         detect = {
-            "activity": self.reader.activity,
+            "signin": self.reader.signin,
+            "forecast": self.reader.forecast,
             "mail": self.reader.mail,
         }[kind]
         deadline = self._clock() + self.navigation_timeout
         clicked = None
         back_sent = False
+        switched = False
         unknown_escape_done = False
         unknown_since = None
         missing_menu_since = None
@@ -144,6 +258,21 @@ class DailyExtrasRunner(DailyRewardsRunner):
             image = self._capture()
             if detect(image) is not None:
                 return
+            if kind in ("signin", "forecast") and not switched:
+                if kind == "signin" and self.reader.forecast(image) is not None:
+                    point = self.reader.signin_switch_point(image)
+                    if point is not None:
+                        self._click(*point)
+                        switched = True
+                        self._wait(.6)
+                        continue
+                elif kind == "forecast" and self.reader.signin(image) is not None:
+                    point = self.reader.forecast_switch_point(image)
+                    if point is not None:
+                        self._click(*point)
+                        switched = True
+                        self._wait(.6)
+                        continue
             if self._dismiss_blocking_dialog(image) is not None:
                 unknown_since = None
                 missing_menu_since = None
@@ -160,7 +289,7 @@ class DailyExtrasRunner(DailyRewardsRunner):
                     # The navigation click may still be opening the page.
                     self._wait(self.poll)
                     continue
-                point = self.reader.menu_entry(image, kind)
+                point = self.reader.menu_entry(image, nav_kind)
                 if point is None:
                     if missing_menu_since is None:
                         missing_menu_since = now
@@ -180,7 +309,7 @@ class DailyExtrasRunner(DailyRewardsRunner):
             missing_menu_since = None
             if clicked is None and not back_sent and self._is_world(image):
                 unknown_since = None
-                if kind == "activity":
+                if nav_kind == "activity":
                     # The world HUD can remain visible under a slow-loading hub,
                     # so mark the hotkey as spent before waiting for the page.
                     self._press(keybindings.key_for("activity"))
@@ -191,7 +320,7 @@ class DailyExtrasRunner(DailyRewardsRunner):
                     back_sent = True
                     self._wait(.55)
                 continue
-            if clicked is not None or back_sent:
+            if clicked is not None or back_sent or switched:
                 # In-flight navigation: loading frames are not a reason to
                 # cancel the page we just asked the game to open.
                 self._wait(self.poll)
@@ -215,30 +344,93 @@ class DailyExtrasRunner(DailyRewardsRunner):
             code=f"{kind}_page",
         )
 
-    # ---- 活动页（城中大事）------------------------------------------
-    def _activity(self):
-        """Claim every explicit 待领取 button on the activity page, one at a time."""
-        self._check_pending("activity")
-        self._note("Daily extras · 活动页 (activity claim rewards)")
-        self._open_extra("activity")
+    # ---- 开幕签到 ---------------------------------------------------
+    def _signin(self):
+        self._check_pending("signin")
+        self._note("Daily extras · 开幕签到 (opening sign-in)")
+        self._open_extra("signin")
         before = self._confirmed_extra(
-            self.reader.activity,
-            "活动页 was not confirmed twice; stopped without claiming.",
+            self.reader.signin,
+            "开幕签到 was not confirmed twice; stopped without claiming.",
+        )
+        if before.kind == "ready":
+            point = before.ready_points[0]
+            self._check()
+            self._claim("signin", "开幕签到待领取", *point)
+            record_id = (self._active_claim or {}).get("record_id", "")
+            outcome = self._finish_signin(before, record_id)
+        else:
+            outcome = "already_done" if before.kind == "done" else "waiting"
+        self.report.sections["signin"] = outcome
+        self._ensure_home()
+
+    def _finish_signin(self, before, record_id):
+        deadline = self._clock() + max(self.timeout, 10.0)
+        previous = None
+        receipt = False
+        expected = tuple("已领取" if state == "待领取" else state
+                         for state in before.states)
+        while self._clock() < deadline:
+            self._check()
+            image = self._capture()
+            if self.reader.scene(image) == "got":
+                if not receipt:
+                    self._verified("receipt_overlay", "已获得 shown after claiming 开幕签到 reward")
+                    self._note("开幕签到 · 待领取 → receipt")
+                    receipt = True
+                    self._dismiss_got()
+                previous = None
+            elif receipt and self._is_world(image):
+                return "claimed"
+            else:
+                after = self.reader.signin(image)
+                if (after is not None and after.kind in ("ready", "done", "waiting")
+                        and _stable_extra(after, previous)
+                        and (after.states == expected
+                             or (receipt and after.kind != "ready"))):
+                    self._check()
+                    if not receipt:
+                        self._verified("signin_state_changed",
+                                       "the sign-in day changed from 待领取 to 已领取")
+                        self._note("开幕签到 · 待领取 → claimed")
+                    return "claimed"
+                previous = after
+            self._wait(self.poll)
+        if receipt:
+            raise RewardsError(
+                "开幕签到已确认本次领取，但未确认刷新后的页面，未继续点击。",
+                code="signin_refresh",
+            )
+        raise RewardsError(
+            f"开幕签到领取结果未确认：待核记录 {record_id} 保持待核；未重试、未再次点击，"
+            "请先人工核对。",
+            code="signin_unconfirmed",
+        )
+
+    # ---- 十四日推演 -------------------------------------------------
+    def _forecast(self):
+        """Claim every explicit 待领取 button on the forecast view, one at a time."""
+        self._check_pending("forecast")
+        self._note("Daily extras · 十四日推演 (fourteen-day forecast)")
+        self._open_extra("forecast")
+        before = self._confirmed_extra(
+            self.reader.forecast,
+            "十四日推演 was not confirmed twice; stopped without claiming.",
         )
         claimed = 0
         while before is not None and before.kind == "ready":
             point = before.ready_points[0]
-            self._note(f"活动页 · 待领取 #{claimed + 1} ({point[0]}, {point[1]})")
-            self._claim("activity", "活动页待领取", *point)
+            self._note(f"十四日推演 · 待领取 #{claimed + 1} ({point[0]}, {point[1]})")
+            self._claim("forecast", "十四日推演待领取", *point)
             record_id = (self._active_claim or {}).get("record_id", "")
-            before = self._finish_activity(before, record_id)
+            before = self._finish_forecast(before, record_id)
             claimed += 1
         outcome = "claimed" if claimed else (
             "already_done" if before.kind == "done" else "waiting")
-        self.report.sections["activity"] = outcome
+        self.report.sections["forecast"] = outcome
         self._ensure_home()
 
-    def _finish_activity(self, before, record_id):
+    def _finish_forecast(self, before, record_id):
         """Settle this claim separately from permission to click the next card."""
         deadline = self._clock() + max(self.timeout, 10.0)
         previous = None
@@ -249,36 +441,315 @@ class DailyExtrasRunner(DailyRewardsRunner):
             if self.reader.scene(image) == "got":
                 if not receipt:
                     self._check()
-                    self._verified("receipt_overlay", "已获得 shown after claiming 活动页 reward")
-                    self._note("活动页 · 待领取 → receipt")
+                    self._verified("receipt_overlay", "已获得 shown after claiming 十四日推演 reward")
+                    self._note("十四日推演 · 待领取 → receipt")
                     receipt = True
                     self._dismiss_got()
                 previous = None
             elif receipt and self._is_world(image):
-                # The activity closed. There is nothing else to click here.
                 return None
             else:
-                after = self.reader.activity(image)
+                after = self.reader.forecast(image)
                 if (after is not None and after.kind in ("ready", "done", "waiting")
                         and _stable_extra(after, previous)
                         and _activity_updated(before, previous, receipt)
                         and _activity_updated(before, after, receipt)):
                     self._check()
                     if not receipt:
-                        self._verified("activity_state_changed", "the targeted card changed to claimed")
-                        self._note("活动页 · 待领取 → claimed")
+                        self._verified("forecast_state_changed", "the targeted card changed to claimed")
+                        self._note("十四日推演 · 待领取 → claimed")
                     return after
                 previous = after
             self._wait(self.poll)
         if receipt:
             raise RewardsError(
-                "活动页已确认本次领取，但未确认刷新后的页面，未继续点击。",
-                code="activity_refresh",
+                "十四日推演已确认本次领取，但未确认刷新后的页面，未继续点击。",
+                code="forecast_refresh",
             )
         raise RewardsError(
-            f"活动页领取结果未确认：待核记录 {record_id} 保持待核；未重试、未再次点击，"
+            f"十四日推演领取结果未确认：待核记录 {record_id} 保持待核；未重试、未再次点击，"
             "请先人工核对。",
-            code="activity_unconfirmed",
+            code="forecast_unconfirmed",
+        )
+
+    # ---- 小月卡 -----------------------------------------------------
+    def _monthly(self):
+        """Handle a currently visible monthly-card popup without navigation."""
+        self._note("Daily extras · 小月卡 (only a visible popup is handled)")
+        deadline = self._clock() + self.timeout
+        previous = None
+        absent_frames = 0
+        saw_popup = False
+        while self._clock() < deadline:
+            self._check()
+            value = self.reader.monthly(self._capture())
+            if value is None:
+                absent_frames += 1
+                previous = None
+                if not saw_popup and absent_frames >= 2:
+                    self.report.sections["monthly"] = "not_present"
+                    return
+            else:
+                saw_popup = True
+                absent_frames = 0
+                if value.kind != "unknown":
+                    if _stable_extra(value, previous):
+                        break
+                    previous = value
+                else:
+                    previous = None
+            self._wait(self.poll)
+        else:
+            raise RewardsError(
+                "A monthly-card popup was seen but its days or button text was not confirmed twice; "
+                "stopped without input.",
+                code="monthly_unknown",
+            )
+        before = value
+        if before.kind == "close":
+            self._click(*before.point)
+            self._wait(.45)
+            if self._monthly_gone():
+                self.report.sections["monthly"] = "already_claimed"
+                self._note("小月卡 · 已处于点击空白区域关闭状态；已关闭，未领取。")
+            else:
+                raise RewardsError(
+                    "小月卡弹窗已点击空白处，但未确认关闭。", code="monthly_close")
+            return
+        self._check_pending("monthly")
+        self._note(f"小月卡 · 剩余 {before.days} 天 · {before.label}")
+        self._claim("monthly", "小月卡每日奖励", *before.point)
+        record_id = (self._active_claim or {}).get("record_id", "")
+        outcome = self._finish_monthly(before, record_id)
+        self.report.sections["monthly"] = outcome
+        self._ensure_home()
+
+    def _monthly_gone(self):
+        deadline = self._clock() + min(max(self.timeout, 2.0), 8.0)
+        while self._clock() < deadline:
+            self._check()
+            image = self._capture()
+            if self.reader.scene(image) == "got":
+                self._dismiss_got()
+                continue
+            if self.reader.monthly(image) is None:
+                return True
+            self._wait(self.poll)
+        return False
+
+    def _finish_monthly(self, before, record_id):
+        deadline = self._clock() + max(self.timeout, 10.0)
+        verified = False
+        close_clicked = False
+        previous = None
+        while self._clock() < deadline:
+            self._check()
+            image = self._capture()
+            if self.reader.scene(image) == "got":
+                if not verified:
+                    self._verified("receipt_overlay", "已获得 shown after claiming 小月卡 reward")
+                    self._note("小月卡 · 点击领取 → receipt")
+                    verified = True
+                self._dismiss_got()
+                previous = None
+                self._wait(.3)
+                continue
+            snap = self.reader.monthly(image)
+            if snap is not None and snap.kind == "close":
+                if _stable_extra(snap, previous) or verified:
+                    if not verified:
+                        self._check()
+                        self._verified("monthly_state_changed",
+                                       "the monthly card flipped to 点击空白区域关闭")
+                        self._note("小月卡 · 点击领取 → 已翻面")
+                        verified = True
+                    if not close_clicked:
+                        self._click(*snap.point)
+                        close_clicked = True
+                        self._wait(.45)
+                    previous = snap
+                else:
+                    previous = snap
+            elif snap is None:
+                if verified:
+                    return "claimed"
+                previous = None
+            else:
+                previous = None
+            self._wait(self.poll)
+        if verified:
+            raise RewardsError(
+                "小月卡奖励已确认领取，但未确认弹窗关闭；待核记录已核销，请手动关闭页面。",
+                code="monthly_close",
+            )
+        raise RewardsError(
+            f"小月卡领取结果未确认：待核记录 {record_id} 保持待核；未重试、未再次点击，"
+            "请先人工核对。",
+            code="monthly_unconfirmed",
+        )
+
+    # ---- 声望（履迹） ----------------------------------------------
+    def _reputation(self):
+        self._check_pending("reputation")
+        self._note("Daily extras · 声望奖励 (履迹)")
+        self._open_extra("reputation")
+        before = self._confirmed_extra(
+            self.reader.reputation,
+            "声望页面状态未连续确认；未领取。",
+        )
+        claimed = 0
+        partial = False
+        while before is not None:
+            if before.kind == "ready":
+                if not before.claim_point:
+                    raise RewardsError("声望领取按钮位置未确认；未点击。", code="reputation_target")
+                if claimed >= 10:
+                    partial = True
+                    break
+                self._note(f"声望 · {before.selected} 级领取")
+                self._claim("reputation", f"reputation level {before.selected}",
+                            *before.claim_point)
+                record_id = (self._active_claim or {}).get("record_id", "")
+                before = self._finish_reputation_claim(before, record_id)
+                claimed += 1
+                continue
+            if before.kind in ("done", "locked"):
+                if before.lower_point and before.lower:
+                    self._click(*before.lower_point)
+                    before = self._wait_reputation_level(before.lower)
+                    continue
+                break
+            raise RewardsError("声望页面状态无法确认；未继续点击。", code="reputation_unknown")
+        outcome = ("claimed" if claimed and not partial else
+                   "partial" if partial else "nothing_ready")
+        self.report.sections["reputation"] = outcome
+        if partial:
+            self.report.notes.append("声望已领取 10 次，仍有较低等级未检查。")
+        self._ensure_home()
+
+    def _wait_reputation_level(self, expected):
+        deadline = self._clock() + max(self.timeout, 10.0)
+        previous = None
+        while self._clock() < deadline:
+            self._check()
+            snap = self.reader.reputation(self._capture())
+            if snap is not None and snap.kind in ("ready", "done", "locked") \
+                    and snap.selected == expected:
+                if snap == previous:
+                    return snap
+                previous = snap
+            else:
+                previous = None
+            self._wait(self.poll)
+        raise RewardsError(
+            f"声望等级未切换到 {expected}；未继续点击。", code="reputation_level")
+
+    def _finish_reputation_claim(self, before, record_id):
+        deadline = self._clock() + max(self.timeout, 10.0)
+        previous = None
+        receipt = False
+        while self._clock() < deadline:
+            self._check()
+            image = self._capture()
+            if self.reader.scene(image) == "got":
+                if not receipt:
+                    self._verified("receipt_overlay",
+                                   f"已获得 shown after claiming reputation level {before.selected}")
+                    self._note(f"声望 · {before.selected} 级 → receipt")
+                    receipt = True
+                self._dismiss_got()
+                previous = None
+                self._wait(.3)
+                continue
+            if receipt and self._is_world(image):
+                return None
+            snap = self.reader.reputation(image)
+            if snap is not None and snap.kind in ("done", "locked") \
+                    and snap.selected == before.selected:
+                if snap == previous:
+                    if not receipt:
+                        self._check()
+                        self._verified("reputation_state_changed",
+                                       f"reputation level {before.selected} changed to claimed")
+                    return snap
+                previous = snap
+            else:
+                previous = None
+            self._wait(self.poll)
+        if receipt:
+            raise RewardsError(
+                "声望奖励已确认领取，但未确认刷新后的同等级状态；未继续点击。",
+                code="reputation_refresh",
+            )
+        raise RewardsError(
+            f"声望奖励领取结果未确认：待核记录 {record_id} 保持待核；未重试、未再次点击，"
+            "请先人工核对。",
+            code="reputation_unconfirmed",
+        )
+
+    # ---- 成就 -------------------------------------------------------
+    def _achievement(self):
+        self._check_pending("achievement")
+        self._note("Daily extras · 成就奖励 (achievement overview)")
+        self._open_extra("achievement")
+        before = self._confirmed_extra(
+            self.reader.achievement,
+            "成就领取按钮状态未连续确认；未领取。",
+        )
+        if before.kind == "ready":
+            if not before.point:
+                raise RewardsError("成就领取按钮位置未确认；未点击。", code="achievement_target")
+            self._note("成就 · " + before.label)
+            self._claim("achievement", before.label, *before.point)
+            record_id = (self._active_claim or {}).get("record_id", "")
+            outcome = self._finish_achievement_claim(before, record_id)
+        else:
+            outcome = "already_done" if before.kind == "done" else "nothing_ready"
+        self.report.sections["achievement"] = outcome
+        self._ensure_home()
+
+    def _finish_achievement_claim(self, before, record_id):
+        deadline = self._clock() + max(self.timeout, 10.0)
+        previous = None
+        receipt = False
+        while self._clock() < deadline:
+            self._check()
+            image = self._capture()
+            if self.reader.scene(image) == "got":
+                if not receipt:
+                    self._verified("receipt_overlay",
+                                   "已获得 shown after claiming achievement reward")
+                    self._note("成就 · 全部领取 → receipt")
+                    receipt = True
+                self._dismiss_got()
+                previous = None
+                self._wait(.3)
+                continue
+            if receipt and self._is_world(image):
+                return "claimed"
+            snap = self.reader.achievement(image)
+            if snap is not None and snap.kind == "done":
+                if snap == previous:
+                    if not receipt:
+                        self._check()
+                        self._verified("achievement_state_changed",
+                                       "the achievement claim-all control became grey or disappeared")
+                    return "claimed"
+                previous = snap
+            elif receipt and snap is None:
+                return "claimed"
+            else:
+                previous = None
+            self._wait(self.poll)
+        if receipt:
+            raise RewardsError(
+                "成就奖励已确认领取，但未确认按钮变灰或消失；未继续点击。",
+                code="achievement_refresh",
+            )
+        raise RewardsError(
+            f"成就奖励领取结果未确认：待核记录 {record_id} 保持待核；未重试、未再次点击，"
+            "请先人工核对。",
+            code="achievement_unconfirmed",
         )
 
     # ---- 邮件 -------------------------------------------------------

@@ -274,9 +274,9 @@ class TestDailyExtrasLedger(_LedgerCase):
         return runner.run(), session
 
     def test_activity_claim_goes_through_the_ledger_and_settles_on_receipt(self):
-        report, session = self._run_extras(["activity"])
+        report, session = self._run_extras(["forecast"])
         self.assertEqual(report.outcome, "completed", report.reason)
-        self.assertEqual(report.sections, {"activity": "claimed"})
+        self.assertEqual(report.sections, {"forecast": "claimed"})
         self.assertEqual(session.clicks.count((1116, 382)), 1)
         snapshot = self.ledger.snapshot()
         self.assertEqual(snapshot.pending, ())
@@ -286,7 +286,7 @@ class TestDailyExtrasLedger(_LedgerCase):
         self.assertEqual(archived["group"], "daily_activity")
         self.assertEqual(archived["task"], "AutoDailyTask")
         self.assertEqual(archived["resolution"], "confirmed")
-        self.assertEqual(archived["detail"]["label"], "活动页待领取")
+        self.assertEqual(archived["detail"]["label"], "十四日推演待领取")
 
     def test_mail_claim_goes_through_the_ledger_and_settles_on_receipt(self):
         report, session = self._run_extras(["mail"])
@@ -299,9 +299,9 @@ class TestDailyExtrasLedger(_LedgerCase):
 
     def test_pending_activity_blocks_activity_but_not_mail(self):
         record = self.park("daily_activity")
-        report, session = self._run_extras(["activity"])
+        report, session = self._run_extras(["forecast"])
         self.assertEqual(report.outcome, "blocked")
-        self.assertEqual(report.sections, {"activity": "blocked"})
+        self.assertEqual(report.sections, {"forecast": "blocked"})
         self.assertEqual(session.clicks, [])
         self.assertEqual(session.keys, [])
         self.assertIn(record["id"], report.reason)
@@ -318,7 +318,7 @@ class TestDailyExtrasLedger(_LedgerCase):
         self.assertEqual(report.outcome, "blocked")
         self.assertEqual(report.sections, {"mail": "blocked"})
         self.assertEqual(session.clicks, [])
-        activity_report, _ = self._run_extras(["activity"])
+        activity_report, _ = self._run_extras(["forecast"])
         self.assertEqual(activity_report.outcome, "completed", activity_report.reason)
 
     def test_activity_click_failure_leaves_a_pending_record_and_the_next_run_blocks(self):
@@ -329,8 +329,8 @@ class TestDailyExtrasLedger(_LedgerCase):
                 return original(s, x, y)
             return on_click
 
-        report, session = self._run_extras(["activity"], on_click=make_boom)
-        self.assertEqual(report.sections, {"activity": "failed"})
+        report, session = self._run_extras(["forecast"], on_click=make_boom)
+        self.assertEqual(report.sections, {"forecast": "failed"})
         self.assertFalse(report.claim_confirmed)
         pending = self.ledger.snapshot().pending
         self.assertEqual(len(pending), 1)
@@ -338,7 +338,7 @@ class TestDailyExtrasLedger(_LedgerCase):
         self.assertEqual(pending[0]["phase"], "dispatched")
         self.assertIn("待核记录", "\n".join(report.notes))
 
-        second, second_session = self._run_extras(["activity"])
+        second, second_session = self._run_extras(["forecast"])
         self.assertEqual(second.outcome, "blocked")
         self.assertEqual(second_session.clicks, [])
         self.assertEqual(len(self.ledger.snapshot().pending), 1)
@@ -351,6 +351,8 @@ class TestGiftGroupIsolation(_LedgerCase):
         self.assertEqual([r["id"] for r in snapshot.blocking_for(GIFT_GROUP)], [record["id"]])
         self.assertTrue(snapshot.blocked_for(GIFT_GROUP))
         for kind in ("daily_roam", "daily_pass", "daily_plan", "daily_activity", "daily_mail",
+                     "daily_reputation", "daily_achievement", "daily_monthly",
+                     "daily_estate_assist", "daily_topup_coffee", "daily_topup_item",
                      "coffee", "training", "red_vine"):
             self.assertEqual(snapshot.blocking_for(kind), (), kind)
             self.assertFalse(snapshot.blocked_for(kind), kind)
@@ -367,14 +369,25 @@ class TestDailyReviewLabels(unittest.TestCase):
     def test_every_daily_kind_has_a_title_and_a_task_label(self):
         from src import pending_review_ui as ui
 
+        from src.daily_estate_assist import DailyEstateAssistRunner
+        from src.daily_topup import DailyTopupRunner
         expected = {
             "daily_roam": ("日常漫游领奖", "自动日常（城中漫游）"),
             "daily_pass": ("日常行令领奖", "自动日常（侦探行令）"),
             "daily_plan": ("日常阶段礼领奖", "自动日常（阶段计划）"),
             "daily_activity": ("日常活动页领奖", "自动日常（活动页）"),
+            "daily_reputation": ("日常声望领奖", "自动日常（声望）"),
+            "daily_achievement": ("日常成就领奖", "自动日常（成就）"),
+            "daily_monthly": ("日常小月卡领奖", "自动日常（小月卡）"),
+            "daily_estate_assist": ("日常地产协助", "自动日常（地产协助）"),
+            "daily_topup_coffee": ("日常补活跃·峰值咖啡", "自动日常（补活跃·峰值咖啡）"),
+            "daily_topup_item": ("日常补活跃·消耗品", "自动日常（补活跃·消耗品）"),
             "daily_mail": ("日常邮件领取", "自动日常（邮件）"),
         }
-        known = set(DailyRewardsRunner.CLAIM_KINDS.values()) | set(DailyExtrasRunner.CLAIM_KINDS.values())
+        known = (set(DailyRewardsRunner.CLAIM_KINDS.values())
+                 | set(DailyExtrasRunner.CLAIM_KINDS.values())
+                 | set(DailyEstateAssistRunner.CLAIM_KINDS.values())
+                 | set(DailyTopupRunner.CLAIM_KINDS.values()))
         self.assertEqual(known, set(expected))
         with patch("src.pending_review_ui._pick", side_effect=lambda zh, en: zh):
             for kind, (title_label, task_label) in expected.items():

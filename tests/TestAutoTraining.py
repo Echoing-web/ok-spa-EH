@@ -2838,7 +2838,7 @@ class TestAutoTrainingIntegration(unittest.TestCase):
         task._enabled = True  # executor enables a task before run()
         task.config = dict(task.default_config)
         task.config.update({"Run Auto Training": True, "Read Only (No Claim)": False,
-                            "Claim Daily Rewards": False})
+                            "Claim Daily Rewards": False, "Claim Monthly Card": False})
         task.info_set = Mock()
         task.log_info = Mock()
         task.log_warning = Mock()
@@ -2932,10 +2932,15 @@ class TestAutoTrainingIntegration(unittest.TestCase):
         self.assertEqual([m["status"] for m in report["modules"]],
                          ["failed", "completed", "completed", "completed", "completed"])
         self.assertIn(
-            "Step results: Auto Training=failed; City Estate income=completed; "
-            "Partner gifts=skipped; "
+            "Step results: Auto Training=failed; Monthly card daily reward=skipped; "
+            "City Estate income=completed; "
+            "Estate assistance (claim + dispatch)=skipped; Partner gifts=skipped; "
             "Roam rewards=completed; Detective Pass rewards=completed; "
-            "Stage Plan rewards=completed;",
+            "Stage Plan rewards=completed; Reputation rewards (履迹)=skipped; "
+            "Achievement rewards=skipped; Opening sign-in rewards=skipped; "
+            "Fourteen-day forecast rewards=skipped; Mail claim-all=skipped; "
+            "Activity top-up · Peak coffee=skipped; "
+            "Activity top-up · Green consumable=skipped.",
             report["message"],
         )
         self.assertNotIn("Skipped remaining daily steps", report["message"])

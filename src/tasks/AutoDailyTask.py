@@ -19,8 +19,10 @@ from ok.task.exceptions import TaskDisabledException
 
 from src.daily import ModuleResult, build_report, report_filename, write_report
 from src.daily_extras import DailyExtrasRunner
+from src.daily_estate_assist import DailyEstateAssistRunner
+from src.daily_topup import DailyTopupRunner
 from src.daily_plan import (
-    DAILY_STEPS, DEFAULT_PLAN_ORDER, GROUP_BY_ID, LEGACY_MASTER_KEY, ORDER_KEY,
+    ACTIVITY_CONFIG_KEY, DAILY_STEPS, DEFAULT_PLAN_ORDER, GROUP_BY_ID, LEGACY_MASTER_KEY, ORDER_KEY,
     PROGRESS_CURRENT_KEY, PROGRESS_DONE_KEY, PROGRESS_TOTAL_KEY,
     STEP_BY_ID, STEP_CONFIG_KEYS, VERSION_KEY, enabled_steps, execution_groups,
     migrate_plan, step_reason_key, step_state_key, upgrade_order, validate_order,
@@ -58,13 +60,17 @@ class AutoDailyTask(AutoEstateTask):
         self.description = (
             "One-click daily routine with an independent switch for every step. Turn "
             "steps on or off and drag them into the order you want: City Estate ordinary "
-            "income, 城中漫游 rewards, 侦探行令 rewards, 阶段计划 rewards, the merged activity "
-            "rewards page, and mailbox claim-all. Activity and mail are opt-in OCR steps; "
-            "activity opens with F1 from the world or 城中大事 from the main menu, "
-            "then claims only explicit 待领取 rewards. A failed step does not end "
-            "the run: later steps still run, and the final message lists which steps "
-            "succeeded and which failed. Every claim is checked against its receipt and "
-            "never buys levels, passes or bundles. The optional Run Auto Training module "
+            "income, optional estate assistance (claim, re-send teams, fill free estates; "
+            "off by default), 城中漫游 rewards, 侦探行令 rewards, 阶段计划 rewards, the "
+            "independent 开幕签到 and 十四日推演 activity steps, monthly card, reputation, "
+            "achievement and mailbox claim-all. The activity views open with F1 from the "
+            "world or 城中大事 from the menu and switch only through their calibrated side "
+            "entries; each claims explicit ready rewards. Optional activity top-up runs "
+            "either one Peak coffee shift or one green consumable only while activity < 100, "
+            "daily energy spent < 150 and the relevant task is incomplete. A failed step "
+            "does not end the run: later steps still run, and the final message lists which "
+            "steps succeeded and which failed. Every claim is checked against its receipt "
+            "and never buys levels, passes or bundles. The optional Run Auto Training module "
             "runs a chosen training dungeon before the daily steps. Weekly "
             "重案回顾 dungeons are also supported: they enter through the party page with the "
             "current team and always claim the single 60-stamina reward. Foreground, Simplified "
@@ -77,6 +83,10 @@ class AutoDailyTask(AutoEstateTask):
             LEGACY_MASTER_KEY: True,
             ORDER_KEY: list(DEFAULT_PLAN_ORDER),
             VERSION_KEY: 0,
+            # Hidden migration inbox: ok-script drops saved keys absent from
+            # default_config before migrate_plan() can read the old merged
+            # activity switch, so keep it accepted but never use it at runtime.
+            ACTIVITY_CONFIG_KEY: False,
         })
         self.default_config.update(training_options.TRAINING_DEFAULTS)
         # Partner gifts now live in eleven independent fields.  The two old
@@ -136,12 +146,36 @@ class AutoDailyTask(AutoEstateTask):
                                   "never buys levels or unlocks passes.",
             "Claim Stage Plan Rewards": "Claim red-dotted 阶段计划 stage rewards. Requires "
                                         "Read Only (No Claim) to be off.",
-            "Claim Activity Rewards": "Opt-in OCR step for the merged 开幕签到 / 十四日推演 "
-                                      "page (城中大事). From the world it presses F1; from the "
-                                      "main menu it clicks 城中大事. Each explicit 待领取 reward "
-                                      "is clicked one at a time and settled only by a receipt "
-                                      "or a stable state change. Unknown layouts stop without "
-                                      "input.",
+            "Claim Activity Rewards": "Legacy compatibility inbox for the retired merged "
+                                      "activity switch. Only read once during migration to "
+                                      "seed the independent opening sign-in and fourteen-day "
+                                      "forecast switches; never used at runtime.",
+            "Claim Fourteen-day Forecast": "Claim explicit 待领取 rewards on the visible "
+                                           "十四日推演 view of 城中大事 one at a time, with "
+                                           "receipt or two-frame state verification.",
+            "Claim Sign-in Rewards": "Claim the single explicit 待领取 day on the 开幕签到 "
+                                     "view of 城中大事; day order is validated and never guessed.",
+            "Claim Reputation Rewards": "Opt-in. Open 履迹 from the Esc menu and claim "
+                                        "explicitly ready 领取/一键领取 rewards at the current "
+                                        "or a lower inspected level, once each with verification.",
+            "Claim Achievement Rewards": "Opt-in. Open the 成就 overview from the Esc menu's "
+                                         "second page and click only a unique 全部领取/一键领取 "
+                                         "button whose ready/grey state is confirmed.",
+            "Claim Monthly Card": "Handle only a visible monthly-card popup with 剩余天数 and "
+                                  "an exact 点击领取 or 点击空白区域关闭 button; never clicks "
+                                  "renewal, purchase or payment controls.",
+            "Run Estate Assistance": "Off by default. Claim finished assistance, use 一键协助 "
+                                     "to re-send the same teams, then assign two characters to "
+                                     "each free estate. Every commit click is ledgered and "
+                                     "verified; 召回 is never clicked.",
+            "Top Up Activity with Coffee": "Off by default. Only while activity < 100, daily "
+                                           "energy spent < 150 and 空闲行程 progress < 10: run "
+                                           "one Peak Service shift with a one-claim budget; "
+                                           "never switches to Daily Service or buys stamina.",
+            "Top Up Activity with Consumable": "Off by default. Only while activity < 100, "
+                                               "daily energy spent < 150 and the consumable "
+                                               "task is 0/1: use one visible green-quality item "
+                                               "and verify its stack decreases by one.",
             "Claim Mail Rewards": "Opt-in OCR step: use only the single visible 领取全部 / "
                                   "一键领取 button. Single attachments are left alone; never "
                                   "selects, deletes, or reads mail content.",
@@ -196,10 +230,15 @@ class AutoDailyTask(AutoEstateTask):
         })
         # Plan-internal fields stay hidden in task settings. The task itself is
         # kept in the executor for scheduling but is not shown as a manual card.
+        self.config_description.update({
+            step.config_key: step.help_en for step in DAILY_STEPS
+            if step.config_key not in self.config_description
+        })
         self.config_type.update({
             key: {"hidden": True}
             for key in (
                 LEGACY_MASTER_KEY, "Run City Estate Income", ORDER_KEY, VERSION_KEY,
+                ACTIVITY_CONFIG_KEY,
             )
         })
         self.config_type.update({
@@ -290,7 +329,7 @@ class AutoDailyTask(AutoEstateTask):
             if gift_rules.normalize_config(probe) is None:
                 return f"{key} is invalid."
             return None
-        if key in {*STEP_CONFIG_KEYS, LEGACY_MASTER_KEY}:
+        if key in {*STEP_CONFIG_KEYS, LEGACY_MASTER_KEY, ACTIVITY_CONFIG_KEY}:
             if not isinstance(value, bool):
                 return f"{key} must be true or false."
             return None
@@ -430,9 +469,14 @@ class AutoDailyTask(AutoEstateTask):
 
     def _run_extras(self, sections=None):
         selected = list(self._extra_sections() if sections is None else sections)
-        runner = DailyExtrasRunner(TaskRewardsSession(self),
-                                   sections=selected,
-                                   report_unselected=False)
+        return self._run_section_runner(
+            "daily_extras",
+            DailyExtrasRunner(TaskRewardsSession(self), sections=selected,
+                              report_unselected=False),
+            selected,
+        )
+
+    def _run_section_runner(self, module, runner, selected):
         report = runner.run()
         status = ("failed" if report.outcome == "failed"
                   else report.outcome if report.outcome in ("completed", "partial", "stopped")
@@ -450,7 +494,7 @@ class AutoDailyTask(AutoEstateTask):
                 reasons.setdefault(
                     name, str(report.reason) or "The task was stopped; no further input was sent.")
         return ModuleResult(
-            module="daily_extras",
+            module=module,
             status=status,
             success=status == "completed",
             outcome=summary,
@@ -460,6 +504,26 @@ class AutoDailyTask(AutoEstateTask):
             report=report_text(report),
             steps=steps,
             reasons=reasons,
+        )
+
+    def _run_assist(self, sections=None):
+        selected = list(sections or ["assist"])
+        return self._run_section_runner(
+            "daily_estate_assist",
+            DailyEstateAssistRunner(TaskRewardsSession(self), sections=selected,
+                                    report_unselected=False),
+            selected,
+        )
+
+    def _run_topup(self, sections=None):
+        selected = list(sections or [step_id for step_id in ("coffee_topup", "consumable_topup")
+                                     if step_id in dict(
+                                         (step.id, step) for step in DAILY_STEPS)])
+        return self._run_section_runner(
+            "daily_topup",
+            DailyTopupRunner(TaskRewardsSession(self), sections=selected,
+                             report_unselected=False),
+            selected,
         )
 
     @staticmethod
@@ -555,6 +619,10 @@ class AutoDailyTask(AutoEstateTask):
             return self._module_result(bool(estate_ok))
         if kind == "rewards":
             return self._run_rewards(members)
+        if kind == "assist":
+            return self._run_assist(members)
+        if kind == "topup":
+            return self._run_topup(members)
         if kind == "gifts":
             from src.daily_gifts import GiftRunner
             # An enabled queue row is authoritative for this run.  The old

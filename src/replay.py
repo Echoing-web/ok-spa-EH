@@ -66,7 +66,7 @@ VIDEO_EXTENSIONS = (".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v", ".flv", ".w
 DEFAULT_IMAGE_INTERVAL = 0.5
 FLOWS = ("estate", "rewards", "extras", "cardgame")
 REWARD_SECTIONS = ("roam", "pass", "plan")
-EXTRAS_SECTIONS = ("activity", "mail")
+EXTRAS_SECTIONS = ("signin", "forecast", "reputation", "achievement", "monthly", "mail")
 CARDGAME_MODES = ("campaign", "single", "pilot")
 
 
@@ -677,7 +677,11 @@ def _rewards_readings(reader, picture, page: str, readings: dict[str, Any]) -> N
 
 
 def _extras_readings(reader, picture, readings: dict[str, Any]) -> None:
-    for key, call in (("activity", reader.activity), ("mail", reader.mail)):
+    for key, call in (
+        ("signin", reader.signin), ("forecast", reader.forecast),
+        ("reputation", reader.reputation), ("achievement", reader.achievement),
+        ("monthly", reader.monthly), ("mail", reader.mail),
+    ):
         try:
             value = call(picture)
         except Exception as exc:
@@ -1009,7 +1013,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Examples:\n"
             "  python tools/replay.py frames/ --flow estate --text\n"
             "  python tools/replay.py frames/ --flow rewards --sections roam,pass\n"
-            "  python tools/replay.py frames/ --flow extras --sections activity,mail\n"
+            "  python tools/replay.py frames/ --flow extras --sections forecast,mail\n"
             "  python tools/replay.py frames/ --flow cardgame --mode campaign\n"
             "  python tools/replay.py run.mp4 --flow cardgame --output out.json "
             "--baseline tests/baselines/cardgame.json"
@@ -1020,7 +1024,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--flow", choices=FLOWS, default="estate",
                         help="which existing flow to replay (default: estate)")
     parser.add_argument("--sections", help=(
-        "comma-separated starting sections: rewards roam,pass,plan; extras activity,mail"
+        "comma-separated starting sections: rewards roam,pass,plan; "
+        "extras signin,forecast,reputation,achievement,monthly,mail"
     ))
     parser.add_argument("--mode", choices=CARDGAME_MODES, default="campaign",
                         help="cardgame runner mode (default: campaign)")
