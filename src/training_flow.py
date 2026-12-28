@@ -62,6 +62,7 @@ from src.input_guard import is_background_interaction, is_foreground_interaction
 from src.held_inputs import register_pause_listener
 from src import keybindings
 from src.blocking_dialogs import detect_blocking_dialog
+from src.game_language import canonicalize_text_for_task, english_ocr_fallback_enabled
 from src.task_control import is_task_cancel, task_stopped
 from src.training_combat import (
     _WEEKLY_OBJECTIVE_SCORE,
@@ -326,6 +327,10 @@ def _read(task, frame, region):
     words = []
     for box in boxes:
         raw = getattr(box, "name", None) or getattr(box, "text", "") or ""
+        try:
+            raw = canonicalize_text_for_task(raw, task)
+        except Exception:
+            pass
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(raw)))
         if not text:
             continue
@@ -447,6 +452,86 @@ def _list_target(frame, hit, target):
             and (frame[point[1] - 9:point[1] + 9, x - 50:x - 28, :3].min(axis=2) > 155).mean() > .75):
         return "list", point
     return None
+
+
+def _english_list_target(task, frame, target):
+    """English OCR fallback for a training category card and its Go button.
+
+    Expected regions are the same 1920x1080 calibration as the template path;
+    an unrecognized or ambiguous card/link pair returns ``None`` (no input).
+    """
+    if not english_ocr_fallback_enabled(task) or target not in TRAINING_DUNGEON_OPTIONS:
+        return None
+    group = _category(target)
+    if group is None or frame is None or frame.shape[:2] != (1080, 1920):
+        return None
+    tabs = _read(task, frame, (240, 280, 500, 900))
+    if not any(word.text in _TABS or word.text == _WEEKLY_CATEGORY for word in tabs):
+        return None
+    cards = _read(task, frame, (520, 280, 1770, 920))
+    titles = [word for word in cards if word.text == target]
+    if len(titles) != 1:
+        return None
+    title = titles[0]
+    links = [word for word in cards if word.text == "前往"]
+    matches = [
+        word for word in links
+        if abs(word.x - title.x) * 1920 <= 90
+        and 90 <= (word.y - title.y) * 1080 <= 190
+    ]
+    if len(matches) != 1:
+        return None
+    return "list", (round(matches[0].x * 1920), round(matches[0].y * 1080))
+
+
+def _english_weekly_list_target(task, frame, target):
+    """English OCR fallback for the weekly Major Case Review list."""
+    if not english_ocr_fallback_enabled(task) or target not in _WEEKLY_DUNGEONS:
+        return None
+    if frame is None or frame.shape[:2] != (1080, 1920):
+        return None
+    tabs = [w for w in _read(task, frame, (260, 720, 480, 880))
+            if w.text == _WEEKLY_CATEGORY]
+    if len(tabs) != 1:
+        return None
+    tx, ty = tabs[0].x * 1920, tabs[0].y * 1080
+    if not (315 <= tx <= 385 and 750 <= ty <= 845):
+        return None
+    if ty > 795:
+        return "prep", (round(tx), round(ty))
+    titles = [w for w in _read(task, frame, (480, 270, 1250, 380))
+              if w.text in _WEEKLY_DUNGEONS]
+    if len(titles) != 2 or sum(w.text == target for w in titles) != 1:
+        return None
+    title = next(w for w in titles if w.text == target)
+    links = [w for w in _read(task, frame, (520, 780, 1250, 900))
+             if w.text == "前往"]
+    matches = [
+        w for w in links
+        if abs(w.x - title.x) * 1920 <= 90 and 790 <= w.y * 1080 <= 900
+    ]
+    if len(matches) != 1:
+        return None
+    return "list", (round(matches[0].x * 1920), round(matches[0].y * 1080))
+
+
+def _english_navigation_scene(task, frame):
+    """Explicit-English OCR fallback for the few navigation tab labels."""
+    if not english_ocr_fallback_enabled(task):
+        return Scene()
+    if frame is None or frame.shape[:2] != (1080, 1920):
+        return Scene()
+    menu = _read(task, frame, (470, 400, 700, 560))
+    entries = [w for w in menu if w.text == "城中漫游"]
+    if len(entries) == 1:
+        return Scene("menu", (round(entries[0].x * 1920), round(entries[0].y * 1080)))
+    heading = _read(task, frame, (250, 160, 520, 310))
+    if any(w.text == "城中漫游" for w in heading):
+        tabs = [w for w in _read(task, frame, (510, 170, 800, 300))
+                if w.text == "历练"]
+        if len(tabs) == 1:
+            return Scene("roam", (round(tabs[0].x * 1920), round(tabs[0].y * 1080)))
+    return Scene()
 
 
 def _locked_detail(frame, hit):
@@ -836,6 +921,10 @@ def _goal_words(task, frame):
     words = []
     for box in boxes:
         raw = getattr(box, "name", None) or getattr(box, "text", "") or ""
+        try:
+            raw = canonicalize_text_for_task(raw, task)
+        except Exception:
+            pass
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(raw)))
         if not text:
             continue
@@ -1003,8 +1092,12 @@ def _recognize_target(frame, task, hit, target):
     if hit("training_heading", 560, 182, 784, 290, _HEADING_SCORE):
         if _category(target) == _WEEKLY_CATEGORY:
             step = _weekly_list_target(frame, task, hit, target)
+            if not step:
+                step = _english_weekly_list_target(task, frame, target)
         else:
             step = _list_target(frame, hit, target)
+            if not step:
+                step = _english_list_target(task, frame, target)
         if step:
             return Scene(*step, _balance(task, frame, 1571))
         return Scene()
@@ -1172,7 +1265,17 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
         return _difficulty(frame, task, hit, target, enter) if enter else unknown
     if _locked_detail(frame, hit):
         return _difficulty(frame, task, hit, target, None)
-    return unknown if key else _recognize_target(frame, task, hit, target)
+    if key:
+        return unknown
+    scene = _recognize_target(frame, task, hit, target)
+    if scene.page == "unknown" and english_ocr_fallback_enabled(task):
+        if _category(target) == _WEEKLY_CATEGORY:
+            step = _english_weekly_list_target(task, frame, target)
+        else:
+            step = _english_list_target(task, frame, target)
+        if step:
+            return Scene(*step, _balance(task, frame, 1742 if weekly else 1571))
+    return scene
 
 
 def navigation_scene(frame, task, hit):
@@ -1197,7 +1300,7 @@ def navigation_scene(frame, task, hit):
     alt = not esc and hit("hud_alt", 1780, 77, 1895, 135, .81)
     if h and (tab or j) and (esc or alt):
         return Scene("world")
-    return Scene()
+    return _english_navigation_scene(task, frame)
 
 
 class TrainingFlow:

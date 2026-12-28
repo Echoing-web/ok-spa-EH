@@ -129,10 +129,17 @@ def _login_reward(tokens):
     return DialogPrompt(LOGIN_REWARD, claim.x, claim.y, "点击领取")
 
 
-def parse_blocking_dialog(raw_boxes, width, height):
+def parse_blocking_dialog(raw_boxes, width, height, *, task=None):
     """Return a safe prompt, or ``None`` if anchors/buttons are absent or ambiguous."""
     if width <= 0 or height <= 0:
         return None
+    if task is not None and raw_boxes:
+        try:
+            from src.game_language import translate_ocr_boxes
+
+            raw_boxes = translate_ocr_boxes(raw_boxes, task)
+        except Exception:
+            pass
     tokens = _tokens(raw_boxes, width, height)
     if not tokens:
         return None
@@ -158,4 +165,10 @@ def detect_blocking_dialog(task, frame, *, threshold=.80):
         interpolation = cv2.INTER_AREA if shrink else cv2.INTER_CUBIC
         image = cv2.resize(image, _OCR_SIZE, interpolation=interpolation)
     boxes = task.ocr(frame=np.ascontiguousarray(image), threshold=threshold) or ()
+    try:
+        from src.game_language import translate_ocr_boxes
+
+        boxes = translate_ocr_boxes(boxes, task)
+    except Exception:
+        pass
     return parse_blocking_dialog(boxes, _OCR_SIZE[0], _OCR_SIZE[1])

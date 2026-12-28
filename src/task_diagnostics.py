@@ -600,6 +600,13 @@ class TaskDiagnosticsMixin:
                 error=str(exc),
             )
             raise
+        try:
+            from src.game_language import translate_ocr_boxes
+
+            boxes = translate_ocr_boxes(boxes, self)
+        except Exception:
+            # Translation is optional; raw OCR must never be lost because of it.
+            pass
         matches = len(boxes) if boxes is not None else 0
         fields = {
             "name": name,

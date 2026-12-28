@@ -43,6 +43,20 @@ This option is on by default. When the app first sees a usable game window, or t
 
 Opening ok-spa or toggling the main switch in the top-right corner never starts the game or brings its window forward. The game is brought to the foreground only after a manual task has started and is ready to run.
 
+## Game language and partial English screens {#game-language}
+
+Choose the game screen language under **Settings → Game Language → Game Interface Language**. The default is `Auto`:
+
+- **Auto (default)**: keeps the existing Simplified Chinese recognition behavior and translates OCR words recognized in the built-in English vocabulary into the existing canonical Simplified Chinese terms. It does not enable extra recognition paths that require English templates.
+- **Simplified Chinese**: disables English OCR translation and uses the original Simplified Chinese flow only.
+- **English**: in addition to the vocabulary translation, enables the covered English OCR fallbacks (affecting screen-text recognition and clicks that the existing state machine confirms only). It never changes the game language or game settings and never reads account information.
+
+The high-frequency paths currently covered for English OCR include: login prompts such as `CLICK TO START`, the map place-detail Fast Travel / Go / Confirm buttons, training entry and category/dungeon cards with their Go button plus the Major Case Review tab and titles, the daily reward pages and menus for Agenda / City Roaming / Stage Plan / Detective Pass, story Skip / Story Summary / Continue Watching, generic Confirm / Cancel / reward prompts, and blocking dialogs (mode switch and login reward claim). Clicks still use the shared click wrapper and standard hover → recheck → hold → settle timing, must pass the input guards, and are confirmed by reading the next frame; uncertain screens are never clicked blindly.
+
+**Extra English OCR terms**: `Extra English OCR Terms` accepts one `English text = Simplified Chinese canonical text` mapping per line (also `=>` and `->`). These mappings are merged after the built-in vocabulary and are useful for uncalibrated English prompts.
+
+**Conservative areas that still need calibrated English templates**: real 16:9 English screenshot templates are not supplied yet (the agreed directory is `assets/game_en/<area>/`). Flows that still rely on Simplified Chinese templates — training difficulty rows, battle HUD, result/reward popups, daily reward Claim buttons, activity navigation (Coffee Workshop / Redvine entrances), Hilbert Hotel, bounties, Coffee, Card Game and similar — stop conservatively when English is explicitly selected and the matching English template is absent: activity navigation and similar flows report a Chinese message saying the English template is missing, while the other flows neither click nor guess when the template misses or cannot confirm the target. Auto mode does not enable these extra fallbacks and preserves the default Simplified Chinese behavior. English templates must be calibrated from real 16:9 English game captures; never substitute 16:10 or stretched samples.
+
 ## Display and input
 
 ### Resolution and aspect ratio

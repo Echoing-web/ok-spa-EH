@@ -3,6 +3,7 @@
 import os
 
 from src.config_options import (
+    game_language_option,
     game_launch_option,
     log_overlay_option,
     mouse_suppression_option,
@@ -46,6 +47,7 @@ config = {
     'config_folder': 'configs',
     'global_configs': [
         game_launch_option,
+        game_language_option,
         privacy_mask_option,
         mouse_suppression_option,
         log_overlay_option,

@@ -85,6 +85,7 @@ When the login title screen is visible, clicks `CLICK TO START` at the bottom to
 The login screen is checked every second and the default click cooldown is 1 second; if the login screen is still visible after the first click, the next check clicks it again. A saved default 10-second cooldown is migrated to 1 second once on upgrade; you can still change it manually afterward. It clicks only when the game window is in the foreground, so keep the window displayed normally and in front.
 
 Besides the trigger task, **the game start sequence itself also handles the login screen**: whether the game was launched by ok-spa or is already connected and still showing the login title screen when a task is started, ok-spa recognizes and clicks `CLICK TO START` before the onetime task begins, then waits for the login screen to disappear. One-time tasks (including ok-spa started with a task by OK-Manager or another external launcher) therefore do not depend on the Auto Login trigger task being enabled. The start wait uses the `Match Threshold` and `Click Cooldown (s)` settings of the Auto Login task. For an already connected game this only happens when a task is explicitly started; opening ok-spa or toggling the run switch does not move focus because of it. A launch waits up to about 45 seconds for the login screen and continues the normal start if it does not appear.
+When the Game Language setting is explicitly English and the Simplified Chinese login template misses, the task also recognizes English start prompts such as `CLICK TO START` through OCR; a match still uses the same hover, recheck, hold, settle click timing and cooldown. Auto mode does not enable this fallback by default.
 
 ### Auto Advance Story
 
@@ -112,6 +113,7 @@ Once you enter the clue collection screen, recognizes the clue icons currently v
 ### Auto Map Fast Travel
 
 Off by default. It works only while you already have a map place-detail panel open: it clicks the **Fast Travel** button, or after this task clicked **Go**, recognizes and clicks the travel confirmation. It never opens the map, chooses a place, or handles other dialogs. The same place is clicked only once per opening, and a cancelled confirmation is not retried. Cancelling before the confirmation is recognized and returning to the same panel may look like no response and be retried up to 10 times. It requires the foreground game window, passes the input guards, and confirms on a fresh frame that the target is still shown.
+In explicit English mode, Fast Travel / Go / Confirm can be recognized through OCR; before clicking, a fresh frame rechecks the same place and target, and a confirmation is accepted only after this task clicked Go, so unrelated English dialogs are never clicked blindly.
 
 ### Auto Disc QTE
 

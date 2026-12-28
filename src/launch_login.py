@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 
 from ok import Logger
+from src.game_language import find_executor_login_box
 
 logger = Logger.get_logger(__name__)
 
@@ -127,6 +128,8 @@ def handle_launch_login(
             if monotonic() >= deadline:
                 return LOGIN_NOT_SEEN
             title = frame is not None and _find_login(feature_set, frame, threshold) is not None
+            if not title and frame is not None:
+                title = find_executor_login_box(executor, frame) is not None
             action = observe(frame, title)
             if action == READY:
                 if not active():
@@ -142,6 +145,8 @@ def handle_launch_login(
                 last_click_at = monotonic()
         elif frame is not None and not _exit_requested(controller):
             box = _find_login(feature_set, frame, threshold)
+            if box is None:
+                box = find_executor_login_box(executor, frame)
             if box is None:
                 if clicked:
                     logger.info(

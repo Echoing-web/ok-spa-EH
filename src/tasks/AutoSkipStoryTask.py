@@ -34,6 +34,7 @@ from src.story_vision import (
     story_option_signature,
     story_gray,
 )
+from src.game_language import canonicalize_text_for_task
 from src.task_diagnostics import describe_box, record_poll
 from src.tasks.GameTriggerTask import GameTriggerTask
 from src.task_icons import task_icon
@@ -194,6 +195,10 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
             words = []
             for item in boxes:
                 raw_text = getattr(item, "name", None) or getattr(item, "text", "")
+                try:
+                    raw_text = canonicalize_text_for_task(raw_text, self)
+                except Exception:
+                    pass
                 confidence = float(getattr(item, "confidence", 1.0))
                 # The option band keeps weak readings so a low-confidence row
                 # becomes an explicit uncertainty instead of silently letting a

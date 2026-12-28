@@ -89,6 +89,14 @@ py -3.12 -m venv .venv
 - 修改识别规则后，应分别验证正面样本、外观变体、遮挡、失焦和不匹配画面，确认不会在普通界面上误触发。
 - 固定截图模板统一走 `src/template_vision.py`：先按原模板、原阈值做普通彩色匹配，命中即原样返回；仅有未命中时才用灰度高通轮廓响应参与兜底，并只在 0.9～1.1 的轻微缩放范围内搜索。原始单尺度相关（最佳分数与原始多峰）由 ok-script 3.0.31 的公共 `FeatureSet.find_feature` 计算，入口收敛在 `src/compat/ok_script/template_match.py`：适配器在构造前核对版本、`FeatureSet.__init__`/`find_feature` 签名默认值与实例属性，不符时抛出契约错误，`src/template_vision.py` 只记录一次错误并回退到本地 OpenCV 原始相关，不再调用未核实的公共 API。尺度金字塔与灰度高通（DoG）响应的逐像素 `min` 合成需要每个尺度的完整响应图，而 3.0.31 的公共 API 只返回阈值化后的 `Box`（`target_height` 只在帧高 ≥1.5×目标高度时做一次 `INTER_AREA` 下采样，`use_gray_scale`/`canny`/`frame_processor` 也不暴露高通响应图），因此该回退保留在 `src/template_vision.py`；公共与回退的适用场景、阈值/尺度/光照差异、样本来源与实测数据见 `reports/template-match-comparison.md`，复现脚本为 `tools/benchmark_template_match.py`。待上游公开原始响应图或覆盖回退场景的尺度/光照选项后，删除适配模块及 raw 委托调用。特征模板查询由 `RobustFeatureMixin` 接入，自定义预处理、掩码、内联模板和非默认匹配方法仍走 ok-script 原流程。咖啡工坊的定位复用上述灰度兜底（`match`、`locate_mark`、`locate_arrow` 均经 `best_template_match`）。卡牌点数先按原二值字形做原始模板相关匹配，低分时沿用原有的二值差分稳健评分；仍低于接受阈值时，才对原始灰度字形做一次有限的亮度和轻微缩放兜底，只有高分且明显领先第二候选才采信。该兜底不修改模板，也不放宽最终置信度，偏暗、发灰或低对比的手牌仍须通过原有的 `rank_conf` / `suit_conf` 校验。卡牌花色先按原高饱和颜色投票识别；低饱和图案未达阈值时，才在固定花色区域内检查颜色差掩码的领先幅度及放宽色相后的占比，证据不足仍返回不确定。`src/battle_vision.py` 已有自己的稳健匹配，不改用此流程。新增模板或识别入口时应复用这些适配器，并补充原路径命中、缩放/亮度退化命中与负例测试。
 
+### 英文画面 OCR 与英文模板校准 {#english-screen-calibration}
+
+英文画面支持集中在 `src/game_language.py`：统一维护菜单、历练分类与副本地名、周本次数、奖励选项、剧情/确认/跳过、地图与通用弹窗等英文词表及动态正则。`TaskDiagnosticsMixin.ocr` 在模版/OCR 调用成功后对 OCR `Box` 做幂等翻译（保留坐标、置信度并记录 `original_name`）；关键读者（剧情、阻断弹窗、历练、日常奖励、地图传送等）也做幂等规范化，便于离线测试。模式解析为 `Auto / Simplified Chinese / English`：默认 `Auto` 保持简中行为并翻译内置英文词条；显式 `English` 才启用登录、地图传送、历练列表/导航、日常菜单等 OCR 回退。扩充词条优先使用全局设置 `Extra English OCR Terms`，不要把临时英文名散落到任务代码。
+
+模板依赖英文画面的区域约定使用 `assets/game_en/<区域>/` 目录（由 `game_language.template_ready` 检查）。目前该目录为空，缺少英文模板时必须 fail-closed：`activity_nav` 等模板流程在显式英文下返回/抛出缺少英文模板的明确提示且不发送输入；历练难度/战斗/领奖、日常奖励领取按钮、旅馆/咖啡/卡牌/悬赏等流程保持保守停止。不要用 16:10 或拉伸后的 16:9 样本冒充英文截图。
+
+仍需真机 16:9 英文截图校准并补齐模板/区域/测试的项：登录标题与开始提示位置、地图按钮与确认弹窗布局、历练标题/左侧分类/卡片列表/周本页签与难度行、战斗 HUD 与结算/领奖弹窗、日常页面与领取按钮、剧情选项与梗概按钮、阻断弹窗新变体，以及旅馆、咖啡、卡牌、悬赏、地产等任务页面。离线测试见 `tests/TestGameLanguage.py`，覆盖模式与配置迁移、词表/动态正则、OCR 盒子转换、登录/地图/历练/日常/活动导航/弹窗/剧情的关键路径与保守停止；这些测试不发送真机键鼠。
+
 ### Windows 抓屏兼容性 {#screen-capture-compatibility}
 
 ok-spa 启动时会于 ok-script 初始化前检查抓屏能力。在 Windows 10 2004（build 19041）及更新系统上，如果系统提供 ok-script 需要的 WinRT `GraphicsCaptureItem` 接口，会允许 ok-script 将 WGC（Windows Graphics Capture）视为可用；更旧的系统或接口不可用、激活失败时，沿用 ok-script 原有的可用性判断与抓屏回退，不会修改已安装的 ok-script 文件。实际选中 WGC、BitBlt 还是其他后端仍由 ok-script 决定，能否稳定抓帧也取决于显卡驱动、游戏窗口模式和运行会话；如遇问题时请记录 Windows 版本、窗口模式与日志中的抓屏后端信息。

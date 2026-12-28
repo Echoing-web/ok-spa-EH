@@ -4,6 +4,11 @@ from ok import Logger
 from src.account_rotation import ROTATION_HALT, ROTATION_IDLE
 from src.click_timing import CLICK_AFTER_SLEEP, click_task_relative
 from src.diagnostic_log import record_diagnostic
+from src.game_language import (
+    canonicalize_text_for_task,
+    contains_login_prompt,
+    english_ocr_fallback_enabled,
+)
 from src.task_diagnostics import describe_box, record_poll
 from src.tasks.GameTriggerTask import GameTriggerTask
 from src.task_icons import task_icon
@@ -107,6 +112,8 @@ class AutoLoginTask(ForegroundGuard, GameTriggerTask):
             return False
         self._missing_template_warned = False
         if not box:
+            box = self._english_ocr_login_box()
+        if not box:
             record_poll(self, "no_match", interval=1.0, threshold=threshold)
             return False
 
@@ -135,6 +142,36 @@ class AutoLoginTask(ForegroundGuard, GameTriggerTask):
             notify=True,
         )
         return True
+
+    def _english_ocr_login_box(self):
+        """Fallback for an English login screen when the CN template misses.
+
+        Only explicit English mode uses OCR, and the click still goes through
+        the same standard hover/recheck/hold timing and cooldown below.
+        """
+        try:
+            if not english_ocr_fallback_enabled(self):
+                return None
+            frame = self.frame
+            if frame is None:
+                return None
+            boxes = self.ocr(frame=frame, threshold=0.6) or ()
+            texts = []
+            for item in boxes:
+                raw = getattr(item, "name", None) or getattr(item, "text", None) or ""
+                try:
+                    raw = canonicalize_text_for_task(raw, self)
+                except Exception:
+                    pass
+                texts.append(raw)
+            if not contains_login_prompt(texts):
+                return None
+            record_poll(self, "english_ocr_login_prompt")
+            from types import SimpleNamespace
+
+            return SimpleNamespace(confidence=0.0, name="english_login_prompt")
+        except Exception:
+            return None
 
     def _confirm_login_click(self):
         if not self._is_foreground():
