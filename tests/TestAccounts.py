@@ -397,11 +397,65 @@ class AccountsPageTest(unittest.TestCase):
             with patch.object(accounts, "AccountBook", return_value=book):
                 page = AccountsPage()
             try:
-                assert page.table.columnCount() == 4, page.table.columnCount()
+                assert page.table.columnCount() == 6, page.table.columnCount()
                 assert page.table.rowCount() == 0, page.table.rowCount()
                 assert page.save_button.parent() is page.content
                 assert page.status_label.parent() is page.content
                 assert page.status_label.text() == "", page.status_label.text()
+            finally:
+                page.deleteLater()
+                app.processEvents()
+        """)
+        env = os.environ.copy()
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_page_saves_server_and_schedule_settings(self):
+        script = textwrap.dedent("""\
+            import tempfile
+            from pathlib import Path
+            from unittest.mock import patch
+            from PySide6.QtWidgets import QApplication
+            from src import accounts
+            from src.accounts_page import AccountsPage
+
+            app = QApplication([])
+            book = accounts.AccountBook(Path(tempfile.mkdtemp()) / "accounts.json")
+            with patch.object(accounts, "AccountBook", return_value=book):
+                page = AccountsPage()
+            try:
+                page.channel_combo.setCurrentIndex(page.channel_combo.findData("bilibili_cn"))
+                page.server_name_edit.setText("B-01")
+                page.bound_uid_edit.setText("123456789")
+                page.timezone_edit.setText("UTC+08:00")
+                page.daily_reset_edit.setText("05:00")
+                page.weekly_weekday_combo.setCurrentIndex(
+                    page.weekly_weekday_combo.findData(2))
+                page.schedule_mode_combo.setCurrentIndex(
+                    page.schedule_mode_combo.findData("daily"))
+                page.interval_spin.setValue(90)
+                page.daily_time_edit.setText("06:45")
+                page.weekdays_edit.setText("1,3,5")
+                page._on_save()
+                state = book.load()
+                assert state.warning == "", state.warning
+                assert state.server.channel == "bilibili_cn", state.server
+                assert state.server.server == "B-01", state.server
+                assert state.server.bound_uid == "12***89", state.server.bound_uid
+                assert state.server.timezone_offset == 480, state.server
+                assert state.server.daily_reset == 300, state.server
+                assert state.server.weekly_weekday == 2, state.server
+                assert state.schedule.mode == "daily", state.schedule
+                assert state.schedule.interval_minutes == 90, state.schedule
+                assert state.schedule.daily_time == 405, state.schedule
+                assert state.schedule.weekdays == (0, 2, 4), state.schedule
+                raw = book.path.read_text(encoding="utf-8")
+                assert "123456789" not in raw, raw
             finally:
                 page.deleteLater()
                 app.processEvents()

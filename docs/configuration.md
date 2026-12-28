@@ -25,7 +25,7 @@
 
 ### Game Path
 
-自动检测支持国服（`SilverPalaceLauncherCN.exe`）和国际服（`SilverPalaceLauncherGlobal.exe`）官方启动器；如果仍检测不到，在这里填写官方启动器 `Launcher.exe`、启动器安装目录或游戏目录。
+自动检测支持国服（`SilverPalaceLauncherCN.exe`）、B 服（`SilverPalaceLauncherBilibili.exe`）和国际服（`SilverPalaceLauncherGlobal.exe`）官方启动器；如果仍检测不到，在这里填写官方启动器 `Launcher.exe`、启动器安装目录或游戏目录。侧栏「多账号」页的「游戏通道」可以限定只使用对应区服的安装目录；自动模式不筛选，官服允许无 SDK 标记的旧目录，B 服与国际服必须有明确通道证据，路径与所选通道不一致或多个区服证据冲突时会拒绝启动。详见[多账号与区服配置](accounts.md)。
 
 自动检测和手动配置的启动器都会先校验 Windows Authenticode 签名及官方发布者、产品信息。来自环境变量、注册表、默认安装目录或运行中进程的第一个候选校验失败时，ok-spa 会直接提示并停止启动，不会静默改用其他未校验候选。游戏本体进程不执行这项启动器校验。
 

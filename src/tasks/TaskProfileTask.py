@@ -2,9 +2,12 @@
 from copy import deepcopy
 from datetime import date
 import hashlib
+from pathlib import Path
 
 from src import daily_queue, queue_policy
 from src.compat.ok_script.task_runner import app_of, prepare_foreground
+from src.account_storage import profile_dir_for_ledger
+from src.accounts import default_server_profile
 from src.daily_rewards import TaskRewardsSession
 from src.daily_rewards_reader import RewardsReader, gray, normalize_frame
 from src.pending_charges import default_ledger
@@ -29,6 +32,14 @@ def _profile_stem(profile):
         return f"profile-{profile}"
     digest = hashlib.sha256(str(profile).encode("utf-8")).hexdigest()[:16]
     return f"profile-named-{digest}"
+
+
+def _profile_dir(ledger):
+    try:
+        legacy_dir = Path(ledger.path.parent)
+    except TypeError:
+        return ledger.path.parent
+    return profile_dir_for_ledger(legacy_dir)
 
 
 def _store_config_values(config, values):
@@ -251,10 +262,12 @@ class TaskProfileTask(ForegroundGuard, MyBaseTask):
             return ()
 
         stem = _profile_stem(profile)
-        path = ledger.path.parent / f"{stem}.json"
+        base_dir = _profile_dir(ledger)
+        path = base_dir / f"{stem}.json"
         resource_ledger = ProfileLedger(path.with_name(f"{stem}-resources.json"))
+        weekday = default_server_profile().game_day().weekday()
         return execute(path, profile, steps, settings, action, ready, run_step,
-                       cycles=cycles, sleep=session.sleep, weekday=date.today().weekday(),
+                       cycles=cycles, sleep=session.sleep, weekday=weekday,
                        ledger=resource_ledger, resource_for_step=resources_for)
 
     def _task_map(self):
@@ -354,7 +367,7 @@ class TaskProfileTask(ForegroundGuard, MyBaseTask):
             path = getattr(ledger, "path", None)
             if path is not None:
                 resources = ProfileLedger(
-                    path.parent / f"{_profile_stem(profile_name)}-resources.json"
+                    _profile_dir(ledger) / f"{_profile_stem(profile_name)}-resources.json"
                 )
                 if resources.snapshot().get("blocked"):
                     raise ProfileError(

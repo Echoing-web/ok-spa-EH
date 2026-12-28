@@ -25,7 +25,7 @@ Open **Settings → Game Launch** to adjust how the game is started.
 
 ### Game Path
 
-Automatic detection supports both the CN (`SilverPalaceLauncherCN.exe`) and Global (`SilverPalaceLauncherGlobal.exe`) official launchers. If the launcher still cannot be detected, enter the official launcher (`Launcher.exe`), the launcher installation folder, or the game folder here.
+Automatic detection supports the CN (`SilverPalaceLauncherCN.exe`), Bilibili CN (`SilverPalaceLauncherBilibili.exe`) and Global (`SilverPalaceLauncherGlobal.exe`) official launchers. If the launcher still cannot be detected, enter the official launcher (`Launcher.exe`), the launcher installation folder, or the game folder here. The **Game channel** choice on the **Accounts** sidebar page can restrict launching to the matching installation: Auto applies no filter, Official CN tolerates a legacy folder without SDK markers, Bilibili CN and Global require positive channel evidence, and a mismatching path or conflicting evidence for multiple channels refuses to launch. See [Accounts and server settings](accounts.md).
 
 Every autodetected or manually configured launcher is verified for a valid Windows Authenticode signature and the official publisher and product identity before use. If the first candidate from the environment, registry, default install folders, or a running process fails verification, ok-spa reports the error and stops launching instead of silently falling back to another unverified candidate. This check applies to the launcher, not to the game process.
 

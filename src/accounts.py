@@ -19,14 +19,22 @@ config.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 import logging
 from pathlib import Path
 import re
 from typing import Iterable, Mapping
 
+from src.account_schedule import RotationSchedule, ScheduleError
 from src.config_guard import atomic_write_json, backup_corrupt_json
+from src.game_server import (
+    CHANNEL_AUTO,
+    MAX_SERVER_NAME,
+    GameServerError,
+    ServerProfile,
+    normalize_channel,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -108,13 +116,23 @@ class AccountEntry:
     phone_suffix: str
     uid: str
     profile: str = "A"
+    channel: str = CHANNEL_AUTO
+    server: str = ""
 
     @property
     def phone(self) -> str:
         return mask_phone(self.phone_prefix, self.phone_suffix)
 
-    def with_metadata(self, profile: str) -> "AccountEntry":
-        return replace(self, profile=profile)
+    def with_metadata(self, profile: str = "", *, channel: str | None = None,
+                      server: str | None = None) -> "AccountEntry":
+        changes = {}
+        if profile:
+            changes["profile"] = profile
+        if channel is not None:
+            changes["channel"] = channel
+        if server is not None:
+            changes["server"] = server
+        return replace(self, **changes)
 
 
 def normalize_entry(payload: Mapping | AccountEntry) -> AccountEntry:
@@ -126,6 +144,8 @@ def normalize_entry(payload: Mapping | AccountEntry) -> AccountEntry:
             "phone_suffix": payload.phone_suffix,
             "uid": payload.uid,
             "profile": payload.profile,
+            "channel": payload.channel,
+            "server": payload.server,
         }
     if not isinstance(payload, Mapping):
         raise AccountError("账号条目必须是对象")
@@ -140,9 +160,18 @@ def normalize_entry(payload: Mapping | AccountEntry) -> AccountEntry:
     profile = str(payload.get("profile") or "A").strip().upper() or "A"
     if profile not in PROFILE_CHOICES:
         raise AccountError("方案只能是 A 或 B")
+    try:
+        channel = normalize_channel(payload.get("channel"))
+    except GameServerError as error:
+        raise AccountError(str(error)) from error
+    server = str(payload.get("server") or "").strip()
+    if len(server) > MAX_SERVER_NAME:
+        raise AccountError(f"区服名称最多 {MAX_SERVER_NAME} 个字符")
+    if any(ord(char) < 32 for char in server):
+        raise AccountError("区服名称不能包含控制字符")
     return AccountEntry(
         label=label, phone_prefix=prefix, phone_suffix=suffix, uid=uid,
-        profile=profile,
+        profile=profile, channel=channel, server=server,
     )
 
 
@@ -153,6 +182,8 @@ def payload_of(entry: AccountEntry) -> dict:
         "phone_suffix": entry.phone_suffix,
         "uid": entry.uid,
         "profile": entry.profile,
+        "channel": entry.channel,
+        "server": entry.server,
     }
 
 
@@ -183,6 +214,8 @@ class AccountState:
     enabled: bool = False
     rotation: tuple[str, ...] = ()
     warning: str = ""
+    server: ServerProfile = field(default_factory=ServerProfile)
+    schedule: RotationSchedule = field(default_factory=RotationSchedule)
 
     def order(self) -> tuple[AccountEntry, ...]:
         """Entries in rotation order; unknown labels are dropped."""
@@ -251,12 +284,32 @@ class AccountBook:
         if not isinstance(rotation, list):
             rotation = ()
         enabled = as_bool(raw.get("enabled"))
+        try:
+            server = self._load_server(raw.get("server"))
+            schedule = RotationSchedule.from_payload(raw.get("schedule"))
+        except (AccountError, GameServerError, ScheduleError, TypeError, ValueError) as error:
+            logger.warning("invalid server or schedule in %s (%s); ignoring them", self.path, error)
+            return AccountState(warning="invalid")
         return AccountState(
             entries=entries, enabled=enabled,
             rotation=tuple(str(label) for label in rotation if isinstance(label, str)),
+            server=server, schedule=schedule,
         )
 
-    def save(self, entries, *, enabled: bool = False, rotation=None) -> AccountState:
+    @staticmethod
+    def _load_server(payload) -> ServerProfile:
+        if payload is None:
+            return ServerProfile()
+        if not isinstance(payload, dict):
+            raise AccountError("区服配置必须是对象")
+        cleaned = dict(payload)
+        if cleaned.get("bound_uid"):
+            cleaned["bound_uid"] = mask_uid(cleaned["bound_uid"])
+        return ServerProfile.from_payload(cleaned)
+
+    def save(self, entries, *, enabled: bool = False, rotation=None,
+             server: ServerProfile | Mapping | None = None,
+             schedule: RotationSchedule | Mapping | None = None) -> AccountState:
         """Validate and atomically persist the entries; return what was written."""
         resolved = validate_entries(entries)
         labels = [entry.label for entry in resolved]
@@ -265,27 +318,33 @@ class AccountBook:
         for label in labels:
             if label not in order:
                 order.append(label)
+        try:
+            resolved_server = self._load_server(server.payload() if isinstance(server, ServerProfile) else server)
+            resolved_schedule = schedule if isinstance(schedule, RotationSchedule) else RotationSchedule.from_payload(schedule)
+        except (AccountError, GameServerError, ScheduleError, TypeError, ValueError) as error:
+            raise AccountError(str(error)) from error
         payload = {
             "version": VERSION,
             "enabled": bool(enabled),
             "rotation": order,
             "entries": [payload_of(entry) for entry in resolved],
+            "server": resolved_server.payload(),
+            "schedule": resolved_schedule.payload(),
         }
         atomic_write_json(self.path, payload)
         return AccountState(
             entries=resolved, enabled=bool(enabled), rotation=tuple(order),
+            server=resolved_server, schedule=resolved_schedule,
         )
 
 
 def apply_account(config, entry: AccountEntry) -> tuple[str, ...]:
     """Write one account's metadata into a task config.
 
-    Only keys the task config already declares are written, so this works
-    before the plan feature lands and never adds an unknown setting.
-
-    ``Selected Profile`` is currently a stored placeholder: no task on ``main``
-    declares it yet, so it is written only once the task-profile feature adds
-    the key.  The UI and :mod:`docs` say so instead of promising a switch.
+    Only keys the task config already declares are written, so this never adds
+    an unknown setting and works with tasks that do not use task profiles.  A
+    value refused by the task's own validator is reported as an error instead of
+    silently leaving the previous account's profile active.
     """
     if not isinstance(config, dict):
         raise AccountError("任务配置不可用")
@@ -296,5 +355,16 @@ def apply_account(config, entry: AccountEntry) -> tuple[str, ...]:
     for key, value in wanted:
         if key in config:
             config[key] = value
+            if config.get(key) != value:
+                raise AccountError(f"任务配置拒绝写入 {key}={value}，已停止轮换")
             written.append(key)
     return tuple(written)
+
+
+def default_server_profile() -> ServerProfile:
+    """Read the configured server profile; fall back to legacy defaults."""
+    try:
+        return AccountBook().load().server
+    except Exception as error:  # noqa: BLE001 - login/launch must stay conservative
+        logger.warning("could not read server profile: %s", error)
+        return ServerProfile()
