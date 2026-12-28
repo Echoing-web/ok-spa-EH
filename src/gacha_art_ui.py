@@ -268,7 +268,7 @@ class GachaAvatarBadge(QWidget):
 
 
 class GachaPortraitFrame(QWidget):
-    """Framed portrait/banner with upstream focus arithmetic and fade edges."""
+    """Framed portrait/banner with focus arithmetic and fade edges."""
 
     def __init__(self, parent=None, *, width: int = 196, height: int = 72, banner: bool = True,
                  opacity: float = 0.65):
@@ -306,8 +306,8 @@ class GachaPortraitFrame(QWidget):
         except Exception:
             fx, fy, height = SILVER_FALLBACK_FOCUS["portrait" if self._banner else "avatar"]
         fx, fy, height = float(fx), float(fy), float(height)
-        # Upstream: h = focus.h in logical px, w = img_w * h / img_h, then
-        # centre the focus point in the frame.
+        # h = focus.h in logical px, w = img_w * h / img_h, then centre the
+        # focus point in the frame.
         width = img_w * height / img_h if img_h else 0.0
         dx = frame_w / 2.0 - fx / 100.0 * width
         dy = frame_h / 2.0 - fy / 100.0 * height
@@ -315,7 +315,7 @@ class GachaPortraitFrame(QWidget):
         painter.resetTransform()
         if self._banner:
             # Left clear -> opaque artwork -> right clear.  Four stops match the
-            # upstream alpha mask (2%, 36%, 74%, 99%).
+            # alpha mask (2%, 36%, 74%, 99%).
             painter.setOpacity(1.0)
             from PySide6.QtGui import QLinearGradient
             fade = QLinearGradient(0, frame_h / 2, frame_w, frame_h / 2)

@@ -202,8 +202,8 @@ REWARD_CARD_HINT = CARD_TOOLTIP_HINT
 REWARD_CARD_CLOSE_LABEL = "关闭获得礼宾卡奖励卡"
 SETTLEMENT_TITLE = (835, 29, 1078, 86)
 SETTLEMENT_EXIT = (720, 940, 870, 1035)
-# H3 收尾页白名单（上游 f2bed58）：只接受「客房寻珍」确认页的「确认」按钮
-# 与结算页的「退出」按钮。坐标按上游 1280x720 ROI 等比换算到 1920x1080；
+# 收尾页白名单：只接受「客房寻珍」确认页的「确认」按钮
+# 与结算页的「退出」按钮。坐标按 1280x720 ROI 等比换算到 1920x1080；
 # 按钮都必须经 OCR 文本确认后才允许点击，绝不读取或点击「重新挑战」。
 ABORT_CONFIRM_TITLE = "客房寻珍"
 ABORT_CONFIRM_BUTTON = (960, 585, 1320, 810)
@@ -330,7 +330,7 @@ class FrameView:
         if not self._valid():
             return ()
         l, t, r, b = (int(v) for v in box)
-        # 卡的读牌沿用上游小数倍率（催化剂 1.75x）；其它调用方的整数倍率不变。
+        # 卡的读牌使用小数倍率（催化剂 1.75x）；其它调用方的整数倍率不变。
         scale = float(self.door_scale if scale is None else scale)
         threshold = float(threshold)
         key = (l, t, r, b, scale, threshold)
@@ -1021,15 +1021,15 @@ def bonus_waypoint(view: FrameView) -> tuple[int, int] | None:
     return (x, y)
 
 
-SHOP_PURCHASE_LABEL = "商店：按 MAA 顺序购买后离店"
+SHOP_PURCHASE_LABEL = "商店：按顺序购买后离店"
 SHOP_EXIT_LABEL = "商店：购买流程完成后按 Esc 离店"
-SHOP_ENTRY_LABEL = "商店：补给商店 NPC 交互提示为 F，进入按 MAA 顺序购买"
+SHOP_ENTRY_LABEL = "商店：补给商店 NPC 交互提示为 F，进入按顺序购买"
 # The merchant's screen-space interaction panel: the F key glyph sits in
 # INTERACTION_KEY and the title/action lines (「恢复生命值」/「购买」) sit to its
 # right in this lower-centre box.  The overhead world-space shop icon
 # (「购买补给品 / 恢复生命值」) floats much higher (y≈350-420) and is only a
-# distance marker, not an interaction prompt; scanning MAA's tall
-# interact_prompt rectangle matched that marker and pressed F out of range.
+# distance marker, not an interaction prompt; scanning a tall interaction-prompt
+# rectangle matched that marker and pressed F out of range.
 SHOP_INTERACT_PROMPT = (1000, 505, 1400, 680)
 SHOP_INTERACT_TERMS = ("恢复生命值", "购买")
 
@@ -1052,7 +1052,7 @@ def shop_entry_prompt(view: FrameView) -> str | None:
 
 
 def shop_action(view: FrameView) -> HotelAction | None:
-    """Recognise the shop modal; the engine runs MAA's fixed purchase sequence."""
+    """Recognise the shop modal; the engine runs the fixed purchase sequence."""
     if view.text(ROOM_TITLE, scale=view.text_scale) != "商店":
         return None
     return HotelAction("shop", SHOP_PURCHASE_LABEL)
@@ -1513,8 +1513,8 @@ def lodging_bonus_action(
     raise ValueError(f"住宿激励选项无效：{reward}")
 
 
-# H4 住宿激励弹窗右上角的精力读数（N/240）。框取自上游 xicheng
-# hotel_reward.py 的实机参考（1920x1080），只读取纯数字文本，不点击、不购买。
+# 住宿激励弹窗右上角的精力读数（N/240）。按 1920x1080 实机参考读取纯数字文本，
+# 不点击、不购买。
 LODGING_STAMINA_BOX = (1690, 34, 1841, 83)
 LODGING_STAMINA_MAX = 240
 
@@ -1630,7 +1630,7 @@ def abort_confirm_page(view: FrameView) -> bool:
 def abort_confirm_action(view: FrameView) -> HotelAction | None:
     """Click only the OCR-confirmed 「确认」 button on the 客房寻珍 page.
 
-    The button text must be positively recognized inside the upstream ROI and
+    The button text must be positively recognized inside the calibrated ROI and
     must not mention 取消/重新挑战; anything else waits or stops without input.
     """
     if not abort_confirm_page(view):
@@ -1694,3 +1694,363 @@ def special_stop(view: FrameView) -> str | None:
     reach the engine's bounded no-action stop without any guessed input.
     """
     return None
+
+
+# ---- speedrun early checkout, mid-run chests, and lobby cleanup pages ----
+PAUSE_QUIT = (100, 945, 360, 1020)
+PAUSE_QUIT_CLICK = (210, 987)
+EARLY_SETTLE_BODY = (420, 260, 1500, 760)
+EARLY_SETTLE_BUTTONS = (600, 620, 1480, 980)
+EARLY_CONFIRM_LABEL = "退出战斗确认：点击确认/退出（不开新局）"
+EARLY_SETTLEMENT_EXIT_LABEL = "速刷结算页：退出（不重新挑战）"
+EARLY_SETTLE_EXIT_POINT = (795, 989)
+REWARD_HUD = (30, 290, 410, 400)
+
+
+def pause_quit_action(view: FrameView) -> HotelAction | None:
+    """Template 63: click 「退出战斗」 only on a complete paused-room menu."""
+    caption = _button_caption(view, PAUSE_QUIT, ("退出战斗", "退出旅馆"))
+    if not caption:
+        return None
+    if _button_caption(view, PAUSE_KEEP_PROGRESS, ("保留进度",)) != "保留进度":
+        return None
+    title = view.text(PAUSE_TITLE, scale=view.text_scale)
+    resume = _button_caption(view, PAUSE_RESUME, ("继续",))
+    if "暂停" not in title and resume != "继续":
+        return None
+    return HotelAction("click", f"暂停菜单：{caption}", PAUSE_QUIT_CLICK)
+
+
+def existing_save(view: FrameView) -> bool:
+    """Whether the level/registration page shows an in-progress save."""
+    return (
+        rebook_run_action(view) is not None
+        or abandon_run_action(view) is not None
+    )
+
+
+def early_settle_confirm_action(view: FrameView) -> HotelAction | None:
+    """Confirm leaving the current battle from the quit-confirmation dialog."""
+    body = _clean(view.text(EARLY_SETTLE_BODY, scale=view.text_scale))
+    if not body:
+        return None
+    if any(bad in body for bad in ("购买", "消耗", "重新挑战", "取消", "充值")):
+        return None
+    if not any(word in body for word in ("退出", "中止", "结算")):
+        return None
+    for scale in (view.text_scale, 2):
+        words = view.locate(EARLY_SETTLE_BUTTONS, scale=scale)
+        if not words:
+            continue
+        if any(
+            any(bad in word.text for bad in ("取消", "重新挑战", "购买"))
+            for word in words
+        ):
+            return None
+        yes = [word for word in words if word.text in ("确认", "确定", "退出")]
+        if len(yes) == 1:
+            return HotelAction("click", EARLY_CONFIRM_LABEL, yes[0].center)
+        return None
+    return None
+
+
+def early_settlement_exit_action(view: FrameView) -> HotelAction | None:
+    """Click only 「退出」 on an early 「住宿中止」 summary page."""
+    if view.text(SETTLEMENT_TITLE, scale=view.text_scale).strip() != "住宿中止":
+        return None
+    text = view.text(SETTLEMENT_EXIT, scale=view.text_scale).strip()
+    if not text or "退出" not in text:
+        return None
+    if any(bad in text for bad in ("重新挑战", "取消", "退房离店")):
+        return None
+    return HotelAction(
+        "click", EARLY_SETTLEMENT_EXIT_LABEL, EARLY_SETTLE_EXIT_POINT,
+    )
+
+
+CHEST_INTERACT_LABEL = "宝箱：按F领取住宿激励"
+
+
+def chest_interact_action(view: FrameView) -> HotelAction | None:
+    """Press F on a positively recognized 5/12 lodging-chest prompt."""
+    if view.text(MODAL_TITLE, scale=view.text_scale) == "住宿激励":
+        return None
+    text = _clean(
+        view.text(SETTLEMENT_INTERACTION, scale=view.text_scale),
+    )
+    if not text:
+        return None
+    if any(bad in text for bad in (
+        "购买", "兑换", "支付", "退出", "退房", "放弃", "消耗",
+    )):
+        return None
+    if not any(good in text for good in (
+        "住宿激励", "领取", "领奖", "开启宝箱", "查看奖励", "换取奖励",
+    )):
+        return None
+    return HotelAction("press", CHEST_INTERACT_LABEL, key="f")
+
+
+def reward_hud_visible(view: FrameView) -> bool:
+    text = _clean(view.text(REWARD_HUD, scale=view.text_scale))
+    return "消耗精力" in text or "换取奖励" in text
+
+
+def elite_door_visible(view: FrameView) -> bool:
+    for word in view.locate(DOOR_SEARCH, scale=view.door_scale):
+        if "精英" in _door_key(word.text) and _battle_door_key(_door_key(word.text)):
+            if 10 <= word.width <= 180 and word.height >= 8:
+                return True
+    return False
+
+
+WEEKLY_OPEN_POINT = (153, 320)
+WEEKLY_PAGE_TITLE = (560, 300, 805, 385)
+WEEKLY_PROGRESS_LABEL = (1535, 725, 1670, 785)
+WEEKLY_CLOSE_POINT = (1845, 61)
+WEEKLY_COLUMNS = (588, 737, 888, 1036, 1186, 1334)
+WEEKLY_REWARD_Y = 503
+WEEKLY_REWARD_RADIUS = 52
+WEEKLY_PROGRESS_BAR_Y = 413
+WEEKLY_TIER_COUNT = 6
+WEEKLY_MAX_POINTS = 3000
+
+
+@dataclass(frozen=True)
+class WeeklySlots:
+    ready: tuple[tuple[int, tuple[int, int]], ...] = ()
+    done: frozenset[int] = frozenset()
+    reached: frozenset[int] = frozenset()
+
+
+def lobby_ready(view: FrameView) -> bool:
+    header = view.text(HEADER, scale=view.text_scale)
+    if TRAINING_PANEL_TITLE in header or HOTEL not in header:
+        return False
+    return "每周报酬" in view.text(WEEKLY_REWARD, scale=view.text_scale)
+
+
+def lobby_weekly_action(view: FrameView) -> HotelAction | None:
+    if not lobby_ready(view):
+        return None
+    return HotelAction("click", "大厅：打开每周报酬", WEEKLY_OPEN_POINT)
+
+
+def weekly_page(view: FrameView) -> bool:
+    title = _clean(view.text(WEEKLY_PAGE_TITLE, scale=view.text_scale))
+    progress = _clean(view.text(WEEKLY_PROGRESS_LABEL, scale=view.text_scale))
+    return title == "每周报酬" and "功绩进度" in progress
+
+
+def weekly_close_action(view: FrameView) -> HotelAction | None:
+    if not weekly_page(view):
+        return None
+    return HotelAction("click", "关闭每周报酬", WEEKLY_CLOSE_POINT)
+
+
+def weekly_slots(view: FrameView) -> WeeklySlots:
+    """Read the fixed six-tier 3000-point reward page.
+
+    A tier counts only when its progress strip is filled; a green check marks
+    a claimed tier, while both gold corners on an unclaimed reached tier mark
+    it ready to click.  Every threshold comes from the 1920x1080 reference.
+    """
+    frame = getattr(view, "frame", None)
+    if (
+        not isinstance(frame, np.ndarray)
+        or frame.shape[:2] != (1080, 1920)
+        or frame.ndim != 3
+    ):
+        return WeeklySlots()
+    ready: list[tuple[int, tuple[int, int]]] = []
+    done: set[int] = set()
+    reached: set[int] = set()
+    for index, x in enumerate(WEEKLY_COLUMNS, 1):
+        strip = frame[
+            WEEKLY_PROGRESS_BAR_Y - 7:WEEKLY_PROGRESS_BAR_Y + 7,
+            x + 35:x + 56,
+            :3,
+        ]
+        strip_gold = cv2.inRange(strip, (70, 130, 155), (173, 223, 242))
+        if cv2.countNonZero(strip_gold) < 210:
+            continue
+        reached.add(index)
+        cell = frame[
+            WEEKLY_REWARD_Y - 30:WEEKLY_REWARD_Y + 30,
+            x - 30:x + 30,
+            :3,
+        ].astype(np.int16)
+        b, g, r = cv2.split(cell)
+        green = (
+            (g > 156) & (g - r > 19) & (g - b > 70)
+        )
+        if int(green.sum()) > 250:
+            done.add(index)
+            continue
+        d = WEEKLY_REWARD_RADIUS + 5
+        corners = frame[
+            WEEKLY_REWARD_Y - d:WEEKLY_REWARD_Y + d,
+            x - d:x + d,
+            :3,
+        ]
+        gold = cv2.inRange(corners, (60, 159, 204), (255, 255, 255))
+        if (
+            cv2.countNonZero(gold[:18, :55]) > 40
+            and cv2.countNonZero(gold[-13:, -49:]) > 60
+        ):
+            ready.append((index, (x, WEEKLY_REWARD_Y)))
+    return WeeklySlots(tuple(ready), frozenset(done), frozenset(reached))
+
+
+PERKS_LOBBY_LABEL = (74, 189, 182, 225)
+PERKS_ENTER_POINT = (127, 210)
+PERKS_PAGE_TITLE = (101, 28, 230, 81)
+PERKS_CLOSE_POINT = (1845, 50)
+PERKS_NAME = (1500, 142, 1830, 200)
+PERKS_TAG = (1514, 199, 1625, 238)
+PERKS_EFFECT = (1378, 288, 1860, 405)
+PERKS_BUTTON = (1558, 959, 1700, 1011)
+PERKS_BALANCE = (1682, 23, 1760, 73)
+PERKS_PRICE = (1631, 911, 1708, 948)
+PERKS_ACTIVATE_POINT = (1628, 985)
+
+
+@dataclass(frozen=True)
+class PerkState:
+    name: str
+    effect: str
+    tag: str
+    button: str
+    balance: int | None
+    price: int | None
+    balance_raw: str = ""
+    price_raw: str = ""
+
+
+def _small_int(text: str) -> int | None:
+    cleaned = _clean(text)
+    if not re.fullmatch(r"[0-9]{1,5}", cleaned):
+        return None
+    return int(cleaned)
+
+
+def lobby_perks_action(view: FrameView) -> HotelAction | None:
+    if not lobby_ready(view):
+        return None
+    label = _clean(view.text(PERKS_LOBBY_LABEL, scale=view.text_scale))
+    if "会员特权" not in label:
+        return None
+    return HotelAction("click", "大厅：打开会员特权", PERKS_ENTER_POINT)
+
+
+def perks_page(view: FrameView) -> bool:
+    return _clean(view.text(PERKS_PAGE_TITLE, scale=view.text_scale)) == "会员特权"
+
+
+def perks_state(view: FrameView) -> PerkState | None:
+    if not perks_page(view):
+        return None
+    balance_raw = _clean(view.text(PERKS_BALANCE, scale=view.text_scale))
+    price_raw = _clean(view.text(PERKS_PRICE, scale=view.text_scale))
+    return PerkState(
+        name=_clean(view.text(PERKS_NAME, scale=view.text_scale)),
+        effect=_clean(view.text(PERKS_EFFECT, scale=view.text_scale)).rstrip("。."),
+        tag=_clean(view.text(PERKS_TAG, scale=view.text_scale)),
+        button=_clean(view.text(PERKS_BUTTON, scale=view.text_scale)),
+        balance=_small_int(balance_raw),
+        price=_small_int(price_raw),
+        balance_raw=balance_raw,
+        price_raw=price_raw,
+    )
+
+
+def perk_offer_action(view: FrameView) -> HotelAction | None:
+    state = perks_state(view)
+    if state is None:
+        return None
+    if (
+        state.tag != "可激活"
+        or state.button != "激活"
+        or not state.name
+        or not state.effect
+        or state.balance is None
+        or state.price is None
+        or state.price <= 0
+        or state.balance < state.price
+    ):
+        return None
+    return HotelAction(
+        "click",
+        f"会员特权：激活{state.name}（{state.price}印章）",
+        PERKS_ACTIVATE_POINT,
+    )
+
+
+def perk_activated(view: FrameView, item: PerkState) -> bool:
+    state = perks_state(view)
+    if state is None:
+        return False
+    return (
+        state.name == item.name
+        and state.tag == "已激活"
+        and state.balance == item.balance - item.price
+    )
+
+
+def perks_close_action(view: FrameView) -> HotelAction | None:
+    if not perks_page(view):
+        return None
+    return HotelAction("click", "关闭会员特权", PERKS_CLOSE_POINT)
+
+
+def perks_ring_target(view: FrameView) -> tuple[int, int] | None:
+    """Return the yellow membership node ring nearest the screen centre."""
+    frame = getattr(view, "frame", None)
+    if (
+        not isinstance(frame, np.ndarray)
+        or frame.shape[:2] != (1080, 1920)
+        or frame.ndim != 3
+    ):
+        return None
+    tree = frame[:, :1920, :3]
+    _b, _g, r = cv2.split(tree)
+    yellow = cv2.inRange(tree, (0, 204, 235), (215, 255, 255))
+    yellow[cv2.subtract(r, _b) <= 40] = 0
+    yellow[cv2.subtract(r, _g) >= 44] = 0
+    yellow = cv2.morphologyEx(
+        yellow, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8),
+    )
+    contours, hierarchy = cv2.findContours(
+        yellow, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE,
+    )
+    if hierarchy is None:
+        return None
+    points: list[tuple[int, int]] = []
+    for index, contour in enumerate(contours):
+        if hierarchy[0, index, 3] < 0:
+            continue
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (
+            65 <= w <= 155
+            and abs(w - h) <= 6
+            and .73 * w * h <= cv2.contourArea(contour) <= .83 * w * h
+        ):
+            continue
+        cx, cy = x + w // 2, y + h // 2
+        if (
+            (cx < 340 and cy > 920)
+            or (70 < cx < 160 and 270 < cy < 800)
+            or (cy < 110 and (cx < 240 or cx > 1550))
+        ):
+            continue
+        d = w // 3
+        if cy - d < 0 or cy + d > tree.shape[0] or cx - d < 0 or cx + d > tree.shape[1]:
+            continue
+        if (tree[cy - d:cy + d, cx - d:cx + d].max(axis=2) < 120).mean() > .6:
+            points.append((cx, cy))
+    if not points:
+        return None
+    return min(
+        points,
+        key=lambda point: (point[0] - 960) ** 2 + (point[1] - 540) ** 2,
+    )

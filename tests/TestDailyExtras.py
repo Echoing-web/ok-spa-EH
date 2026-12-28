@@ -356,12 +356,12 @@ class TestDailyExtrasRunner(unittest.TestCase):
     def test_slow_activity_loading_is_waited_out_without_repeating_or_closing_it(self):
         session, ocr, st, clock = self.slow_harness("activity_ready")
         runner = DailyExtrasRunner(session, reader=DailyExtrasReader(task=ocr),
-                                   stability_timeout=2.0, poll=.5, sections=["activity"],
+                                   stability_timeout=2.0, poll=.5, sections=["forecast"],
                                    report_unselected=False, clock=clock,
                                    navigation_timeout=20.0)
         report = runner.run()
         self.assertEqual(report.outcome, "completed", report.reason)
-        self.assertEqual(report.sections, {"activity": "claimed"})
+        self.assertEqual(report.sections, {"forecast": "claimed"})
         self.assertEqual(session.clicks, [(1116, 382), (640, 661)])
         self.assertEqual(session.clicks.count((1116, 382)), 1)
         self.assertEqual(session.keys.count("f1"), 1)
@@ -382,7 +382,7 @@ class TestDailyExtrasRunner(unittest.TestCase):
         self.assertEqual(session.keys, ["esc", "esc"])
         self.assertGreaterEqual(clock(), 5.0)
 
-    def _play_activity(self, labels, *, ledger=None, sections=("activity",)):
+    def _play_activity(self, labels, *, ledger=None, sections=("forecast",)):
         """Move only OCR labels in the normal activity and mail harness."""
         session, ocr, state = self.full_harness()
         clock = FakeClock()
@@ -400,7 +400,8 @@ class TestDailyExtrasRunner(unittest.TestCase):
         session.capture = capture
         runner = DailyExtrasRunner(session, reader=DailyExtrasReader(task=ocr),
                                    stability_timeout=1, poll=.25, clock=clock,
-                                   sections=sections, ledger=ledger or self.ledger)
+                                   sections=sections, ledger=ledger or self.ledger,
+                                   report_unselected=False)
         return runner.run(), session.clicks
 
     def test_moving_activity_target_requires_two_stable_frames(self):
@@ -449,8 +450,9 @@ class TestDailyExtrasRunner(unittest.TestCase):
         self.assertEqual(self.ledger.snapshot().archives, ())
 
         reopened = PendingChargeLedger(self.ledger.path)
-        report, clicks = self._play_activity(moved, ledger=reopened, sections=("activity", "mail"))
-        self.assertEqual(report.sections, {"activity": "blocked", "mail": "claimed"})
+        report, clicks = self._play_activity(moved, ledger=reopened,
+                                             sections=("forecast", "mail"))
+        self.assertEqual(report.sections, {"forecast": "blocked", "mail": "claimed"})
         self.assertEqual(clicks, [(942, 218), mail_ready_point(), (640, 661)])
         self.assertEqual([p["kind"] for p in reopened.snapshot().pending], ["daily_activity"])
 
@@ -475,7 +477,7 @@ class TestDailyExtrasRunner(unittest.TestCase):
             [("已领取", 852), ("已签到", 985)],
         ]
         report, clicks = self._play_activity(lambda n: pages[n])
-        self.assertEqual(report.sections["activity"], "claimed")
+        self.assertEqual(report.sections["forecast"], "claimed")
         self.assertEqual(clicks, [(850, 382), (986, 382)])
         self.assertEqual(self.ledger.snapshot().confirmed_count("daily_activity"), 2)
 
@@ -512,7 +514,7 @@ class TestDailyExtrasRunner(unittest.TestCase):
         clock = FakeClock()
         session.sleep = clock.sleep
         report = DailyExtrasRunner(session, reader=DailyExtrasReader(task=ocr), clock=clock,
-                                   sections=["activity"], ledger=self.ledger).run()
+                                   sections=["forecast"], ledger=self.ledger).run()
         self.assertEqual(at_dismissal, [1])
         self.assertEqual(session.clicks, [(1116, 382), (640, 661)])
         self.assertEqual(report.outcome, "completed")
@@ -531,7 +533,7 @@ class TestDailyExtrasRunner(unittest.TestCase):
             return [("已领取", 1116), ("已领取", 852)]
 
         report, clicks = self._play_activity(pages)
-        self.assertEqual(report.sections["activity"], "claimed")
+        self.assertEqual(report.sections["forecast"], "claimed")
         self.assertEqual(clicks, [(1116, 382), (640, 661), (852, 382)])
         self.assertEqual(self.ledger.snapshot().confirmed_count("daily_activity"), 2)
 
@@ -539,11 +541,12 @@ class TestDailyExtrasRunner(unittest.TestCase):
         session, ocr, _ = self.full_harness()
         report = DailyExtrasRunner(session, reader=DailyExtrasReader(task=ocr),
                                    stability_timeout=.05, poll=.001,
-                                   sections=["activity", "mail"]).run()
+                                   sections=["forecast", "mail"],
+                                   report_unselected=False).run()
         self.assertEqual(report.outcome, "completed", report.reason)
         self.assertTrue(report.claim_confirmed)
         self.assertTrue(report.returned_home)
-        self.assertEqual(report.sections, {"activity": "claimed", "mail": "claimed"})
+        self.assertEqual(report.sections, {"forecast": "claimed", "mail": "claimed"})
         ready_point = mail_ready_point()
         self.assertEqual(session.clicks,
                          [(1116, 382), (640, 661), (942, 218), ready_point, (640, 661)])
@@ -557,31 +560,32 @@ class TestDailyExtrasRunner(unittest.TestCase):
         session.press("esc")
         report = DailyExtrasRunner(session, reader=DailyExtrasReader(task=ocr),
                                    stability_timeout=.05, poll=.001,
-                                   sections=["activity"], report_unselected=False).run()
+                                   sections=["forecast"], report_unselected=False).run()
         self.assertEqual(report.outcome, "completed", report.reason)
-        self.assertEqual(report.sections, {"activity": "claimed"})
+        self.assertEqual(report.sections, {"forecast": "claimed"})
         self.assertEqual(session.clicks,
                          [(200, 400), (1116, 382), (640, 661)])
         self.assertNotIn("f1", session.keys)
 
-    def test_failed_activity_does_not_stop_mail(self):
+    def test_failed_forecast_does_not_stop_mail(self):
         session, ocr, _ = self.full_harness()
         # Begin with mail only so a failed activity probe never leaves an
         # ambiguous page that mail could mistake for its own.  We patch the
         # activity opener to fail before sending any input.
         runner = DailyExtrasRunner(session, reader=DailyExtrasReader(task=ocr),
                                    stability_timeout=.05, poll=.001,
-                                   sections=["activity", "mail"])
+                                   sections=["forecast", "mail"],
+                                   report_unselected=False)
 
         def fail_activity():
             raise RewardsError("activity page was not confirmed")
 
-        runner._activity = fail_activity
+        runner._forecast = fail_activity
         report = runner.run()
         self.assertEqual(report.outcome, "partial")
         self.assertTrue(report.claim_confirmed)
-        self.assertEqual(report.sections, {"activity": "failed", "mail": "claimed"})
-        self.assertIn("activity: activity page was not confirmed", report.reason)
+        self.assertEqual(report.sections, {"forecast": "failed", "mail": "claimed"})
+        self.assertIn("forecast: activity page was not confirmed", report.reason)
         self.assertTrue(report.returned_home)
 
     def test_ambiguous_activity_menu_entry_stops_without_a_claim(self):
@@ -593,7 +597,7 @@ class TestDailyExtrasRunner(unittest.TestCase):
         session = FakeSession(menu())
         session.sleep = clock.sleep
         report = DailyExtrasRunner(session, reader=DailyExtrasReader(task=StateOcr(state)),
-                                   stability_timeout=.05, poll=.001, sections=["activity"],
+                                   stability_timeout=.05, poll=.001, sections=["forecast"],
                                    clock=clock).run()
         self.assertEqual(report.outcome, "failed")
         self.assertFalse(report.claim_confirmed)
@@ -613,11 +617,11 @@ class TestDailyExtrasRunner(unittest.TestCase):
 
         session.click = stop_after_claim
         report = DailyExtrasRunner(session, reader=DailyExtrasReader(task=ocr),
-                                   stability_timeout=.05, poll=.001, sections=["activity"],
+                                   stability_timeout=.05, poll=.001, sections=["forecast"],
                                    ).run()
         self.assertEqual(report.outcome, "stopped")
         self.assertFalse(report.claim_confirmed)
-        self.assertEqual(report.sections.get("activity"), "stopped")
+        self.assertEqual(report.sections.get("forecast"), "stopped")
         self.assertEqual(session.clicks.count((1116, 382)), 1)
 
 
@@ -644,19 +648,28 @@ class TestDailyExtrasAggregation(unittest.TestCase):
 
     def test_opt_in_defaults_false_validate_bool_and_independent_switches(self):
         task = self.make_task()
-        for key in ("Claim Activity Rewards", "Claim Mail Rewards"):
+        for key in ("Claim Mail Rewards", "Claim Reputation Rewards",
+                    "Claim Achievement Rewards", "Claim Sign-in Rewards",
+                    "Claim Fourteen-day Forecast", "Claim Activity Rewards"):
             self.assertIs(task.default_config[key], False)
             self.assertIn(key, task.config_description)
             self.assertIsNone(task.validate_config(key, True))
             self.assertIsNotNone(task.validate_config(key, "yes"))
-        task.config.update({"Claim Activity Rewards": True, "Claim Mail Rewards": True})
-        self.assertEqual(task._extra_sections(), ["activity", "mail"])
+        # The monthly card is the one new extras step enabled by default.
+        self.assertIs(task.default_config["Claim Monthly Card"], True)
+        self.assertEqual(task._extra_sections(), ["monthly"])
+        task.config.update({"Claim Sign-in Rewards": True,
+                            "Claim Fourteen-day Forecast": True,
+                            "Claim Mail Rewards": True})
+        self.assertEqual(task._extra_sections(),
+                         ["monthly", "signin", "forecast", "mail"])
         # The legacy master was migrated once.  After migration it is inert:
         # the individually visible switches alone decide what runs.
         task.config["Claim Daily Rewards"] = False
-        self.assertEqual(task._extra_sections(), ["activity", "mail"])
-        task.config["Claim Mail Rewards"] = False
-        self.assertEqual(task._extra_sections(), ["activity"])
+        self.assertEqual(task._extra_sections(),
+                         ["monthly", "signin", "forecast", "mail"])
+        task.config["Claim Fourteen-day Forecast"] = False
+        self.assertEqual(task._extra_sections(), ["monthly", "signin", "mail"])
         task.config["Claim Daily Rewards"] = True
 
     def test_extras_run_after_rewards_and_aggregate_completion(self):
@@ -681,30 +694,37 @@ class TestDailyExtrasAggregation(unittest.TestCase):
                           sections={name: "nothing_ready"})
             for name in ("roam", "pass", "plan")
         ]
-        extras = RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
-                               sections={"mail": "claimed"})
+        extras = [
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=False,
+                          sections={"monthly": "not_present"}),
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
+                          sections={"mail": "claimed"}),
+        ]
         with patch.object(AutoDailyTask.__mro__[1], "run", side_effect=lambda: fake_estate()), \
                 patch("src.tasks.AutoDailyTask.DailyRewardsRunner") as rewards_runner, \
                 patch("src.tasks.AutoDailyTask.DailyExtrasRunner") as extras_runner, \
                 patch("src.tasks.AutoDailyTask.record_event"), \
                 patch("src.tasks.AutoDailyTask.record_diagnostic"):
             rewards_runner.return_value.run.side_effect = rewards
-            extras_runner.return_value.run.return_value = extras
+            extras_runner.return_value.run.side_effect = extras
             self.assertTrue(task.run())
         self.assertEqual([call.kwargs["sections"] for call in rewards_runner.call_args_list],
                          [["roam"], ["pass"], ["plan"]])
-        self.assertEqual(extras_runner.call_args.kwargs["sections"], ["mail"])
+        self.assertEqual([call.kwargs["sections"]
+                          for call in extras_runner.call_args_list],
+                         [["monthly"], ["mail"]])
         report = self.saved_report()
         self.assertEqual(report["status"], "completed")
         self.assertEqual([m["module"] for m in report["modules"]],
-                         ["city_estate", "daily_rewards", "daily_rewards",
+                         ["daily_extras", "city_estate", "daily_rewards", "daily_rewards",
                           "daily_rewards", "daily_extras"])
         self.assertEqual(report["modules"][-1]["outcome"], "mail=claimed")
 
     def test_failed_rewards_do_not_skip_extras(self):
         task = self.make_task()
         task.config["Read Only (No Claim)"] = False
-        task.config["Claim Activity Rewards"] = True
+        task.config["Claim Monthly Card"] = False
+        task.config["Claim Sign-in Rewards"] = True
         from src.estate import EstateRun
 
         def fake_estate():
@@ -721,7 +741,7 @@ class TestDailyExtrasAggregation(unittest.TestCase):
             sections={"roam": "failed", "pass": "failed", "plan": "failed"},
             reason="roam: Expected page was not confirmed; stopped without input.")
         extras = RewardsReport(outcome="completed", returned_home=True,
-                               claim_confirmed=True, sections={"activity": "claimed"})
+                               claim_confirmed=True, sections={"signin": "claimed"})
         with patch.object(AutoDailyTask.__mro__[1], "run", side_effect=lambda: fake_estate()), \
                 patch("src.tasks.AutoDailyTask.DailyRewardsRunner") as rewards_runner, \
                 patch("src.tasks.AutoDailyTask.DailyExtrasRunner") as extras_runner, \
@@ -731,7 +751,7 @@ class TestDailyExtrasAggregation(unittest.TestCase):
             extras_runner.return_value.run.return_value = extras
             self.assertFalse(task.run())
         extras_runner.assert_called_once()
-        self.assertEqual(extras_runner.call_args.kwargs["sections"], ["activity"])
+        self.assertEqual(extras_runner.call_args.kwargs["sections"], ["signin"])
         saved = self.saved_report()
         self.assertEqual(saved["status"], "failed")
         self.assertEqual([m["module"] for m in saved["modules"]],
@@ -741,13 +761,13 @@ class TestDailyExtrasAggregation(unittest.TestCase):
                          ["completed", "failed", "failed", "failed", "completed"])
         self.assertEqual([m["steps"] for m in saved["modules"][1:4]],
                          [{"roam": "failed"}, {"pass": "failed"}, {"plan": "failed"}])
-        self.assertEqual(saved["modules"][-1]["steps"], {"activity": "completed"})
-        self.assertIn(
-            "City Estate income=completed; Partner gifts=skipped; Roam rewards=failed; "
-            "Detective Pass rewards=failed; Stage Plan rewards=failed; "
-            "Activity page claims=completed;",
-            saved["message"],
-        )
+        self.assertEqual(saved["modules"][-1]["steps"], {"signin": "completed"})
+        for fragment in (
+            "City Estate income=completed;",
+            "Roam rewards=failed; Detective Pass rewards=failed; Stage Plan rewards=failed;",
+            "Opening sign-in rewards=completed;",
+        ):
+            self.assertIn(fragment, saved["message"])
         self.assertNotIn("Skipped remaining daily steps", saved["message"])
 
 

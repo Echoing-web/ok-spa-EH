@@ -1,6 +1,6 @@
 """Native-frame evidence gate for the street hunt task.
 
-The shipped calibration ships only upstream *cropped* 1920x1080 glyph/combat
+The shipped calibration ships only *cropped* 1920x1080 glyph/combat
 templates.  No native full-frame 16:9 game capture has been collected yet, so
 every profile must stay ``verified: false`` and the task must refuse to start
 (no input at all) on 2304x1296, 1920x1080 and 1280x720 alike in packaged

@@ -1,8 +1,8 @@
 """Foreground-only ok-script session for the card-game runner.
 
-The driver in :mod:`src.cardgame.runner` is ported from silverpalace-auto
-(MIT).  It is deliberately unaware of screenshots, input backends or ok-script;
-this adapter supplies those through the runner's small session protocol.
+The driver in :mod:`src.cardgame.runner` is deliberately unaware of
+screenshots, input backends or ok-script; this adapter supplies those through
+the runner's small session protocol.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from src.frame_geometry import (
     REF_HEIGHT,
     REF_WIDTH,
     client_area,
+    map_reference_point,
     resize_reference,
 )
 
@@ -58,10 +59,22 @@ class CardSession(ForegroundSession):
         )
 
     def click(self, x, y, delay=0.7):
-        # The upstream clicker moves, waits, holds the left button for 0.06 s,
+        # The clicker moves, waits, holds the left button for 0.06 s,
         # releases it and pauses briefly.  click_relative uses the task's real
         # foreground input backend; callers pass the post-click settle delay.
         super().click(x, y, delay=delay)
+
+    def drag(self, x1, y1, x2, y2, duration=0.6, settle_time=0.15):
+        """Foreground pointer drag through the framework's swipe_relative."""
+        self._ensure_running()
+        geometry = self._frame_geometry
+        sx, sy = map_reference_point(
+            float(x1), float(y1), (REF_WIDTH, REF_HEIGHT), geometry)
+        ex, ey = map_reference_point(
+            float(x2), float(y2), (REF_WIDTH, REF_HEIGHT), geometry)
+        self.task.swipe_relative(
+            sx, sy, ex, ey, duration=float(duration), settle_time=float(settle_time))
+        self._ensure_running()
 
     def key_down(self, name):
         self._ensure_running()

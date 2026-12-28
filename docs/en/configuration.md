@@ -17,7 +17,7 @@ The **task log overlay** is configured under **Settings → Log Overlay → Show
 
 Background trigger tasks each have their own switch. Once turned off, a trigger stays off and does not turn back on just because the executor is still running.
 
-The **Key Bindings** page in the sidebar changes the in-game keys sent by built-in automation: Interact (`F` by default), Open training (`F2`), Back (`Esc`), Walk (`W`), training-combat Dodge (`Shift`), Ultimate (`Q`), Skill (`E`), and Advance story (`Space`). A saved change applies to the next key press without restarting. Two actions cannot share a key, and `F9` is ok-script's Start/Stop hotkey and cannot be bound. This changes what built-in automation sends, not the game's own key settings; Auto Battle's dodge key and lock button use defaults from its task configuration (left `Shift` and middle mouse, not shown on the Tasks page), and redemption-code typing keeps its own settings, while the hand-brewing Space action in Coffee Workshop and the resolve prompt's Space key remain fixed. Bindings are stored in `configs/keybindings.json`; if the file is damaged, the original is backed up and the defaults are used temporarily until you save from the page again.
+The **Key Bindings** page in the sidebar changes the in-game keys sent by built-in automation: Interact (`F` by default), Open training (`F2`), Back (`Esc`), Walk (`W`), training-combat Dodge (`Shift`), Ultimate (`Q`), Skill (`E`), and Advance story (`Space`). A saved change applies to the next key press without restarting. Two actions cannot share a key, and `F9` is ok-script's Start/Stop hotkey and cannot be bound. This changes what built-in automation sends, not the game's own key settings; Auto Battle's dodge key, skill keys and lock button use defaults from its task configuration (left `Shift`, E/Q and middle mouse, not shown on the Tasks page), and redemption-code typing keeps its own settings, while the hand-brewing Space action in Coffee Workshop and the resolve prompt's Space key remain fixed. Bindings are stored in `configs/keybindings.json`; if the file is damaged, the original is backed up and the defaults are used temporarily until you save from the page again.
 
 ## Game Launch and Path {#game-launch-and-path}
 
@@ -25,7 +25,7 @@ Open **Settings → Game Launch** to adjust how the game is started.
 
 ### Game Path
 
-Automatic detection supports both the CN (`SilverPalaceLauncherCN.exe`) and Global (`SilverPalaceLauncherGlobal.exe`) official launchers. If the launcher still cannot be detected, enter the official launcher (`Launcher.exe`), the launcher installation folder, or the game folder here.
+Automatic detection supports the CN (`SilverPalaceLauncherCN.exe`), Bilibili CN (`SilverPalaceLauncherBilibili.exe`) and Global (`SilverPalaceLauncherGlobal.exe`) official launchers. If the launcher still cannot be detected, enter the official launcher (`Launcher.exe`), the launcher installation folder, or the game folder here. The **Game channel** choice on the **Accounts** sidebar page can restrict launching to the matching installation: Auto applies no filter, Official CN tolerates a legacy folder without SDK markers, Bilibili CN and Global require positive channel evidence, and a mismatching path or conflicting evidence for multiple channels refuses to launch. See [Accounts and server settings](accounts.md).
 
 Every autodetected or manually configured launcher is verified for a valid Windows Authenticode signature and the official publisher and product identity before use. If the first candidate from the environment, registry, default install folders, or a running process fails verification, ok-spa reports the error and stops launching instead of silently falling back to another unverified candidate. This check applies to the launcher, not to the game process.
 
@@ -43,6 +43,20 @@ This option is on by default. When the app first sees a usable game window, or t
 
 Opening ok-spa or toggling the main switch in the top-right corner never starts the game or brings its window forward. The game is brought to the foreground only after a manual task has started and is ready to run.
 
+## Game language and partial English screens {#game-language}
+
+Choose the game screen language under **Settings → Game Language → Game Interface Language**. The default is `Auto`:
+
+- **Auto (default)**: keeps the existing Simplified Chinese recognition behavior and translates OCR words recognized in the built-in English vocabulary into the existing canonical Simplified Chinese terms. It does not enable extra recognition paths that require English templates.
+- **Simplified Chinese**: disables English OCR translation and uses the original Simplified Chinese flow only.
+- **English**: in addition to the vocabulary translation, enables the covered English OCR fallbacks (affecting screen-text recognition and clicks that the existing state machine confirms only). It never changes the game language or game settings and never reads account information.
+
+The high-frequency paths currently covered for English OCR include: login prompts such as `CLICK TO START`, the map place-detail Fast Travel / Go / Confirm buttons, training entry and category/dungeon cards with their Go button plus the Major Case Review tab and titles, the daily reward pages and menus for Agenda / City Roaming / Stage Plan / Detective Pass, story Skip / Story Summary / Continue Watching, generic Confirm / Cancel / reward prompts, and blocking dialogs (mode switch and login reward claim). Clicks still use the shared click wrapper and standard hover → recheck → hold → settle timing, must pass the input guards, and are confirmed by reading the next frame; uncertain screens are never clicked blindly.
+
+**Extra English OCR terms**: `Extra English OCR Terms` accepts one `English text = Simplified Chinese canonical text` mapping per line (also `=>` and `->`). These mappings are merged after the built-in vocabulary and are useful for uncalibrated English prompts.
+
+**Conservative areas that still need calibrated English templates**: real 16:9 English screenshot templates are not supplied yet (the agreed directory is `assets/game_en/<area>/`). Flows that still rely on Simplified Chinese templates — training difficulty rows, battle HUD, result/reward popups, daily reward Claim buttons, activity navigation (Coffee Workshop / Redvine entrances), Hilbert Hotel, bounties, Coffee, Card Game and similar — stop conservatively when English is explicitly selected and the matching English template is absent: activity navigation and similar flows report a Chinese message saying the English template is missing, while the other flows neither click nor guess when the template misses or cannot confirm the target. Auto mode does not enable these extra fallbacks and preserves the default Simplified Chinese behavior. English templates must be calibrated from real 16:9 English game captures; never substitute 16:10 or stretched samples.
+
 ## Display and input
 
 ### Resolution and aspect ratio
@@ -56,11 +70,11 @@ Task templates are calibrated mainly for **16:9**. A common resolution such as 1
 ok-spa reads task progress from screen recognition and uses real foreground mouse and keyboard input through `Pynput` (falling back to `PyDirect`) by default. Testing showed that `PostMessage` can send only some keyboard messages and ordinary clicks, cannot switch Auto Training's category tabs, and breaks Auto Battle, so it is no longer the default interaction method.
 
 - Keep the game window displayed normally and in the foreground while a task runs; do not minimize or cover it with other windows, and do not operate the game mouse or keyboard manually at the same time.
-- Auto Battle, including its resolve and dodge prompt options, requires real foreground input; it waits or pauses actions when the game is not in the foreground.
+- Auto Battle, including its resolve/dodge prompt options and E/Q skill assistance, requires real foreground input; it waits or pauses actions when the game is not in the foreground.
 - Do not run the app or game in a low-privilege child process, Windows Sandbox, or a session without an interactive desktop. Screen capture or input may not work there.
 - If frames stop updating, first check whether the game is minimized, fully covered by another window, or running with insufficient permissions.
 
-Auto Battle's combat assistance, including its resolve and dodge prompts, also requires the matching assistance options enabled in the game. See [Combat Assistance](tasks.md#combat-assistance).
+Auto Battle's combat assistance, including its resolve/dodge prompts and E/Q skill assistance, also requires the matching assistance options enabled in the game. See [Combat Assistance](tasks.md#combat-assistance).
 
 #### Experimental: cursor-synchronised background clicks (CursorSyncBackground)
 
@@ -144,15 +158,72 @@ Task settings and grouped settings sections show Reset only after their values d
 
 Field explanations in task settings and global settings take no space in the form by default. A small question-mark icon appears beside each field heading (and beside checkbox options); only hovering that icon opens the interactive explanation card. Buttons, inputs, combo boxes, switches, rows, and every other control never open that card; some keep a native tooltip that does not intercept clicks. The card opens above the question mark and is horizontally centered on its center axis, as a complete rounded surface without a pointer triangle; when there is not enough room above, it flips below while staying inside the screen. Each card explains its own field and available choices; different settings in the same section do not share one generic explanation. On the Daily Tasks page, the selected step's introduction stays visible below the title, while training-setting explanations use the same question-mark icons. The left navigation and task list do not use hover cards: navigation keeps its native tooltips. Manual task names and introductions stay visible inline in smaller text beneath the name, and hovering the name, introduction, or task icon shows no text popup at all.
 
+## Game Audio (background mute and prompt observation) {#game-sound}
+
+The **Background mute** and **Observe resolve and dodge prompts** switches on the sidebar **Game Audio** page are both off by default. Choices are written atomically to `configs/sound/settings.json`; a damaged file is first backed up as `.corrupt-<time>.json` and both switches fall back to off. The page only reads the local game window state and calls local Windows audio APIs; it sends no game keyboard or mouse input and does not change task decisions.
+
+- **Background mute**: when enabled, only while the game window is not in the foreground, Windows CoreAudio lowers only active render audio sessions belonging to the game process (PID). Other applications and shared multi-process sessions are never touched; sessions that were already muted or that the user unmuted are not overridden or muted again. Returning to the game, turning the switch off, closing the page, or exiting the app restores the original sound state of sessions changed by this page. When an audio session is unavailable, permissions are missing, or a call fails, sound is left as-is and the status line shows messages such as "background mute unavailable", "failed to mute audio session", or "failed to restore audio session; retrying later"; device switches and process changes retry restoration. When the game window PID or foreground state cannot be read, muting is treated as unavailable and nothing is muted.
+- **Prompt observation (observation only)**: off by default and requires background mute to be turned off first. When enabled, WASAPI Process Loopback captures only the game process's audio and aligns it with the resolve/dodge prompts visually detected by Auto Battle. Only spectral features and statistics are saved locally in `configs/sound/combat_audio.json` (no raw recordings, PID, or timestamps; no audio files; no uploads). Each class first collects 20 training samples, then verifies at least 50 each with at least 300 no-prompt controls; validation shows as passed only when both classes reach ≥98% precision and ≥95% recall and the control false-positive rate is ≤1%. Before that threshold no judgment is exposed; even after passing it remains local statistics only (`hint` is read-only) and **never sends keys or changes any task decision**. If the audio device/permission is unavailable or capture ends early, observation stops and shows "game audio unavailable" without restart loops; toggling the switch or changing the game window allows a retry. **Clear sound samples** asks for confirmation, stops observation, deletes the sample file, and turns observation off.
+- Both switches currently have offline mock and synthetic-signal tests only; they have not been accepted end to end on a live game audio device. Without an audio device or permission they degrade safely with the on-page notice and never crash or affect other tasks.
+
 ## Notification channels
 
 The Notification page groups delivery providers into separate cards: system tray, Bark, Discord, Telegram, WeCom, QQ Bot, PushPlus, SMTP email, and the unstable QQ / WeChat desktop clients. Each channel keeps its own master switch, and its detail fields appear only after it is enabled. Grouping changes only the presentation; configuration keys and delivery behavior stay the same.
 
 ## Scheduled runs {#scheduled-runs}
 
-The **Scheduled** page in the sidebar is provided by ok-script and uses Windows Task Scheduler to launch ok-spa and run the selected one-time task at a chosen time, even when the app is not open. City Estate Income, Daily Automation (the hidden engine behind Daily Tasks; Auto Training is also available), Auto Training, Redvine Card Game, and Coffee Workshop can currently be scheduled. Auto Redeem Codes and background trigger tasks do not appear in the schedule picker.
+The **Scheduled** page in the sidebar is provided by ok-script and uses Windows Task Scheduler to launch ok-spa and run the selected one-time task at a chosen time, even when the app is not open. City Estate Income, Daily Tasks (the hidden Daily Automation engine; Auto Training is also available), Auto Training, Redvine Card Game, Coffee Workshop, Coffee Idle Cleanup, Hilbert Hotel, Auto Bounty, Auto Street Hunt, Task Profiles, Daily Assistance, Inspection Report (Read-Only), Daily Newspaper and Trade Port Exchange can currently be scheduled. Auto Redeem Codes and background trigger tasks do not appear in the schedule picker. Auto Street Hunt, Hilbert Hotel and similar tasks remain subject to their own live-verification or source-dev-build limits.
 
-A schedule can run daily, weekly, monthly, once, or at a custom interval, with a start time, timeout, custom period, and an option to exit the app after the task finishes. Scheduled runs use the same task settings and foreground requirements as manual runs: keep the game window visible and operable while the task runs. If the game needs to be launched automatically, configure game startup in the task settings first. ok-spa does not retry failed runs or catch up on missed schedules after game updates, network issues, or OCR changes; pending Auto Training charge records or a damaged record also block training under the normal rules until you verify and archive them. Scheduling is available only on Windows; edit or delete schedules on the same page.
+Creating or modifying a schedule captures that task's relevant whitelisted settings (for example coffee mode, claim limit and reserve; Redvine runs, mode and claims; daily plan and queue; training dungeon and budget; hotel reward and budget; and Bounty Scope) in `configs/schedule_snapshots.json` and appends `--schedule-snapshot <token>` to the generated Windows scheduled-task command. When it fires, the run applies the snapshot as an ephemeral override without writing it back, so the original configuration stays unchanged after exit. If the snapshot is missing, damaged, belongs to another task, contains unknown keys or fails validation, the run fails closed with exit code `1` instead of using the current configuration. Deleting the schedule removes its snapshot. Older schedules created without a snapshot token keep the original `-t ... -e` behaviour and use the currently saved task settings.
+
+A schedule can run daily, weekly, monthly, once, or at a custom interval, with a start time, timeout, custom period, and an option to exit the app after the task finishes. Scheduled runs use the same resource authorization, foreground requirements and pending-charge ledger rules as manual runs: keep the game window visible and operable while the task runs. If the game needs to be launched automatically, configure game startup in the task settings first. Schedules run one round through the windowless one-shot command-line lifecycle; overrides never relax claim authorization and never clear, rewrite or bypass the pending-charge ledger. Pending Auto Training charge records or a damaged ledger still block training under the normal rules until you verify and archive them. ok-spa does not retry failed runs or catch up on missed schedules after game updates, network issues, or OCR changes. Scheduling is available only on Windows; edit or delete schedules on the same page.
+
+## Command line and butler options {#cli}
+
+`main.py` keeps ok-script's normal launch arguments: without extended options, `-t <n> -e` and similar arguments still use the original GUI path. When any extended option below is present, it enters the windowless one-shot command-line (butler) flow: resolve the task, inspect configuration read-only, build ephemeral overrides and run the task once through ok-script's headless lifecycle, after which the process exits.
+
+### Task selection
+
+Exactly one of `-t/--task`, `--daily` or `--coffee` is required. `-t` accepts the 1-based registered one-time task index, a full `module.Class`, a unique class name or an alias such as `daily`, `training`, `estate`, `redvine`/`cardgame`, `coffee`, `coffee_idle`, `hotel`, `bounty`, `street`, `profile`/`queue`, `inspect`, `newspaper`, `tradeport`, `assist` or `redeem`. An out-of-range index, ambiguous class name or unknown task is refused with exit code `2`.
+
+### Common options
+
+| Option | Meaning |
+| --- | --- |
+| `-e`, `--exit` | After the task finishes, exits the game and app using ok-script's `-e` behaviour; the plain GUI path is unchanged |
+| `-h`, `--headless` | Explicitly runs without the main window. The extended CLI already uses the one-shot headless lifecycle; this flag also satisfies the early-exit requirement for `--dispatch` / `--close-game` |
+| `-r`, `--resize WIDTHxHEIGHT` | Validates the format and passes ok-script's window-size argument through, resizing the game client area after launch (for example `1920x1080`) |
+| `--check-config` | Read-only check of task mapping, saved configuration JSON, defaults and overrides, an optional schedule snapshot and the pending-charge ledger. It starts no task, creates no missing configuration file, does not rewrite or back up a damaged file, and does not modify the ledger |
+| `--schedule-snapshot TOKEN` | Used by schedules: loads the matching snapshot as an ephemeral override for this run. A missing token, damaged file, task mismatch or failed validation exits with code `1` (fails closed without running the task) |
+
+### Override options
+
+Every override applies only to the in-process configuration dictionary passed to the task for this run, and the original configuration object is restored afterwards. Nothing is written to `<TaskId>.json`, nothing clears or bypasses the pending-charge ledger, and no claim or authorization check is relaxed. The task's own `validate_config` still validates the final effective values; unsupported combinations are refused with exit code `2`.
+
+| Option | Tasks and mapping |
+| --- | --- |
+| `--budget N`, `--coffee-budget N` | Mutually exclusive. Coffee Workshop (`--coffee` or `-t coffee`): `0–99`, mapped to `Reward Claim Limit`; Auto Training: `0–480`, mapped to `Training Total Stamina Budget`, where `0` skips the task with exit code `0` without starting the runtime or spending stamina; Daily Tasks (`--daily`): `0–480`, mapped to `Training Total Stamina Budget`, where `0` also turns `Run Auto Training` off and disables the built-in training row and any `task:AutoTrainingTask` queue row without changing read-only or claim authorization; Redvine Card Game: `0–99`, mapped to `Reward Claim Limit` (confirmed claims, 5 travel passes each) without changing `Claim Rewards` or advice mode; Hilbert Hotel: only `0/60/120/240`, with `60/120/240` setting `Stamina Budget` and `0` setting `Stamina Budget=60` plus `Final Reward=Decline (Free)`; any other task refuses `--budget` |
+| `--coffee-mode daily\|fast\|peak` | Coffee Workshop only; maps to `Mode` as `Daily`/`Fast`/`Peak` |
+| `--coffee-rounds N` | Coffee Workshop only; `1–99`, mapped to `Max Runs`; when the effective `Reward Claim Limit` is 0 (no claiming) the maximum is `15` |
+| `--no-shop` | Redvine Card Game only; sets `Shop Enabled=False` and `Refresh Shop=False` without changing `Claim Rewards` |
+| `--dispatch` | Daily Tasks only and requires `-e` or `--headless`; turns `Run Estate Assistance` on and enables the built-in estate assistance row in the daily queue; refuses if the queue cannot be parsed |
+| `--close-game` | Daily Tasks only and requires `-e` or `--headless`; turns `Close Game After Daily Tasks` on |
+
+### Exit codes
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The task succeeded, a standalone training run with budget `0` was skipped, or `--check-config` passed |
+| `1` | The task failed, was stopped or raised an error; a configuration JSON was damaged or failed validation; a schedule snapshot was missing, damaged or mismatched; the pending ledger blocked the run or was damaged; or the daily queue could not be parsed |
+| `2` | Missing, conflicting or malformed arguments, an unknown or ambiguous task, an unsupported option combination, or another ok-spa instance from the same project is already running (concurrent start is refused; the existing instance is never terminated) |
+
+The read-only pending-ledger result in `--check-config` is an early diagnostic: a damaged ledger or a pending record matching the spend group this run could use is reported as an error with code `1`; read-only previews or tasks that will not actually spend or claim are not blocked by unrelated pending records, but a damaged ledger always fails closed.
+
+```powershell
+.\.venv\Scripts\python.exe main.py --daily --check-config --budget 60 --dispatch -e
+.\.venv\Scripts\python.exe main.py --coffee --budget 5 --coffee-mode fast --coffee-rounds 3 -e
+.\.venv\Scripts\python.exe main.py -t hotel --budget 0 -e
+```
 
 ## Screenshot and notification privacy mask
 
@@ -213,15 +284,19 @@ App and task settings are stored as JSON under `configs/`. Writes go to a tempor
 | --- | --- |
 | `configs/` | App settings, task switches, progress, and related data |
 | `configs/keybindings.json` | In-game keys sent by built-in automation, editable on the **Key Bindings** page |
+| `configs/sound/settings.json` | Background mute and prompt observation switches from the **Game Audio** page (both off by default); damaged files are backed up and treated as off |
+| `configs/sound/combat_audio.json` | Local spectral features and statistics for sound prompts (no recordings, PID, or timestamps); clearable from the page |
 | `configs/recovery/` | Pending and archived charge records shared by Auto Training, Coffee, Redvine and the Daily claim steps; when damaged, `pending_charges.corrupt.json` is kept alongside it. See [Pending charge records](daily.md#pending-charges) |
+| `configs/workshop/` | Workshop login token (written only after `OK_SPA_WORKSHOP_URL` is configured and you sign in; encrypted with current-user DPAPI on Windows and a 0600 file elsewhere; no passwords stored; cleared on sign-out or invalid token). See [Workshop](workshop.md) |
 | `ok_templates/` | Template images, annotations, and template groups |
 | `reports/daily/` | Daily Tasks run reports, including the training result when that step is enabled and actually runs; the 30 most recent are kept |
 | `reports/daily/diagnostics/` | Privacy-masked diagnostic pictures (PNG) and same-name descriptions (JSON) that daily rewards, optional sections, or Auto Training try to save when they fail; see [Run reports](daily.md#run-reports) |
 | `reports/training/` | Standalone Auto Training reports, keeping the 30 most recent |
 | `reports/run_stats/` | The local run log `runs.json` read by the sidebar **Run Stats** page (one summary per one-time task run), plus the exported `runs-<time>.csv`; see [Run stats](tasks.md#run-stats) |
+| `reports/gacha/` | Per-account local records `records_<uid>.json` read by the sidebar **Gacha Analysis** page (contains UID and personal play data; incomplete pools are kept in the `partial` field), removable from the page |
 | `screenshots/` | Diagnostic screenshots saved when a task stops or needs manual review, if any; `screenshots/error/` holds annotated pictures and same-name JSON sidecars from failures, partial completions, and blocked tasks |
 | `logs/` | Run logs, diagnostic records (`ok-spa-diagnostics.jsonl`, `ok-spa-events.jsonl`), and development diagnostics |
 
-Most claiming tasks write no claim record that persists across runs under `configs/`. If a run reports an [unconfirmed claim](estate.md#claim-unconfirmed), check the balance and rewards in the game before deciding to run again. Auto Training, Coffee, Redvine and the Daily page's Roam reward, Pass reward, Stage Plan reward, Activity claims, Mail, and Partner gift steps are the exception: they keep pending and archived records in `configs/recovery/pending_charges.json`, independent of task settings and isolated per category; see [Pending charge records](daily.md#pending-charges) for confirmation and archiving. `configs/cardgame/` stores Redvine Card Game progress; to start over, follow [Pausing and Restarting](cardgame.md#pausing-and-restarting).
+Most claiming tasks write no claim record that persists across runs under `configs/`. If a run reports an [unconfirmed claim](estate.md#claim-unconfirmed), check the balance and rewards in the game before deciding to run again. Auto Training, Coffee, Redvine and the Daily page's Roam reward, Pass reward, Stage Plan reward, monthly card, reputation, achievement, exploration, opening sign-in, fourteen-day forecast, Mail, Partner gift, estate assistance and both activity top-up steps are the exception: they keep pending and archived records in `configs/recovery/pending_charges.json`, independent of task settings and isolated per category; see [Pending charge records](daily.md#pending-charges) for confirmation and archiving. `configs/cardgame/` stores Redvine Card Game progress; to start over, follow [Pausing and Restarting](cardgame.md#pausing-and-restarting).
 
 `configs/` may contain `*.corrupt-<time>.json` files: these are backups of the original files kept when a corrupt config was read. They may contain personal settings, so check them before sharing.

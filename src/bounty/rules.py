@@ -24,7 +24,11 @@ WAIT_MARGIN = 2
 LIMIT_KEY = "Max Bounties"
 WAIT_KEY = "Wait for Board Refresh"
 SKIP_KEY = "Skip Bounties"
+SCOPE_KEY = "Bounty Scope"
 MAX_LIMIT = 99
+SCOPE_ALL = "All"
+SCOPE_SMALL_ONLY = "Small Only"
+SCOPES = (SCOPE_ALL, SCOPE_SMALL_ONLY)
 
 _SECRET_MARKS = "?？"
 _SKIP_SPLIT = re.compile(r"[,，;；、\r\n]+")
@@ -70,18 +74,20 @@ class BountyPlan:
     max_bounties: int = 0
     wait_for_refill: bool = True
     skip_words: tuple[str, ...] = ()
+    scope: str = SCOPE_ALL
 
     def __init__(
         self,
         max_bounties: int = 0,
         wait_for_refill: bool = True,
         skip_words: tuple[str, ...] = (),
+        scope: str = SCOPE_ALL,
         *,
         limit: int | None = None,
         wait: bool | None = None,
         skip: tuple[str, ...] | None = None,
     ) -> None:
-        """Store the three settings, honouring the short alias keywords."""
+        """Store the settings, honouring the short alias keywords."""
         if limit is not None:
             max_bounties = limit
         if wait is not None:
@@ -91,6 +97,7 @@ class BountyPlan:
         object.__setattr__(self, "max_bounties", max_bounties)
         object.__setattr__(self, "wait_for_refill", wait_for_refill)
         object.__setattr__(self, "skip_words", tuple(skip_words))
+        object.__setattr__(self, "scope", parse_scope(scope))
 
     @property
     def limit(self) -> int:
@@ -106,6 +113,25 @@ class BountyPlan:
     def skip(self) -> tuple[str, ...]:
         """Alias of :attr:`skip_words`."""
         return self.skip_words
+
+    @property
+    def small_only(self) -> bool:
+        """Whether only prerequisite small bounty nodes may be tracked."""
+        return self.scope == SCOPE_SMALL_ONLY
+
+
+def parse_scope(value: object) -> str:
+    """Normalize a bounty scope setting to ``All`` or ``Small Only``.
+
+    Missing, non-string and unrecognized values fall back to the safe default
+    ``All`` so malformed saved configs cannot silently narrow a run.
+    """
+    if not isinstance(value, str):
+        return SCOPE_ALL
+    key = " ".join(value.strip().lower().replace("_", " ").replace("-", " ").split())
+    if key in ("small only", "smallonly"):
+        return SCOPE_SMALL_ONLY
+    return SCOPE_ALL
 
 
 def parse_plan(config: Mapping[str, object]) -> BountyPlan:
@@ -132,7 +158,13 @@ def parse_plan(config: Mapping[str, object]) -> BountyPlan:
             keyword = piece.strip()
             if keyword and keyword not in skip:
                 skip.append(keyword)
-    return BountyPlan(max_bounties=limit, wait_for_refill=wait, skip_words=tuple(skip))
+    scope = parse_scope(config.get(SCOPE_KEY))
+    return BountyPlan(
+        max_bounties=limit,
+        wait_for_refill=wait,
+        skip_words=tuple(skip),
+        scope=scope,
+    )
 
 
 def settings(config: Mapping[str, object]) -> BountyPlan:
@@ -269,6 +301,11 @@ def is_secret_name(title: str | None) -> bool:
     if title is None:
         return False
     return _only_question_marks(compact(title))
+
+
+def is_uncertain_name(title: str | None) -> bool:
+    """Return whether a title is too incomplete to classify safely."""
+    return is_secret_name(title) or is_progress_name(title)
 
 
 def is_progress_name(title: str | None) -> bool:
@@ -464,7 +501,12 @@ __all__ = [
     "CLUE_CLICKS",
     "WAIT_CAP",
     "WAIT_MARGIN",
+    "SCOPE_KEY",
+    "SCOPE_ALL",
+    "SCOPE_SMALL_ONLY",
+    "SCOPES",
     "BountyPlan",
+    "parse_scope",
     "parse_plan",
     "settings",
     "should_skip",
@@ -473,6 +515,7 @@ __all__ = [
     "join_names",
     "normalize_title",
     "is_secret_name",
+    "is_uncertain_name",
     "is_progress_name",
     "parse_wait",
     "min_wait_seconds",

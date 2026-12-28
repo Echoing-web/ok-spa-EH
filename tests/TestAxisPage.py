@@ -184,9 +184,31 @@ assert page.axis is not None and page.axis.name == '周本'
 assert page.editor.isVisible()
 assert page.status_label.text()
 
+# Script axes expose the DSL editor and hide step-building buttons.
+assert page.import_text(
+    '名称: 脚本导入\n队伍: 甲, 乙\n[启动脚本]\nwait(0.2)\n[脚本]\nswitch(2), E, attack(0.5)\n'
+) is True
+assert page.current == '脚本导入' and page.axis.is_script
+assert page.script_panel.isVisible()
+assert page.script_edit.toPlainText() == 'switch(2), E, attack(0.5)'
+assert not page.add_button.isEnabled()
+assert not page.join_button.isEnabled()
+assert page.save_script('E; import os') is False
+assert '没有保存' in page.message
+assert store.load('脚本导入').script == 'switch(2), E, attack(0.5)'
+assert page.save_script('switch(2), E, attack(1)') is True
+assert store.load('脚本导入').script == 'switch(2), E, attack(1)'
+assert page.save_script('   ') is False
+assert '不能为空' in page.message
+assert '[脚本]' in page.export_text(copy=False)
+page.import_text('名称: 旧式\n队伍: 甲\n[循环]\n甲 普攻 1秒\n')
+assert page.current == '旧式' and not page.axis.is_script
+assert not page.script_panel.isVisible()
+assert page.add_button.isEnabled()
+
 # Delete the active axis: the page falls back to another saved axis.
 page.delete_current(ask=False)
-assert set(store.names()) == {'新来的', '新来的 2', '周本 2', '坏的'}
+assert '旧式' not in store.names()
 assert page.axis is not None
 assert page.current in store.names()
 

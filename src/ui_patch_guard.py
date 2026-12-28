@@ -354,6 +354,15 @@ ERROR_SCREENSHOTS_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+SCHEDULE_SNAPSHOT_REQUIREMENTS: dict[str, tuple[str, ...]] = {
+    "ok.util.windows_schedule": (
+        "WindowsScheduleManager",
+        "WindowsScheduleManager.create_task",
+        "WindowsScheduleManager._generate_task_xml",
+        "WindowsScheduleManager.delete_task",
+    ),
+}
+
 ERROR_SCREENSHOTS_SIGNATURES: dict[str, dict[str, tuple[str, ...]]] = {
     "ok.core.screenshot": {
         "Screenshot.add_task": ("self", "frame", "folder", "name", "show_box", "frame_box"),

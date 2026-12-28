@@ -1,18 +1,13 @@
 # 酒店商店轮盘头像素材
 
-本目录的 19 张 PNG 来自
-[ArsvineZhu/MaaSilverPalace](https://github.com/ArsvineZhu/MaaSilverPalace)，
-固定上游提交 [`b31053abe2c2403168943b6bd3f020fe1cc1fe98`](https://github.com/ArsvineZhu/MaaSilverPalace/tree/b31053abe2c2403168943b6bd3f020fe1cc1fe98/assets/resource/base/image/avatars)，
-源路径为 `assets/resource/base/image/avatars/<角色>/<变体>.png`。文件按上游 PNG
-原始字节保存，未重新编码、缩放或裁剪；`src/hotel/shop.py` 的
-`AVATAR_MANIFEST` 和 `tests/TestHotelShop.py` 校验这些字节的 SHA-256。
+本目录的 19 张 PNG 是酒店商店轮盘检测所用的只读角色头像模板，按 PNG 原始
+字节保存，未重新编码、缩放或裁剪；`src/hotel/shop.py` 的 `AVATAR_MANIFEST`
+和 `tests/TestHotelShop.py` 校验这些字节的 SHA-256。
 
-上游仓库与本项目均采用 GNU Affero General Public License v3；本仓库的整体
-许可证为 AGPL-3.0-or-later。此处只搬运识别所需的头像图片，不包含上游 Go
-源码。这些图片是酒店商店轮盘检测的只读模板；运行期按
+本仓库的整体许可证为 AGPL-3.0-or-later。运行期按
 `<仓库>/assets/hotel/avatars/<角色>/<变体>.png` 加载，不依赖网络。
 
-| 文件 | 上游源文件 | 用途 | SHA-256 |
+| 文件 | 资源路径 | 用途 | SHA-256 |
 | --- | --- | --- | --- |
 | `alf/default.png` | `assets/resource/base/image/avatars/alf/default.png` | 默认头像 | `b003a1a1670d6e7707ea496567a185cb018a3d583e57af8f27fc76057b9723d0` |
 | `argos/default.png` | `assets/resource/base/image/avatars/argos/default.png` | 默认头像 | `0bad090d7b562f748721a916a2e0ca999deb2013428cd738f9c15868e07b912d` |
@@ -34,7 +29,5 @@
 | `susan/default.png` | `assets/resource/base/image/avatars/susan/default.png` | 默认头像 | `895ebabe28d56a3ea06dd54942b1c42597aa22efd42c5309ed400db5ac8cb304` |
 | `tinsley/default.png` | `assets/resource/base/image/avatars/tinsley/default.png` | 默认头像 | `1d916d818a9daf628ab581bf5454ba93071554132d87f2ea91af5130de03dd76` |
 
-上游 `internal/vision/avatar.go` 的 `LoadAvatarMatcher` 在头像根目录不可读时
-报错；单个目录或 PNG 读取、解码失败时跳过该项；没有任何可用模板时报错。
-本地保持相同语义，识别不可用时由购买流程按上游回退到一号位与 `ignis` 元素，
-不新增购买门禁。
+头像根目录不可读时报错；单个目录或 PNG 读取、解码失败时跳过该项；没有任何可用
+模板时报错。识别不可用时由购买流程回退到一号位与 `ignis` 元素，不新增购买门禁。

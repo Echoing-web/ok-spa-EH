@@ -12,7 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QVBoxLayout, QWidget,
+    QLineEdit, QListWidget, QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
 from ok.ui.qt.kit import Button, Card, ComboBox, Label, confirm
@@ -218,6 +218,30 @@ class AxisPage(CustomTab):
         steps_row.addWidget(self.remove_button)
         steps_row.addStretch(1)
         el.addLayout(steps_row)
+
+        self.script_panel = QWidget(self.editor)
+        sp = QVBoxLayout(self.script_panel)
+        sp.setContentsMargins(0, 0, 0, 0)
+        sp.setSpacing(6)
+        self.script_title = QLabel(_tr('脚本（DSL）', 'Script (DSL)'), self.script_panel)
+        sp.addWidget(self.script_title)
+        self.script_edit = QPlainTextEdit(self.script_panel)
+        self.script_edit.setPlaceholderText(_tr(
+            '例如：E, if_(full, Q, attack(2)), until(empty, E)\n'
+            '条件/循环/资源槽/切人/移动指令只在这里编辑；脚本轴只支持自动打轴。',
+            'For example: E, if_(full, Q, attack(2)), until(empty, E)\n'
+            'Conditions, loops, resource bars, switches and movement live here; '
+            'script axes are for Axis Auto only.'))
+        self.script_edit.setMinimumHeight(120)
+        sp.addWidget(self.script_edit)
+        self.script_save_button = Button(
+            _tr('保存脚本', 'Save script'), parent=self.script_panel,
+            hint=_tr('校验通过后保存脚本，失败不会改动现有轴',
+                     'Validate and save the script; failure keeps the current axis'))
+        self.script_save_button.clicked.connect(lambda *_: self.save_script())
+        sp.addWidget(self.script_save_button)
+        self.script_panel.setVisible(False)
+        el.addWidget(self.script_panel)
         root.addWidget(self.editor)
         root.addStretch(1)
         self._sync_add_controls()
@@ -332,6 +356,14 @@ class AxisPage(CustomTab):
                         text += _tr('（没亮就跳过）', ' (skip if dark)')
                     widget.addItem(text)
                 widget.blockSignals(False)
+            is_script = bool(getattr(axis, 'is_script', False))
+            self.script_panel.setVisible(is_script)
+            if is_script:
+                self.script_edit.setPlainText(axis.script)
+            self.add_button.setEnabled(not is_script)
+            self.join_button.setEnabled(not is_script)
+            self.optional_button.setEnabled(not is_script)
+            self.remove_button.setEnabled(not is_script)
         finally:
             self._building = False
 
@@ -540,6 +572,18 @@ class AxisPage(CustomTab):
         if names == current:
             return
         self.set_team(names)
+
+    def save_script(self, text=None):
+        if self.axis is None:
+            return False
+        value = (self.script_edit.toPlainText() if text is None else text).strip()
+        if not value:
+            self._flash(_tr('脚本没保存：循环脚本不能为空。', 'Script not saved: the loop script cannot be empty.'))
+            return False
+        if not self._apply(replace(self.axis, script=value)):
+            return False
+        self._say(_tr('脚本已保存。', 'Script saved.'))
+        return True
 
     def _import_from(self, text):
         try:

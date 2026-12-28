@@ -2,7 +2,7 @@
 
 These tests do not replace ``_read_team``/``_read_seen``.  They feed captured
 local 16:9 frames through the default task route, whose vision reads the raw
-upstream team-wheel/skill/ultimate templates under ``assets/``.
+team-wheel/skill/ultimate templates under ``assets/``.
 """
 from __future__ import annotations
 
@@ -111,7 +111,7 @@ def running(axis):
 
 
 class TestDefaultVisionReading(unittest.TestCase):
-    def test_upstream_assets_are_present_raw(self):
+    def test_reference_assets_are_present_raw(self):
         for name in (
                 combat_vision.FIGHT_ICON_FILE, combat_vision.FIGHT_SIMPLE_FILE,
                 combat_vision.E_LIT_FILE, combat_vision.Q_LIT_FILE,
@@ -131,7 +131,7 @@ class TestDefaultVisionReading(unittest.TestCase):
         self.assertEqual(state.team.members, (None, '馨西亚二世', '汀思黎', None))
         self.assertEqual(state.active, 1)
         self.assertTrue(state.skill_lit and not state.skill_dark)
-        # Q is genuinely unreadable on this captured simplified HUD: upstream
+        # Q is genuinely unreadable on this captured simplified HUD: the
         # any_ultimate returns (False, False), so it is unknown, never pressed.
         self.assertFalse(state.ultimate_lit or state.ultimate_dark)
         self.assertIn('Q 绝技亮暗看不清', state.warning)
@@ -264,7 +264,7 @@ class TestDefaultTaskVisionRoute(unittest.TestCase):
             self.assertEqual(rec.events, [])
             run_at(task, 0.2)      # E confirmed lit -> tap E
             self.assertEqual(rec.events, [('tap', 'e', 0.05)])
-            run_at(task, 0.5)      # E still lit inside gap -> upstream falls back to attack
+            run_at(task, 0.5)      # E still lit inside gap -> falls back to attack
             self.assertEqual(rec.events[-1], ('down', 'mouse', 'left'))
             self.assertEqual(held_controls(task), {('mouse', 'left')})
             run_at(task, 0.8)      # E still lit after gap -> bounded retry (TRIES=2)

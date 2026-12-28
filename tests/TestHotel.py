@@ -12,10 +12,14 @@ import numpy as np
 
 from src.hotel import engine as hotel_engine
 from src.hotel import combat as hotel_combat
+from src.hotel import lobby_cleanup as hotel_lobby_cleanup
+from src.hotel import reward_policy as hotel_reward_policy
 from src.hotel import vision
+from src.hotel.lobby_cleanup import LobbyCleanup
 from src.hotel.combat import HotelCombat
 from src.hotel.engine import HotelEngine
 from src.hotel.vision import FrameView, OcrWord
+from src.pending_charges import PendingChargeLedger
 
 
 class StubView:
@@ -282,6 +286,77 @@ def run_menu_view(with_defeat=False):
     if with_defeat:
         texts[vision.FAILURE_TITLE] = "战斗失败"
     return StubView(texts=texts)
+
+
+def early_pause_view():
+    view = pause_menu_view()
+    view.texts[vision.PAUSE_QUIT] = "退出战斗"
+    return view
+
+
+def early_confirm_view(*, button="确认", body="退出战斗后将结算本局进度"):
+    locs = {}
+    if button is not None:
+        locs[vision.EARLY_SETTLE_BUTTONS] = (
+            OcrWord(button, x=900, y=800, width=80, height=30),
+        )
+    return StubView(
+        texts={vision.EARLY_SETTLE_BODY: body} if body else {},
+        locs=locs,
+    )
+
+
+def lobby_view(*, weekly=True, perks=False):
+    texts = {vision.HEADER: vision.HOTEL}
+    if weekly:
+        texts[vision.WEEKLY_REWARD] = "每周报酬"
+    if perks:
+        texts[vision.PERKS_LOBBY_LABEL] = "会员特权"
+    return StubView(texts=texts)
+
+
+def weekly_page_view(*, frame=None, title="每周报酬", progress="功绩进度 1200/3000"):
+    return StubView(
+        texts={
+            vision.WEEKLY_PAGE_TITLE: title,
+            vision.WEEKLY_PROGRESS_LABEL: progress,
+        },
+        frame=frame,
+    )
+
+
+def weekly_frame(*, ready=(), done=()):
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    for index in set(ready) | set(done):
+        x = vision.WEEKLY_COLUMNS[index - 1]
+        frame[406:420, x + 35:x + 56] = (120, 180, 220)
+        if index in done:
+            frame[483:513, x - 20:x + 20] = (40, 220, 80)
+        else:
+            d = vision.WEEKLY_REWARD_RADIUS + 5
+            y = vision.WEEKLY_REWARD_Y
+            corners = frame[y - d:y + d, x - d:x + d]
+            corners[:18, :55] = (80, 180, 230)
+            corners[-13:, -49:] = (80, 180, 230)
+    return frame
+
+
+def perks_page_view(
+    *, name="精准打击", effect="攻击力提升20%", tag="可激活",
+    button="激活", balance="50", price="30", frame=None,
+):
+    texts = {vision.PERKS_PAGE_TITLE: "会员特权"}
+    for box, value in (
+        (vision.PERKS_NAME, name),
+        (vision.PERKS_EFFECT, effect),
+        (vision.PERKS_TAG, tag),
+        (vision.PERKS_BUTTON, button),
+        (vision.PERKS_BALANCE, balance),
+        (vision.PERKS_PRICE, price),
+    ):
+        if value is not None:
+            texts[box] = value
+    return StubView(texts=texts, frame=frame)
 
 
 class FakeOcrTask:
@@ -3303,7 +3378,7 @@ class TestHotelEngine(unittest.TestCase):
             OcrWord("恢复生命值", x=1060, y=544, width=106, height=27),
         )
 
-        # On the first visit the heal-point F prompt is also MAA's shop
+        # On the first visit the heal-point F prompt is also the shop
         # interaction prompt.  It must press F, never W+D past the merchant.
         action = engine._next_action(view, view.frame)
         self.assertEqual((action.kind, action.key), ("press", "f"))
@@ -4139,7 +4214,7 @@ class TestHotelEngine(unittest.TestCase):
         self.assertEqual(session.actions, [("down", "w"), ("up", "w")])
         self.assertEqual(session.saved, ["stop"])
 
-    def test_shop_page_runs_maa_purchase_before_escape(self):
+    def test_shop_page_runs_purchase_before_escape(self):
         session = FakeSession()
 
         def reader(frame):
@@ -6949,6 +7024,11 @@ class TestAutoHotelTask(unittest.TestCase):
             "Final Reward": "Decline (Free)",
             "Resume Current Run": True,
             "Max Rooms": "Off (Full Run)",
+            "Runs": 1,
+            "Run Mode": "Full Run",
+            "Stamina Budget": "60",
+            "Weekly Free Rewards": False,
+            "Auto Membership Perks": False,
             "_RewardOptInVersion": 2,
         })
         self.assertEqual(
@@ -6974,8 +7054,20 @@ class TestAutoHotelTask(unittest.TestCase):
         )
         self.assertEqual(
             task.config_type["Final Reward"]["options"],
-            ["Double (x120)", "Single (x60)", "Decline (Free)"],
+            [
+                "Double (x120)", "Single (x60)",
+                "Prefer Double (x120/x60)", "Decline (Free)",
+            ],
         )
+        self.assertEqual(
+            task.config_type["Run Mode"]["options"],
+            ["Full Run", "First Room Weekly", "Four-Floor Speedrun"],
+        )
+        self.assertEqual(
+            task.config_type["Stamina Budget"]["options"],
+            ["60", "120", "240"],
+        )
+        self.assertEqual(task.config_type["Runs"], {"min": 1, "max": 99})
         self.assertEqual(
             task.config_type["Max Rooms"]["options"],
             ["Off (Full Run)", "1 Room", "3 Rooms", "6 Rooms", "12 Rooms"],
@@ -6999,8 +7091,28 @@ class TestAutoHotelTask(unittest.TestCase):
                 "Recommended 1", "Recommended 2", "Recommended 3", "Manual",
         ):
             self.assertIsNone(task.validate_config("Team", value))
-        for value in ("Double (x120)", "Single (x60)", "Decline (Free)"):
+        for value in (
+            "Double (x120)", "Single (x60)",
+            "Prefer Double (x120/x60)", "Decline (Free)",
+        ):
             self.assertIsNone(task.validate_config("Final Reward", value))
+        for value in (1, 2, 99):
+            self.assertIsNone(task.validate_config("Runs", value))
+        for value in (0, 100, -1, True, "2", 1.5, None):
+            self.assertIsNotNone(task.validate_config("Runs", value))
+        for value in ("Full Run", "First Room Weekly", "Four-Floor Speedrun"):
+            self.assertIsNone(task.validate_config("Run Mode", value))
+        for value in ("full", "Speedrun", 4, None):
+            self.assertIsNotNone(task.validate_config("Run Mode", value))
+        for value in ("60", "120", "240"):
+            self.assertIsNone(task.validate_config("Stamina Budget", value))
+        for value in ("0", "180", 60, None):
+            self.assertIsNotNone(task.validate_config("Stamina Budget", value))
+        for key in ("Weekly Free Rewards", "Auto Membership Perks"):
+            for value in (True, False):
+                self.assertIsNone(task.validate_config(key, value))
+            for value in ("True", 1, 0, None):
+                self.assertIsNotNone(task.validate_config(key, value))
         self.assertIsNone(task.validate_config("_RewardOptInVersion", 2))
         for value in (0, 1, 3, True, "2", None):
             self.assertIsNotNone(task.validate_config("_RewardOptInVersion", value))
@@ -7038,14 +7150,17 @@ class TestAutoHotelTask(unittest.TestCase):
         result = HotelResult(False, "已到战斗入口，已停止。", ((1, 3),), 7)
         with patch("src.tasks.AutoHotelTask.HotelSession") as session_cls, \
                 patch("src.tasks.AutoHotelTask.HotelEngine") as engine_cls, \
-                patch("src.tasks.AutoHotelTask.record_diagnostic") as diagnostic:
+                patch("src.tasks.AutoHotelTask.record_diagnostic") as diagnostic, \
+                patch("src.tasks.AutoHotelTask.default_ledger") as ledger_fn:
+            ledger = ledger_fn.return_value
             engine_cls.return_value.run.return_value = result
             self.assertFalse(task.run())
         session_cls.assert_called_once_with(task)
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="highest_minus_1", offset=2,
             level="", team=1, hit_factory=make_hit, resume=True,
-            reward="decline", max_rooms=0,
+            reward="decline", max_rooms=0, run_mode="full",
+            stamina_budget=60, weekly_free=False, perks=False, ledger=ledger,
         )
         session_cls.return_value.close.assert_called_once()
         task.info_set.assert_called_once_with("Task Result", "已到战斗入口，已停止。")
@@ -7200,13 +7315,16 @@ class TestAutoHotelTask(unittest.TestCase):
         result = HotelResult(False, "测试停止。", (), 0)
         with patch("src.tasks.AutoHotelTask.HotelSession") as session_cls, \
                 patch("src.tasks.AutoHotelTask.HotelEngine") as engine_cls, \
-                patch("src.tasks.AutoHotelTask.record_diagnostic"):
+                patch("src.tasks.AutoHotelTask.record_diagnostic"), \
+                patch("src.tasks.AutoHotelTask.default_ledger") as ledger_fn:
+            ledger = ledger_fn.return_value
             engine_cls.return_value.run.return_value = result
             self.assertFalse(task.run())
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="III", offset=1,
             level=HOTEL_LEVELS[1], team=2, hit_factory=make_hit, resume=True,
-            reward="decline", max_rooms=0,
+            reward="decline", max_rooms=0, run_mode="full",
+            stamina_budget=60, weekly_free=False, perks=False, ledger=ledger,
         )
 
     def test_run_maps_single_final_reward(self):
@@ -7218,13 +7336,16 @@ class TestAutoHotelTask(unittest.TestCase):
         result = HotelResult(True, "已完成希尔伯特旅馆流程并退出（本轮 1/12，结算奖励：单倍领取）。", ((1, 12),), 12)
         with patch("src.tasks.AutoHotelTask.HotelSession") as session_cls, \
                 patch("src.tasks.AutoHotelTask.HotelEngine") as engine_cls, \
-                patch("src.tasks.AutoHotelTask.record_diagnostic") as diagnostic:
+                patch("src.tasks.AutoHotelTask.record_diagnostic") as diagnostic, \
+                patch("src.tasks.AutoHotelTask.default_ledger") as ledger_fn:
+            ledger = ledger_fn.return_value
             engine_cls.return_value.run.return_value = result
             self.assertTrue(task.run())
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="lowest", offset=1,
             level="", team=1, hit_factory=make_hit, resume=True,
-            reward="single", max_rooms=0,
+            reward="single", max_rooms=0, run_mode="full",
+            stamina_budget=60, weekly_free=False, perks=False, ledger=ledger,
         )
         self.assertEqual(diagnostic.call_args.kwargs["reward"], "single")
         self.assertEqual(diagnostic.call_args.kwargs["max_rooms"], 0)
@@ -7249,13 +7370,17 @@ class TestAutoHotelTask(unittest.TestCase):
                 )
                 with patch("src.tasks.AutoHotelTask.HotelSession") as session_cls, \
                         patch("src.tasks.AutoHotelTask.HotelEngine") as engine_cls, \
-                        patch("src.tasks.AutoHotelTask.record_diagnostic") as diagnostic:
+                        patch("src.tasks.AutoHotelTask.record_diagnostic") as diagnostic, \
+                        patch("src.tasks.AutoHotelTask.default_ledger") as ledger_fn:
+                    ledger = ledger_fn.return_value
                     engine_cls.return_value.run.return_value = result
                     self.assertTrue(task.run())
                 engine_cls.assert_called_once_with(
                     session_cls.return_value, mode="lowest", offset=1,
                     level="", team=1, hit_factory=make_hit, resume=True,
-                    reward="decline", max_rooms=expected,
+                    reward="decline", max_rooms=expected, run_mode="full",
+                    stamina_budget=60, weekly_free=False, perks=False,
+                    ledger=ledger,
                 )
                 self.assertEqual(diagnostic.call_args.kwargs["max_rooms"], expected)
                 self.assertEqual(diagnostic.call_args.kwargs["outcome"], "finished")
@@ -7267,7 +7392,7 @@ class TestAutoHotelTask(unittest.TestCase):
             ("Team", "Recommended 4", "Team must be Recommended 1, "
              "Recommended 2, Recommended 3, or Manual."),
             ("Final Reward", "Double", "Final Reward must be Double (x120), "
-             "Single (x60), or Decline (Free)."),
+             "Single (x60), Prefer Double (x120/x60), or Decline (Free)."),
             ("Max Rooms", "8 Rooms", "Max Rooms must be Off (Full Run), 1 Room, "
              "3 Rooms, 6 Rooms, or 12 Rooms."),
             ("Max Rooms", "1 room", "Max Rooms must be Off (Full Run), 1 Room, "
@@ -7325,6 +7450,954 @@ class TestAutoHotelTask(unittest.TestCase):
             with self.assertRaises(TaskDisabledException):
                 task.run()
         session_cls.return_value.close.assert_called_once()
+
+
+class TestHotelRewardPolicy(unittest.TestCase):
+    def test_policy_validates_mode_and_budget(self):
+        with self.assertRaises(ValueError):
+            hotel_reward_policy.RewardBudget("other", 60)
+        for bad in (-1, 30, True, "60"):
+            with self.assertRaises(ValueError):
+                hotel_reward_policy.RewardBudget("single", bad)
+        self.assertEqual(hotel_reward_policy.reward_label("single"), "单倍领取")
+        self.assertEqual(hotel_reward_policy.reward_label("double"), "双倍领取")
+        with self.assertRaises(ValueError):
+            hotel_reward_policy.reward_label("decline")
+
+    def test_budget_is_shared_and_counts_on_record(self):
+        budget = hotel_reward_policy.RewardBudget("single", 120)
+        self.assertTrue(budget.allows_claim())
+        self.assertEqual(budget.choose(200).choice, "single")
+        budget.record(60)
+        self.assertEqual(budget.spent, 60)
+        self.assertEqual(budget.remaining, 60)
+        self.assertEqual(budget.choose(200).choice, "single")
+        budget.record(60)
+        self.assertEqual(budget.remaining, 0)
+        self.assertFalse(budget.allows_claim())
+        with self.assertRaises(ValueError):
+            budget.record(60)
+        with self.assertRaises(ValueError):
+            budget.record(0)
+
+    def test_fixed_and_prefer_rules(self):
+        double = hotel_reward_policy.RewardBudget("double", 60)
+        self.assertFalse(double.allows_claim())
+        decision = double.choose(240)
+        self.assertEqual(decision.choice, "decline")
+        self.assertIn("剩余精力预算 60", decision.note)
+        self.assertIn("双倍领取", decision.note)
+
+        single = hotel_reward_policy.RewardBudget("single", 60)
+        decision = single.choose(59)
+        self.assertEqual(decision.choice, "decline")
+        self.assertIn("当前精力 59/240", decision.note)
+        self.assertEqual(single.choose(60).choice, "single")
+
+        prefer = hotel_reward_policy.RewardBudget("prefer_double", 120)
+        self.assertEqual(prefer.choose(240).choice, "double")
+        prefer.record(120)
+        self.assertFalse(prefer.allows_claim())
+
+        prefer60 = hotel_reward_policy.RewardBudget("prefer_double", 60)
+        self.assertEqual(prefer60.choose(240).choice, "single")
+        self.assertEqual(
+            hotel_reward_policy.RewardBudget("prefer_double", 240).choose(100).choice,
+            "single",
+        )
+        low = hotel_reward_policy.RewardBudget("prefer_double", 240).choose(50)
+        self.assertEqual(low.choice, "decline")
+        self.assertIn("当前精力 50/240", low.note)
+        precheck = hotel_reward_policy.RewardBudget("prefer_double", 0).choose(None)
+        self.assertEqual(precheck.choice, "decline")
+        self.assertEqual(precheck.note, "")
+
+
+class TestHotelNewVision(unittest.TestCase):
+    def test_pause_quit_and_existing_save_actions(self):
+        action = vision.pause_quit_action(early_pause_view())
+        self.assertIsNotNone(action)
+        self.assertEqual(
+            (action.kind, action.label, action.point),
+            ("click", "暂停菜单：退出战斗", vision.PAUSE_QUIT_CLICK),
+        )
+        incomplete = pause_menu_view()
+        self.assertIsNone(vision.pause_quit_action(incomplete))
+        view = early_pause_view()
+        view.texts[vision.PAUSE_TITLE] = ""
+        view.texts[vision.PAUSE_RESUME] = ""
+        self.assertIsNone(vision.pause_quit_action(view))
+        self.assertTrue(vision.existing_save(run_menu_view()))
+        self.assertFalse(vision.existing_save(registration_view(selected="I")))
+
+    def test_early_settle_confirm_and_settlement_exit(self):
+        view = early_confirm_view()
+        action = vision.early_settle_confirm_action(view)
+        self.assertIsNotNone(action)
+        self.assertEqual(action.label, vision.EARLY_CONFIRM_LABEL)
+        self.assertEqual(action.point, (940, 815))
+        self.assertIsNone(vision.early_settle_confirm_action(
+            early_confirm_view(button="取消"),
+        ))
+        self.assertIsNone(vision.early_settle_confirm_action(
+            early_confirm_view(body="是否消耗精力重新挑战"),
+        ))
+        self.assertIsNone(vision.early_settle_confirm_action(
+            early_confirm_view(body=""),
+        ))
+        summary = abort_settlement_view()
+        action = vision.early_settlement_exit_action(summary)
+        self.assertEqual(
+            (action.kind, action.label, action.point),
+            ("click", vision.EARLY_SETTLEMENT_EXIT_LABEL,
+             vision.EARLY_SETTLE_EXIT_POINT),
+        )
+        self.assertIsNone(vision.early_settlement_exit_action(
+            abort_settlement_view(title="住宿完成"),
+        ))
+        self.assertIsNone(vision.early_settlement_exit_action(
+            abort_settlement_view(exit_text="重新挑战"),
+        ))
+
+    def test_chest_prompt_and_elite_door_vision(self):
+        view = final_target_view("reward", x=960, current=5, total=12,
+                                 interaction="按F开启宝箱领取住宿激励")
+        action = vision.chest_interact_action(view)
+        self.assertEqual(
+            (action.kind, action.label, action.key),
+            ("press", vision.CHEST_INTERACT_LABEL, "f"),
+        )
+        self.assertIsNone(vision.chest_interact_action(bonus_modal_view()))
+        self.assertIsNone(vision.chest_interact_action(
+            final_target_view("reward", x=960, current=5, total=12,
+                              interaction="购买住宿激励"),
+        ))
+        self.assertIsNone(vision.chest_interact_action(
+            final_target_view("reward", x=960, current=5, total=12,
+                              interaction="领取后退出"),
+        ))
+        hud = StubView(texts={vision.REWARD_HUD: "消耗精力换取奖励"})
+        self.assertTrue(vision.reward_hud_visible(hud))
+        self.assertFalse(vision.reward_hud_visible(lobby_view()))
+        elite = StubView(locs={vision.DOOR_SEARCH: (
+            OcrWord("精英战斗", x=860, y=300, width=100, height=30),
+        )})
+        normal = StubView(locs={vision.DOOR_SEARCH: (
+            OcrWord("战斗", x=860, y=300, width=80, height=30),
+        )})
+        self.assertTrue(vision.elite_door_visible(elite))
+        self.assertFalse(vision.elite_door_visible(normal))
+
+    def test_weekly_slots_pixel_detection_and_page_actions(self):
+        frame = weekly_frame(ready=(2, 5), done=(1,))
+        view = weekly_page_view(frame=frame)
+        self.assertTrue(vision.weekly_page(view))
+        slots = vision.weekly_slots(view)
+        self.assertEqual(slots.done, frozenset({1}))
+        self.assertEqual(
+            tuple(index for index, _point in slots.ready), (2, 5),
+        )
+        self.assertEqual(slots.reached, frozenset({1, 2, 5}))
+        self.assertEqual(slots.ready[0][1], (vision.WEEKLY_COLUMNS[1], 503))
+        close = vision.weekly_close_action(view)
+        self.assertEqual(
+            (close.label, close.point),
+            ("关闭每周报酬", vision.WEEKLY_CLOSE_POINT),
+        )
+        lobby = lobby_view()
+        self.assertTrue(vision.lobby_ready(lobby))
+        action = vision.lobby_weekly_action(lobby)
+        self.assertEqual(
+            (action.label, action.point),
+            ("大厅：打开每周报酬", vision.WEEKLY_OPEN_POINT),
+        )
+        self.assertIsNone(vision.weekly_close_action(weekly_page_view(progress="其他")))
+
+    def test_perks_state_offer_activation_and_ring(self):
+        lobby = lobby_view(perks=True)
+        self.assertTrue(vision.lobby_ready(lobby))
+        action = vision.lobby_perks_action(lobby)
+        self.assertEqual(
+            (action.label, action.point),
+            ("大厅：打开会员特权", vision.PERKS_ENTER_POINT),
+        )
+        view = perks_page_view()
+        self.assertTrue(vision.perks_page(view))
+        state = vision.perks_state(view)
+        self.assertEqual((state.name, state.tag, state.balance, state.price),
+                         ("精准打击", "可激活", 50, 30))
+        offer = vision.perk_offer_action(view)
+        self.assertEqual(
+            (offer.kind, offer.label, offer.point),
+            ("click", "会员特权：激活精准打击（30印章）",
+             vision.PERKS_ACTIVATE_POINT),
+        )
+        self.assertIsNone(vision.perk_offer_action(perks_page_view(balance="20")))
+        self.assertIsNone(vision.perk_offer_action(perks_page_view(effect="")))
+        self.assertIsNone(vision.perk_offer_action(perks_page_view(price="0")))
+        self.assertIsNone(vision.perk_offer_action(perks_page_view(button="取消")))
+        activated = perks_page_view(tag="已激活", balance="20")
+        self.assertTrue(vision.perk_activated(activated, state))
+        self.assertFalse(vision.perk_activated(
+            perks_page_view(tag="已激活", balance="50"), state,
+        ))
+        self.assertEqual(
+            vision.perks_close_action(view).label, "关闭会员特权",
+        )
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        cv2.circle(frame, (960, 540), 60, (0, 220, 250), 8)
+        ring_view = perks_page_view(
+            name="", effect="", tag="", button="", balance=None, price=None,
+            frame=frame,
+        )
+        self.assertEqual(vision.perks_ring_target(ring_view), (960, 540))
+        self.assertIsNone(vision.perks_ring_target(
+            perks_page_view(name="", effect="", tag="", button="",
+                            balance=None, price=None),
+        ))
+
+
+class TestHotelSpeedrunAndChest(unittest.TestCase):
+    def _registered_engine(self, *, run_mode="first_room_weekly", **kwargs):
+        session = FakeSession()
+        engine = HotelEngine(
+            session, reader=lambda frame: room_view(1, 12, "I"),
+            hit_factory=lambda f: None, run_mode=run_mode, **kwargs,
+        )
+        engine.register_sent = True
+        engine._new_run_registered = True
+        engine.expected_tier = "I"
+        engine._tier_verified = True
+        return session, engine
+
+    def test_early_exit_reaches_home_for_both_speedrun_modes(self):
+        for run_mode, room, expected_text in (
+            ("first_room_weekly", (1, 12), "速刷完成（首房周常）"),
+            ("four_floor", (5, 12), "速刷完成（四层速刷）"),
+        ):
+            with self.subTest(run_mode=run_mode):
+                session = FakeSession()
+                engine_holder = {}
+
+                def reader(frame):
+                    actions = session.actions
+                    clicks = _clicks(session)
+                    if ("press", "esc") not in actions:
+                        return room_view(
+                            room[0], room[1], "I", prompt=True,
+                        )
+                    if len(clicks) == 0:
+                        return early_pause_view()
+                    if len(clicks) == 1:
+                        return early_confirm_view()
+                    if len(clicks) == 2:
+                        return abort_settlement_view()
+                    return home_view()
+
+                engine = HotelEngine(
+                    session, reader=reader, hit_factory=lambda f: None,
+                    run_mode=run_mode, reward="double",
+                )
+                engine.register_sent = True
+                engine._new_run_registered = True
+                engine.expected_tier = "I"
+                engine._tier_verified = True
+                engine.last_progress = room
+                engine.rooms = [room]
+                engine._won_rooms.add(room)
+                result = engine.run()
+                self.assertTrue(result.ok, f"{result.message} {session.actions}")
+                self.assertIn(expected_text, result.message)
+                self.assertIn("暂停菜单", result.message)
+                self.assertEqual(result.rooms, (room,))
+                self.assertEqual(result.stamina_spent, 0)
+                clicks = _clicks(session)
+                self.assertEqual(
+                    [click[1:] for click in clicks],
+                    [
+                        vision.PAUSE_QUIT_CLICK,
+                        (940, 815),
+                        vision.EARLY_SETTLE_EXIT_POINT,
+                    ],
+                )
+                self.assertEqual(
+                    session.actions.count(("press", "esc")), 1,
+                )
+
+    def test_speedrun_requires_won_target_and_safe_prompt(self):
+        session, engine = self._registered_engine()
+        engine.last_progress = (1, 12)
+        view = room_view(1, 12, "I", prompt=True)
+        self.assertEqual(
+            engine._speedrun_step(view, view.frame, 0.0, (1, 12)),
+            (None, False),
+        )
+        engine._won_rooms.add((1, 12))
+        action, hold = engine._speedrun_step(view, view.frame, 0.0, (1, 12))
+        self.assertFalse(hold)
+        self.assertEqual((action.kind, action.key), ("press", "esc"))
+        card = card_view("催化剂选择")
+        action, hold = engine._speedrun_step(card, card.frame, 0.1, (1, 12))
+        self.assertIsNone(action)
+        self.assertTrue(hold)
+        action, hold = engine._speedrun_step(
+            card, card.frame, 40.0, (1, 12),
+        )
+        self.assertEqual(action.kind, "stop")
+        self.assertIn("安全状态", action.label)
+
+    def test_speedrun_existing_save_stops_without_any_input(self):
+        session = FakeSession()
+        engine = HotelEngine(
+            session, reader=lambda f: room_view(2, 12, "I", prompt=True),
+            hit_factory=lambda f: None, run_mode="first_room_weekly",
+        )
+        result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertIn("未接管或续订", result.message)
+        self.assertEqual(session.actions, [])
+        session2 = FakeSession()
+        engine2 = HotelEngine(
+            session2, reader=lambda f: run_menu_view(),
+            hit_factory=lambda f: None, run_mode="four_floor",
+        )
+        result2 = engine2.run()
+        self.assertFalse(result2.ok)
+        self.assertIn("已有存档按钮", result2.message)
+        self.assertEqual(session2.actions, [])
+
+    def test_four_floor_rejects_eight_room_and_past_target(self):
+        session, engine = self._registered_engine(run_mode="four_floor")
+        engine.reader = lambda frame: room_view(1, 8, "I", prompt=True)
+        result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertIn("仅适用于 12 间路线", result.message)
+        self.assertEqual(session.actions, [])
+
+        session2, engine2 = self._registered_engine(run_mode="four_floor")
+        engine2.last_progress = (5, 12)
+        engine2.rooms = [(5, 12)]
+        engine2._won_rooms.add((5, 12))
+        engine2.reader = lambda frame: room_view(6, 12, "I", prompt=True)
+        action = engine2._next_action(room_view(6, 12, "I", prompt=True),
+                                      np.zeros((1080, 1920, 3), np.uint8))
+        self.assertEqual(action.kind, "stop")
+        self.assertIn("已超过目标房间 5/12", action.label)
+
+    def test_speedrun_forces_decline_and_does_not_retry_defeat(self):
+        session = FakeSession()
+        view = bonus_modal_view(stamina="200/240")
+        engine = HotelEngine(
+            session, reader=lambda f: view, hit_factory=lambda f: None,
+            reward="double", run_mode="first_room_weekly",
+        )
+        action = engine._next_action(view, view.frame)
+        self.assertEqual(
+            (action.kind, action.point),
+            ("click", (615, 755)),
+        )
+        self.assertIn("放弃", action.label)
+
+        combat = Mock()
+        combat.run.return_value = SimpleNamespace(
+            ok=False, result="defeat", message="战斗失败", frame=None,
+        )
+        session2 = FakeSession()
+        engine2 = HotelEngine(
+            session2, reader=lambda f: room_view(1, 12, "I"),
+            hit_factory=lambda f: None, run_mode="first_room_weekly",
+            combat_factory=lambda s: combat,
+        )
+        engine2._new_run_registered = True
+        result = engine2._run_combat()
+        self.assertIsNotNone(result)
+        self.assertFalse(result.ok)
+        self.assertIn("速刷模式战斗失败", result.message)
+        self.assertFalse(engine2._retry_pending)
+
+    def _mid_chest_engine(self, *, reward="single", budget=60, ledger=None):
+        session = FakeSession()
+        engine = HotelEngine(
+            session, reader=lambda f: room_view(5, 12, "I", prompt=True),
+            hit_factory=lambda f: None, reward=reward,
+            stamina_budget=budget, ledger=ledger,
+        )
+        engine.register_sent = True
+        engine._new_run_registered = True
+        engine.expected_tier = "I"
+        engine._tier_verified = True
+        engine.last_progress = (5, 12)
+        engine.rooms = [(1, 12), (2, 12), (3, 12), (4, 12), (5, 12)]
+        combat = Mock()
+        combat.run.return_value = SimpleNamespace(ok=True, message="", frame=None)
+        engine.combat_factory = lambda s: combat
+        self.assertIsNone(engine._run_combat())
+        self.assertTrue(engine._mid_chest_active)
+        self.assertEqual(engine._final_cleared_room, (5, 12))
+        self.assertEqual(engine._final_stage, "reward")
+        self.assertIn((5, 12), engine._won_rooms)
+        return session, engine
+
+    def _open_chest_and_claim(self, engine, session, *, modal_stamina="200/240"):
+        prompt = final_target_view(
+            "reward", x=960, interaction="领取奖励", current=5, total=12,
+        )
+        action = engine._next_action(prompt, prompt.frame)
+        self.assertEqual(
+            (action.kind, action.key, action.label),
+            ("press", "f", vision.CHEST_INTERACT_LABEL),
+        )
+        self.assertIsNone(engine._execute(action))
+        self.assertEqual(session.actions.count(("press", "f")), 1)
+        modal = bonus_modal_view(stamina=modal_stamina)
+        first = engine._next_action(modal, modal.frame)
+        self.assertIsNone(first)
+        second = engine._next_action(modal, modal.frame)
+        self.assertIsNotNone(second)
+        return modal, second
+
+    def test_mid_chest_claim_deducts_budget_and_settles_ledger(self):
+        ledger = PendingChargeLedger(None)
+        session, engine = self._mid_chest_engine(budget=60, ledger=ledger)
+        modal, action = self._open_chest_and_claim(engine, session)
+        self.assertEqual(
+            (action.kind, action.label, action.point),
+            ("click", "住宿激励：单倍领取（消耗60精力）", (960, 761)),
+        )
+        self.assertIsNone(engine._execute(action))
+        self.assertEqual(engine._budget.spent, 60)
+        self.assertEqual(engine._budget.remaining, 0)
+        pending = ledger.pending_records()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["kind"], "hotel_lodging_reward")
+        self.assertEqual(pending[0]["group"], "hotel_reward")
+        self.assertEqual(pending[0]["phase"], "dispatched")
+        self.assertEqual(pending[0]["detail"]["room"], [5, 12])
+        self.assertEqual(pending[0]["detail"]["choice"], "single")
+        self.assertEqual(pending[0]["detail"]["cost"], 60)
+        self.assertTrue(engine._mid_chest_clicked)
+        self.assertEqual(
+            [c[1:] for c in _clicks(session)], [(960, 761)],
+        )
+        gone = room_view(5, 12, "I", prompt=True)
+        engine._next_action(gone, gone.frame)
+        self.assertEqual(ledger.pending_records(), ())
+        snapshot = ledger.snapshot()
+        self.assertEqual(len(snapshot.archives), 1)
+        self.assertEqual(snapshot.archives[0]["resolution"], "confirmed")
+        self.assertFalse(engine._mid_chest_active)
+        self.assertIn((5, 12), engine._chest_done_rooms)
+        self.assertIsNone(engine._final_cleared_room)
+        self.assertIsNone(engine._final_stage)
+        self.assertEqual(engine._bonus_clicks, 0)
+        self.assertEqual(engine._budget.spent, 60)
+
+        # The same shared budget is already exhausted for the final reward.
+        engine.last_progress = (12, 12)
+        engine.rooms.append((12, 12))
+        engine._final_cleared_room = (12, 12)
+        engine._final_stage = "reward"
+        final_modal = bonus_modal_view(stamina="200/240")
+        action = engine._next_action(final_modal, final_modal.frame)
+        self.assertEqual(
+            (action.kind, action.label, action.point),
+            ("click", "住宿激励：放弃（不消耗精力）", (615, 755)),
+        )
+        self.assertIn("剩余精力预算 0", engine._paid_reward_fallback_note)
+        self.assertEqual(engine._budget.spent, 60)
+        self.assertEqual(len(ledger.snapshot().archives), 1)
+
+    def test_budget_120_supports_single_chest_and_single_final(self):
+        ledger = PendingChargeLedger(None)
+        session, engine = self._mid_chest_engine(budget=120, ledger=ledger)
+        modal, action = self._open_chest_and_claim(engine, session)
+        self.assertIsNone(engine._execute(action))
+        gone = room_view(5, 12, "I", prompt=True)
+        engine._next_action(gone, gone.frame)
+        self.assertEqual(engine._budget.spent, 60)
+        engine.last_progress = (12, 12)
+        engine.rooms.append((12, 12))
+        engine._final_cleared_room = (12, 12)
+        engine._final_stage = "reward"
+        final_modal = bonus_modal_view(stamina="200/240")
+        self.assertIsNone(engine._next_action(final_modal, final_modal.frame))
+        action = engine._next_action(final_modal, final_modal.frame)
+        self.assertEqual(
+            (action.kind, action.label, action.point),
+            ("click", "住宿激励：单倍领取（消耗60精力）", (960, 761)),
+        )
+        self.assertIsNone(engine._execute(action))
+        self.assertEqual(engine._budget.spent, 120)
+        self.assertEqual(engine._budget.remaining, 0)
+        self.assertEqual(len(ledger.pending_records()), 1)
+        engine._next_action(gone, gone.frame)
+        self.assertEqual(ledger.pending_records(), ())
+        self.assertEqual(len(ledger.snapshot().archives), 2)
+
+    def test_prefer_double_uses_single_when_budget_only_allows_single(self):
+        ledger = PendingChargeLedger(None)
+        session, engine = self._mid_chest_engine(
+            reward="prefer_double", budget=60, ledger=ledger,
+        )
+        modal, action = self._open_chest_and_claim(engine, session)
+        self.assertEqual(action.label, "住宿激励：单倍领取（消耗60精力）")
+        self.assertEqual(action.point, (960, 761))
+
+    def test_mid_chest_skipped_for_decline_or_insufficient_budget(self):
+        for reward, budget in (("decline", 60), ("double", 60)):
+            with self.subTest(reward=reward, budget=budget):
+                session = FakeSession()
+                engine = HotelEngine(
+                    session, reader=lambda f: room_view(5, 12, "I"),
+                    hit_factory=lambda f: None, reward=reward,
+                    stamina_budget=budget,
+                )
+                engine.register_sent = True
+                engine._new_run_registered = True
+                engine.expected_tier = "I"
+                engine._tier_verified = True
+                engine.last_progress = (5, 12)
+                engine.rooms = [(5, 12)]
+                combat = Mock()
+                combat.run.return_value = SimpleNamespace(
+                    ok=True, message="", frame=None,
+                )
+                engine.combat_factory = lambda s: combat
+                self.assertIsNone(engine._run_combat())
+                self.assertFalse(engine._mid_chest_active)
+
+    def test_unconfirmed_paid_click_leaves_pending_and_blocks_next_run(self):
+        ledger = PendingChargeLedger(None)
+        session, engine = self._mid_chest_engine(budget=60, ledger=ledger)
+        modal, action = self._open_chest_and_claim(engine, session)
+        self.assertIsNone(engine._execute(action))
+        session.time += hotel_engine.PAID_REWARD_VERIFY_SECONDS + 1.0
+        stop = engine._next_action(modal, modal.frame)
+        self.assertEqual(stop.kind, "stop")
+        self.assertIn("结果未知", stop.label)
+        self.assertIn("不会重复点击单倍领取", stop.label)
+        self.assertEqual(len(ledger.pending_records()), 1)
+        self.assertEqual(
+            [c[1:] for c in _clicks(session)], [(960, 761)],
+        )
+        self.assertEqual(engine._budget.spent, 60)
+
+        session2 = FakeSession()
+        engine2 = HotelEngine(
+            session2, reward="single", stamina_budget=60, ledger=ledger,
+            reader=lambda f: bonus_modal_view(stamina="200/240"),
+            hit_factory=lambda f: None,
+        )
+        result = engine2.run()
+        self.assertFalse(result.ok)
+        self.assertIn("启动前发现 hotel_reward 有待核验记录", result.message)
+        self.assertEqual(session2.actions, [])
+
+
+class TestHotelLobbyCleanup(unittest.TestCase):
+    def _cleanup_engine(self, *, weekly=False, perks=False, ledger=None):
+        session = FakeSession()
+        engine = HotelEngine(
+            session, reader=lambda f: StubView(), hit_factory=lambda f: None,
+            weekly_free=weekly, perks=perks, ledger=ledger,
+        )
+        self.assertTrue(engine._lobby.start(0.0))
+        return session, engine
+
+    def test_weekly_claims_ready_tiers_sequentially_and_closes(self):
+        ledger = PendingChargeLedger(None)
+        session, engine = self._cleanup_engine(weekly=True, ledger=ledger)
+        lobby = lobby_view()
+        action = engine._next_action(lobby, lobby.frame)
+        self.assertEqual(
+            (action.kind, action.label, action.point),
+            ("click", "大厅：打开每周报酬", vision.WEEKLY_OPEN_POINT),
+        )
+        self.assertIsNone(engine._execute(action))
+        page = weekly_page_view(frame=weekly_frame(ready=(1, 2)))
+        action = engine._next_action(page, page.frame)
+        self.assertEqual(
+            (action.label, action.point),
+            ("每周报酬：领取第1档", (vision.WEEKLY_COLUMNS[0], 503)),
+        )
+        self.assertIsNone(engine._execute(action))
+        self.assertEqual(len(ledger.pending_records()), 1)
+        self.assertEqual(ledger.pending_records()[0]["kind"], "hotel_weekly_claim")
+        done1 = weekly_page_view(frame=weekly_frame(ready=(2,), done=(1,)))
+        action = engine._next_action(done1, done1.frame)
+        self.assertEqual(
+            (action.label, action.point),
+            ("每周报酬：领取第2档", (vision.WEEKLY_COLUMNS[1], 503)),
+        )
+        self.assertEqual(len(ledger.snapshot().archives), 1)
+        self.assertEqual(ledger.snapshot().archives[0]["resolution"], "confirmed")
+        self.assertIsNone(engine._execute(action))
+        done2 = weekly_page_view(frame=weekly_frame(done=(1, 2)))
+        action = engine._next_action(done2, done2.frame)
+        self.assertEqual(
+            (action.label, action.point),
+            ("关闭每周报酬", vision.WEEKLY_CLOSE_POINT),
+        )
+        self.assertEqual(len(ledger.snapshot().archives), 2)
+        self.assertIsNone(engine._execute(action))
+        result = engine._next_action(lobby, lobby.frame)
+        self.assertEqual(result.kind, "cleanup_done")
+        self.assertIn("已领取 2 档", result.label)
+        self.assertIn("3000 功绩", result.label)
+        self.assertEqual(ledger.pending_records(), ())
+        self.assertEqual(
+            [c[1:] for c in _clicks(session)],
+            [
+                vision.WEEKLY_OPEN_POINT,
+                (vision.WEEKLY_COLUMNS[0], 503),
+                (vision.WEEKLY_COLUMNS[1], 503),
+                vision.WEEKLY_CLOSE_POINT,
+            ],
+        )
+
+    def test_weekly_unconfirmed_green_check_stops_without_reclick(self):
+        ledger = PendingChargeLedger(None)
+        session, engine = self._cleanup_engine(weekly=True, ledger=ledger)
+        lobby = lobby_view()
+        action = engine._next_action(lobby, lobby.frame)
+        self.assertIsNone(engine._execute(action))
+        page = weekly_page_view(frame=weekly_frame(ready=(1,)))
+        action = engine._next_action(page, page.frame)
+        self.assertEqual(action.label, "每周报酬：领取第1档")
+        self.assertIsNone(engine._execute(action))
+        session.time += hotel_lobby_cleanup.WEEKLY_VERIFY_SECONDS + 1.0
+        stop = engine._next_action(page, page.frame)
+        self.assertEqual(stop.kind, "stop")
+        self.assertIn("未确认绿勾", stop.label)
+        self.assertIn("不会重复点击", stop.label)
+        self.assertEqual(
+            [c[1:] for c in _clicks(session)],
+            [vision.WEEKLY_OPEN_POINT, (vision.WEEKLY_COLUMNS[0], 503)],
+        )
+        self.assertEqual(len(ledger.pending_records()), 1)
+        session2 = FakeSession()
+        engine2 = HotelEngine(
+            session2, reader=lambda f: lobby_view(), weekly_free=True,
+            ledger=ledger, hit_factory=lambda f: None,
+        )
+        result = engine2.run()
+        self.assertFalse(result.ok)
+        self.assertIn("启动前发现 hotel_weekly 有待核验记录", result.message)
+        self.assertEqual(session2.actions, [])
+
+    def test_cleanup_runs_after_completed_run_and_preserves_result(self):
+        session = FakeSession()
+        engine = HotelEngine(
+            session, reader=lambda f: home_view(), hit_factory=lambda f: None,
+            weekly_free=True,
+        )
+
+        def reader(frame):
+            if not engine._lobby.active:
+                return home_view()
+            clicks = len(_clicks(session))
+            if clicks == 0:
+                return lobby_view()
+            if clicks == 1:
+                return weekly_page_view()
+            return lobby_view()
+
+        engine.reader = reader
+        engine.last_progress = (1, 12)
+        engine.rooms = [(1, 12)]
+        engine._exit_clicked_at = 0.0
+        result = engine.run()
+        self.assertTrue(result.ok, f"{result.message} {session.actions}")
+        self.assertIn("已完成希尔伯特旅馆免费流程并退出（本轮 1/12）", result.message)
+        self.assertIn("每周报酬：没有新的可领取档位", result.message)
+        self.assertEqual(result.rooms, ((1, 12),))
+        self.assertEqual(
+            [c[1:] for c in _clicks(session)],
+            [vision.WEEKLY_OPEN_POINT, vision.WEEKLY_CLOSE_POINT],
+        )
+
+    def test_perk_activation_verifies_balance_and_closes(self):
+        ledger = PendingChargeLedger(None)
+        session, engine = self._cleanup_engine(perks=True, ledger=ledger)
+        lobby = lobby_view(perks=True)
+        action = engine._next_action(lobby, lobby.frame)
+        self.assertEqual(
+            (action.label, action.point),
+            ("大厅：打开会员特权", vision.PERKS_ENTER_POINT),
+        )
+        self.assertIsNone(engine._execute(action))
+        offer = perks_page_view()
+        action = engine._next_action(offer, offer.frame)
+        self.assertEqual(
+            (action.label, action.point),
+            ("会员特权：激活精准打击（30印章）", vision.PERKS_ACTIVATE_POINT),
+        )
+        self.assertIsNone(engine._execute(action))
+        pending = ledger.pending_records()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["kind"], "hotel_perk_activation")
+        self.assertEqual(pending[0]["group"], "hotel_perk")
+        self.assertEqual(pending[0]["detail"]["price"], 30)
+        self.assertEqual(pending[0]["detail"]["stamps"], 50)
+        activated = perks_page_view(tag="已激活", balance="20")
+        action = engine._next_action(activated, activated.frame)
+        self.assertEqual(
+            (action.label, action.point),
+            ("关闭会员特权", vision.PERKS_CLOSE_POINT),
+        )
+        self.assertEqual(ledger.pending_records(), ())
+        self.assertEqual(
+            ledger.snapshot().archives[0]["resolution"], "confirmed",
+        )
+        self.assertIsNone(engine._execute(action))
+        result = engine._next_action(lobby, lobby.frame)
+        self.assertEqual(result.kind, "cleanup_done")
+        self.assertIn("已激活 精准打击", result.label)
+        self.assertIn("消耗 30 印章", result.label)
+        self.assertIn("剩余 20", result.label)
+        self.assertEqual(
+            [c[1:] for c in _clicks(session)],
+            [
+                vision.PERKS_ENTER_POINT,
+                vision.PERKS_ACTIVATE_POINT,
+                vision.PERKS_CLOSE_POINT,
+            ],
+        )
+
+    def test_perk_insufficient_or_unreadable_never_activates(self):
+        ledger = PendingChargeLedger(None)
+        session, engine = self._cleanup_engine(perks=True, ledger=ledger)
+        lobby = lobby_view(perks=True)
+        action = engine._next_action(lobby, lobby.frame)
+        self.assertIsNone(engine._execute(action))
+        poor = perks_page_view(balance="20")
+        action = engine._next_action(poor, poor.frame)
+        self.assertEqual(action.label, "关闭会员特权")
+        self.assertIsNone(engine._execute(action))
+        result = engine._next_action(lobby, lobby.frame)
+        self.assertEqual(result.kind, "cleanup_done")
+        self.assertIn("会员印章不足（20/30），未激活", result.label)
+        self.assertEqual(ledger.pending_records(), ())
+        self.assertEqual(ledger.snapshot().archives, ())
+        self.assertEqual(
+            [c[1:] for c in _clicks(session)],
+            [vision.PERKS_ENTER_POINT, vision.PERKS_CLOSE_POINT],
+        )
+
+        ledger2 = PendingChargeLedger(None)
+        session2, engine2 = self._cleanup_engine(perks=True, ledger=ledger2)
+        action = engine2._next_action(lobby, lobby.frame)
+        self.assertIsNone(engine2._execute(action))
+        unreadable = perks_page_view(effect="")
+        first = engine2._next_action(unreadable, unreadable.frame)
+        self.assertIsNone(first)
+        session2.time += hotel_lobby_cleanup.PERKS_UNREADABLE_SECONDS + 1.0
+        action = engine2._next_action(unreadable, unreadable.frame)
+        self.assertEqual(action.label, "关闭会员特权")
+        self.assertIsNone(engine2._execute(action))
+        result2 = engine2._next_action(lobby, lobby.frame)
+        self.assertIn("未核对完整，未激活", result2.label)
+        self.assertEqual(ledger2.snapshot().archives, ())
+
+    def test_perk_unconfirmed_activation_stops_and_blocks_next_run(self):
+        ledger = PendingChargeLedger(None)
+        session, engine = self._cleanup_engine(perks=True, ledger=ledger)
+        lobby = lobby_view(perks=True)
+        action = engine._next_action(lobby, lobby.frame)
+        self.assertIsNone(engine._execute(action))
+        offer = perks_page_view()
+        action = engine._next_action(offer, offer.frame)
+        self.assertIsNone(engine._execute(action))
+        session.time += hotel_lobby_cleanup.PERKS_VERIFY_SECONDS + 1.0
+        stop = engine._next_action(offer, offer.frame)
+        self.assertEqual(stop.kind, "stop")
+        self.assertIn("结果未知", stop.label)
+        self.assertIn("不会重复点击", stop.label)
+        self.assertEqual(
+            [c[1:] for c in _clicks(session)],
+            [vision.PERKS_ENTER_POINT, vision.PERKS_ACTIVATE_POINT],
+        )
+        self.assertEqual(len(ledger.pending_records()), 1)
+        session2 = FakeSession()
+        engine2 = HotelEngine(
+            session2, reader=lambda f: lobby_view(perks=True), perks=True,
+            ledger=ledger, hit_factory=lambda f: None,
+        )
+        result = engine2.run()
+        self.assertFalse(result.ok)
+        self.assertIn("启动前发现 hotel_perk 有待核验记录", result.message)
+        self.assertEqual(session2.actions, [])
+
+    def test_perk_selects_visible_ring_node_before_offer(self):
+        session, engine = self._cleanup_engine(perks=True)
+        lobby = lobby_view(perks=True)
+        action = engine._next_action(lobby, lobby.frame)
+        self.assertIsNone(engine._execute(action))
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        cv2.circle(frame, (960, 540), 60, (0, 220, 250), 8)
+        page = perks_page_view(
+            name="", effect="", tag="", button="", balance=None, price=None,
+            frame=frame,
+        )
+        action = engine._next_action(page, page.frame)
+        self.assertEqual(
+            (action.kind, action.label, action.point),
+            ("click", "会员特权：选择节点", (960, 540)),
+        )
+        self.assertIsNone(engine._execute(action))
+        self.assertTrue(engine._lobby.perks_ring_clicked)
+
+
+class TestAutoHotelTaskNew(unittest.TestCase):
+    def make_task(self):
+        from src.tasks.AutoHotelTask import AutoHotelTask
+
+        task = AutoHotelTask(Mock(), None)
+        task.config = dict(task.default_config)
+        task.info_set = Mock()
+        task.log_info = Mock()
+        task.log_warning = Mock()
+        task.record_income = Mock()
+        task.capture_failure = Mock()
+        task.sleep = Mock()
+        return task
+
+    def test_new_choices_map_to_engine_kwargs(self):
+        from src.activity_nav import make_hit
+        from src.hotel.engine import HotelResult
+
+        task = self.make_task()
+        task.config.update({
+            "Run Mode": "First Room Weekly",
+            "Final Reward": "Prefer Double (x120/x60)",
+            "Stamina Budget": "240",
+            "Weekly Free Rewards": True,
+            "Auto Membership Perks": True,
+        })
+        result = HotelResult(True, "速刷完成。", ((1, 12),), 3, 0, True)
+        with patch("src.tasks.AutoHotelTask.HotelSession") as session_cls, \
+                patch("src.tasks.AutoHotelTask.HotelEngine") as engine_cls, \
+                patch("src.tasks.AutoHotelTask.record_diagnostic") as diagnostic, \
+                patch("src.tasks.AutoHotelTask.default_ledger") as ledger_fn:
+            ledger = ledger_fn.return_value
+            engine_cls.return_value.run.return_value = result
+            self.assertTrue(task.run())
+        engine_cls.assert_called_once_with(
+            session_cls.return_value, mode="lowest", offset=1,
+            level="", team=1, hit_factory=make_hit, resume=True,
+            reward="prefer_double", max_rooms=0,
+            run_mode="first_room_weekly", stamina_budget=240,
+            weekly_free=True, perks=True, ledger=ledger,
+        )
+        self.assertEqual(diagnostic.call_args.kwargs["run_mode"], "first_room_weekly")
+        self.assertEqual(diagnostic.call_args.kwargs["stamina_budget"], 240)
+        self.assertTrue(diagnostic.call_args.kwargs["weekly_free"])
+        self.assertTrue(diagnostic.call_args.kwargs["perks"])
+
+    def test_multi_run_aggregates_rooms_and_stops_on_failure(self):
+        from src.hotel.engine import HotelResult
+
+        task = self.make_task()
+        task.config["Runs"] = 3
+        results = [
+            HotelResult(True, "第1轮完成。", ((1, 3),), 5, 60, True),
+            HotelResult(True, "第2轮完成。", ((1, 3), (2, 3)), 7, 120, True),
+            HotelResult(True, "第3轮完成。", ((1, 3),), 4, 0, True),
+        ]
+        with patch("src.tasks.AutoHotelTask.HotelSession") as session_cls, \
+                patch("src.tasks.AutoHotelTask.HotelEngine") as engine_cls, \
+                patch("src.tasks.AutoHotelTask.record_diagnostic") as diagnostic, \
+                patch("src.tasks.AutoHotelTask.default_ledger"):
+            engine_cls.return_value.run.side_effect = results
+            self.assertTrue(task.run())
+        self.assertEqual(engine_cls.call_count, 3)
+        self.assertEqual(task.sleep.call_args_list, [call(2.5), call(2.5)])
+        self.assertEqual(
+            task.record_income.call_args_list, [call("rooms", 4)],
+        )
+        message = task.info_set.call_args_list[-1].args[1]
+        self.assertEqual(
+            message, "已完成 3/3 轮旅馆（末轮：第3轮完成。）",
+        )
+        self.assertEqual(diagnostic.call_args.kwargs["completed_runs"], 3)
+        self.assertEqual(diagnostic.call_args.kwargs["rooms"], [(1, 3), (1, 3), (2, 3), (1, 3)])
+        self.assertEqual(diagnostic.call_args.kwargs["stamina_spent"], 180)
+
+        fail_task = self.make_task()
+        fail_task.config["Runs"] = 3
+        with patch("src.tasks.AutoHotelTask.HotelSession") as session_cls, \
+                patch("src.tasks.AutoHotelTask.HotelEngine") as engine_cls, \
+                patch("src.tasks.AutoHotelTask.record_diagnostic") as diagnostic, \
+                patch("src.tasks.AutoHotelTask.default_ledger"):
+            engine_cls.return_value.run.side_effect = [
+                HotelResult(True, "第1轮完成。", ((1, 3),), 5, 0, True),
+                HotelResult(False, "战斗失败停止。", ((1, 3),), 3, 0, True),
+            ]
+            self.assertFalse(fail_task.run())
+        self.assertEqual(engine_cls.call_count, 2)
+        fail_task.sleep.assert_called_once_with(2.5)
+        message = fail_task.info_set.call_args_list[-1].args[1]
+        self.assertEqual(message, "第 2/3 轮中止：战斗失败停止。")
+        fail_task.log_warning.assert_called_once_with(message, notify=True)
+        self.assertEqual(diagnostic.call_args.kwargs["completed_runs"], 1)
+
+    def test_multi_run_stops_after_quota_save_exit(self):
+        from src.hotel.engine import HotelResult
+
+        task = self.make_task()
+        task.config["Runs"] = 3
+        result = HotelResult(
+            True, "已达最大房间数并保存。", ((1, 3),), 4, 0, False,
+        )
+        with patch("src.tasks.AutoHotelTask.HotelSession") as session_cls, \
+                patch("src.tasks.AutoHotelTask.HotelEngine") as engine_cls, \
+                patch("src.tasks.AutoHotelTask.record_diagnostic"), \
+                patch("src.tasks.AutoHotelTask.default_ledger"):
+            engine_cls.return_value.run.return_value = result
+            self.assertTrue(task.run())
+        self.assertEqual(engine_cls.call_count, 1)
+        task.sleep.assert_not_called()
+        message = task.info_set.call_args_list[-1].args[1]
+        self.assertEqual(
+            message, "已完成 1/3 轮旅馆（末轮：已达最大房间数并保存。）",
+        )
+
+    def test_paid_config_without_budget_migrates_to_preserve_legacy_payment(self):
+        import json
+        import os
+        from tempfile import TemporaryDirectory
+
+        version_key = "_RewardOptInVersion"
+        cases = (
+            ({"Final Reward": "Double (x120)", version_key: 2}, "120"),
+            ({"Final Reward": "Single (x60)", version_key: 2}, "60"),
+            (
+                {"Final Reward": "Prefer Double (x120/x60)", version_key: 2},
+                "120",
+            ),
+            (
+                {"Final Reward": "Double (x120)", version_key: 2,
+                 "Stamina Budget": "240"},
+                "240",
+            ),
+            ({"Final Reward": "Decline (Free)", version_key: 2}, "60"),
+            ({"Final Reward": "Double (x120)", version_key: 1}, "60"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw), TemporaryDirectory() as folder:
+                old_cwd = os.getcwd()
+                os.chdir(folder)
+                try:
+                    Path("configs").mkdir()
+                    config_file = Path("configs/AutoHotelTask.json")
+                    config_file.write_text(json.dumps(raw), encoding="utf-8")
+                    task = self.make_task()
+                    task.load_config()
+                    saved = json.loads(config_file.read_text(encoding="utf-8"))
+                    self.assertEqual(task.config["Stamina Budget"], expected)
+                    self.assertEqual(saved["Stamina Budget"], expected)
+                finally:
+                    os.chdir(old_cwd)
 
 
 if __name__ == "__main__":

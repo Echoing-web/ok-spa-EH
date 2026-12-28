@@ -19,22 +19,31 @@ from ok.task.exceptions import TaskDisabledException
 
 from src.daily import ModuleResult, build_report, report_filename, write_report
 from src.daily_extras import DailyExtrasRunner
+from src.daily_estate_assist import DailyEstateAssistRunner
+from src.daily_topup import DailyTopupRunner
 from src.daily_plan import (
-    DAILY_STEPS, DEFAULT_PLAN_ORDER, GROUP_BY_ID, LEGACY_MASTER_KEY, ORDER_KEY,
+    ACTIVITY_CONFIG_KEY, DAILY_STEPS, DEFAULT_PLAN_ORDER, GROUP_BY_ID, LEGACY_MASTER_KEY, ORDER_KEY,
     PROGRESS_CURRENT_KEY, PROGRESS_DONE_KEY, PROGRESS_TOTAL_KEY,
     STEP_BY_ID, STEP_CONFIG_KEYS, VERSION_KEY, enabled_steps, execution_groups,
     migrate_plan, step_reason_key, step_state_key, upgrade_order, validate_order,
 )
 from src.daily_rewards import DailyRewardsRunner, TaskRewardsSession, confirm_world, report_text
-from src.daily_queue import load_rows, state_key
+from src.daily_queue import QUEUE_KEY, QUEUE_VERSION_KEY, load_rows, state_key
 from src.daily_queue_runtime import ConfigOverrides, DISABLED_REASON, QueueRuntime
+from src.queue_journal import QueueJournal, QueueJournalError
+from src.queue_policy import (
+    ALLOW_SPENDING_KEY, QUEUE_OPTION_DEFAULTS, SKIP_COFFEE_REWARD_KEY,
+    SKIP_RED_VINE_LOSS_KEY, option_enabled,
+)
 from src.diagnostic_log import record_diagnostic
 from src.event_log import record_event
 from src.game_close import (
     CLOSE_AFTER_DAILY_KEY, FORCE_CLOSE_AFTER_TIMEOUT_KEY, close_game_after_daily, close_message,
 )
 from src import gift_rules, training_options, training_queue
-from src.training import TrainingReport, TrainingRunner, training_report_text
+from src.training import (
+    TrainingReport, TrainingRunner, record_training_details, training_report_text,
+)
 from src.task_icons import task_icon
 from src.task_control import task_is_disabled
 from src.task_failure_diagnostics import _recently_captured_by_task
@@ -58,13 +67,17 @@ class AutoDailyTask(AutoEstateTask):
         self.description = (
             "One-click daily routine with an independent switch for every step. Turn "
             "steps on or off and drag them into the order you want: City Estate ordinary "
-            "income, 城中漫游 rewards, 侦探行令 rewards, 阶段计划 rewards, the merged activity "
-            "rewards page, and mailbox claim-all. Activity and mail are opt-in OCR steps; "
-            "activity opens with F1 from the world or 城中大事 from the main menu, "
-            "then claims only explicit 待领取 rewards. A failed step does not end "
-            "the run: later steps still run, and the final message lists which steps "
-            "succeeded and which failed. Every claim is checked against its receipt and "
-            "never buys levels, passes or bundles. The optional Run Auto Training module "
+            "income, optional estate assistance (claim, re-send teams, fill free estates; "
+            "off by default), 城中漫游 rewards, 侦探行令 rewards, 阶段计划 rewards, the "
+            "independent 开幕签到, 十四日推演 and 城区探索 activity steps, monthly card, "
+            "reputation, achievement and mailbox claim-all. The activity views open with F1 from the "
+            "world or 城中大事 from the menu and switch only through their calibrated side "
+            "entries; each claims explicit ready rewards. Optional activity top-up runs "
+            "either one Peak coffee shift or one green consumable only while activity < 100, "
+            "daily energy spent < 150 and the relevant task is incomplete. A failed step "
+            "does not end the run: later steps still run, and the final message lists which "
+            "steps succeeded and which failed. Every claim is checked against its receipt "
+            "and never buys levels, passes or bundles. The optional Run Auto Training module "
             "runs a chosen training dungeon before the daily steps. Weekly "
             "重案回顾 dungeons are also supported: they enter through the party page with the "
             "current team and always claim the single 60-stamina reward. Foreground, Simplified "
@@ -77,6 +90,10 @@ class AutoDailyTask(AutoEstateTask):
             LEGACY_MASTER_KEY: True,
             ORDER_KEY: list(DEFAULT_PLAN_ORDER),
             VERSION_KEY: 0,
+            # Hidden migration inbox: ok-script drops saved keys absent from
+            # default_config before migrate_plan() can read the old merged
+            # activity switch, so keep it accepted but never use it at runtime.
+            ACTIVITY_CONFIG_KEY: False,
         })
         self.default_config.update(training_options.TRAINING_DEFAULTS)
         # Partner gifts now live in eleven independent fields.  The two old
@@ -119,9 +136,13 @@ class AutoDailyTask(AutoEstateTask):
         self.default_config.update({
             CLOSE_AFTER_DAILY_KEY: False,
             FORCE_CLOSE_AFTER_TIMEOUT_KEY: False,
+            QUEUE_KEY: [],
+            QUEUE_VERSION_KEY: 0,
+            **QUEUE_OPTION_DEFAULTS,
         })
         training_options.configure(self)
         training_queue.configure(self)
+        self.config_description.update(training_options.TRAINING_ENERGY_HELP)
         self.config_description.update({
             "Claim Daily Rewards": "Legacy compatibility setting. It is applied only once "
                                    "during migration to carry an old off state into the "
@@ -135,12 +156,46 @@ class AutoDailyTask(AutoEstateTask):
                                   "never buys levels or unlocks passes.",
             "Claim Stage Plan Rewards": "Claim red-dotted 阶段计划 stage rewards. Requires "
                                         "Read Only (No Claim) to be off.",
-            "Claim Activity Rewards": "Opt-in OCR step for the merged 开幕签到 / 十四日推演 "
-                                      "page (城中大事). From the world it presses F1; from the "
-                                      "main menu it clicks 城中大事. Each explicit 待领取 reward "
-                                      "is clicked one at a time and settled only by a receipt "
-                                      "or a stable state change. Unknown layouts stop without "
-                                      "input.",
+            "Claim Activity Rewards": "Legacy compatibility inbox for the retired merged "
+                                      "activity switch. Only read once during migration to "
+                                      "seed the independent opening sign-in and fourteen-day "
+                                      "forecast switches; never used at runtime.",
+            "Claim Fourteen-day Forecast": "Claim explicit 待领取 rewards on the visible "
+                                           "十四日推演 view of 城中大事 one at a time, with "
+                                           "receipt or two-frame state verification.",
+            "Claim Sign-in Rewards": "Claim the single explicit 待领取 day on the 开幕签到 "
+                                     "view of 城中大事; day order is validated and never guessed.",
+            "Claim Reputation Rewards": "Opt-in. Open 履迹 from the Esc menu and claim "
+                                        "explicitly ready 领取/一键领取 rewards at the current "
+                                        "or a lower inspected level, once each with verification.",
+            "Claim Achievement Rewards": "Opt-in. Open the 成就 overview from the Esc menu's "
+                                         "second page and click only a unique 全部领取/一键领取 "
+                                         "button whose ready/grey state is confirmed.",
+            "Claim Monthly Card": "Handle only a visible monthly-card popup with 剩余天数 and "
+                                  "an exact 点击领取 or 点击空白区域关闭 button; never clicks "
+                                  "renewal, purchase or payment controls.",
+            "Run Estate Assistance": "Off by default. Claim finished assistance, use 一键协助 "
+                                     "to re-send the same teams, then assign two characters to "
+                                     "each free estate. Every commit click is ledgered and "
+                                     "verified; 召回 is never clicked.",
+            "Top Up Activity with Coffee": "Off by default. Only when activity < 100, "
+                                           "daily energy spent < 150 and the idle-schedule "
+                                           "task is incomplete, runs one Peak Service shift "
+                                           "and verifies one claim; the idle-schedule cost is "
+                                           "lowered in 2-point steps between 10 and 30 to fit "
+                                           "the remaining activity and budget (default top-up "
+                                           "priority: consumable → coffee → training, one use "
+                                           "per path). Skips or stops without consuming when "
+                                           "readings are unknown or insufficient; never "
+                                           "switches to Daily Service.",
+            "Top Up Activity with Consumable": "Off by default. Only when activity < 100, "
+                                               "daily energy spent < 150 and 使用任意 1 个消耗品 "
+                                               "is 0/1, uses one visible green-quality item and "
+                                               "verifies inventory drops by one (default top-up "
+                                               "priority: consumable → coffee → training, one "
+                                               "use per path). Unknown readings or path limits "
+                                               "stop without consuming; never buys or repeats "
+                                               "confirmation.",
             "Claim Mail Rewards": "Opt-in OCR step: use only the single visible 领取全部 / "
                                   "一键领取 button. Single attachments are left alone; never "
                                   "selects, deletes, or reads mail content.",
@@ -163,9 +218,12 @@ class AutoDailyTask(AutoEstateTask):
                              "Runs (1–99). One battle claimed with 2x counts as one run, so "
                              "any target is valid; each battle must still have enough stamina "
                              "for the selected multiplier.",
-            "Training Claim Multiplier": "Auto uses 2x whenever the current stamina can pay "
-                                         "the doubled bill and otherwise 1x. Explicit 1x/2x "
-                                         "never switch billing.",
+            "Training Claim Multiplier": "Auto and 2x claim the doubled reward whenever the "
+                                         "current stamina and remaining budget can pay 60; "
+                                         "when only 30 can be paid they automatically fall "
+                                         "back to a single claim. Explicit 1x always claims "
+                                         "30. Weekly 重案回顾 dungeons always claim the "
+                                         "single 60-stamina reward.",
             "Training Combat Timeout (s)": "Maximum seconds per fight before releasing the "
                                            "held mouse button and stopping (30–900).",
             "Training Reserved Stamina": "Stamina kept aside for other activities (0–240, "
@@ -189,13 +247,32 @@ class AutoDailyTask(AutoEstateTask):
                                            "open, terminate only that single leased game "
                                            "process. Never acts while a dialog is present. "
                                            "Off by default.",
+            QUEUE_KEY: "Internal ordered daily queue rows. Edit them on the Daily Tasks page.",
+            QUEUE_VERSION_KEY: "Internal version marker for the daily task queue.",
+            ALLOW_SPENDING_KEY: "Off by default. When off, queue rows either force their task's "
+                                "spending switches off for that run or are skipped without input; "
+                                "resuming an interrupted pass never turns it on. Set it on the "
+                                "Daily Tasks page before starting a spending pass.",
+            SKIP_COFFEE_REWARD_KEY: "Off by default. After a cost-free Coffee Workshop row finishes "
+                                    "its configured work and another enabled row follows, click the "
+                                    "verified Skip button once to leave the reward page; otherwise "
+                                    "the reward is preserved and later rows wait for a manual check.",
+            SKIP_RED_VINE_LOSS_KEY: "Off by default. Only after a Red Vine row failed on a verified "
+                                    "failure page without a claimed reward and another enabled row "
+                                    "follows, click the left Exit button once; ambiguous or "
+                                    "unchanged pages keep the reward and stop without retrying.",
         })
         # Plan-internal fields stay hidden in task settings. The task itself is
         # kept in the executor for scheduling but is not shown as a manual card.
+        self.config_description.update({
+            step.config_key: step.help_en for step in DAILY_STEPS
+            if step.config_key not in self.config_description
+        })
         self.config_type.update({
             key: {"hidden": True}
             for key in (
                 LEGACY_MASTER_KEY, "Run City Estate Income", ORDER_KEY, VERSION_KEY,
+                ACTIVITY_CONFIG_KEY, QUEUE_KEY, QUEUE_VERSION_KEY,
             )
         })
         self.config_type.update({
@@ -205,6 +282,7 @@ class AutoDailyTask(AutoEstateTask):
             "Training Claim Multiplier": {
                 "options": list(training_options.TRAINING_CLAIM_MULTIPLIERS),
             },
+            **{key: {} for key in training_options.TRAINING_ENERGY_DEFAULTS},
         })
         # The merged standalone Auto Training task owns the visible training
         # settings. Keep their schema here for validation but never duplicate
@@ -212,7 +290,8 @@ class AutoDailyTask(AutoEstateTask):
         for key in (*training_options.SELECTION_KEYS, "Run Auto Training",
                     "Training Mode", "Training Runs", "Training Claim Multiplier",
                     training_options.TRAINING_RESERVED_STAMINA,
-                    "Training Combat Timeout (s)", *training_queue.QUEUE_KEYS):
+                    "Training Combat Timeout (s)", *training_queue.QUEUE_KEYS,
+                    *training_options.TRAINING_ENERGY_DEFAULTS):
             self.config_type.setdefault(key, {})["hidden"] = True
         self._last_estate_run = None
 
@@ -284,9 +363,16 @@ class AutoDailyTask(AutoEstateTask):
             if gift_rules.normalize_config(probe) is None:
                 return f"{key} is invalid."
             return None
-        if key in {*STEP_CONFIG_KEYS, LEGACY_MASTER_KEY}:
+        if key in {*STEP_CONFIG_KEYS, LEGACY_MASTER_KEY, ACTIVITY_CONFIG_KEY,
+                   ALLOW_SPENDING_KEY, SKIP_COFFEE_REWARD_KEY, SKIP_RED_VINE_LOSS_KEY}:
             if not isinstance(value, bool):
                 return f"{key} must be true or false."
+            return None
+        if key == QUEUE_KEY:
+            return None if isinstance(value, list) else "Daily Task Queue must be a list."
+        if key == QUEUE_VERSION_KEY:
+            if isinstance(value, bool) or not isinstance(value, int):
+                return "Daily Task Queue Version must be an integer."
             return None
         if key == VERSION_KEY:
             if isinstance(value, bool) or not isinstance(value, int):
@@ -294,6 +380,8 @@ class AutoDailyTask(AutoEstateTask):
             return None
         if key == "Run Auto Training":
             return None if isinstance(value, bool) else "Run Auto Training must be true or false."
+        if key in training_options.TRAINING_ENERGY_DEFAULTS:
+            return training_options.energy_validation_error(key, value)
         if key == "Training Mode" and value not in training_options.TRAINING_MODES:
             return "Training Mode must select a supported mode."
         if (key == "Training Claim Multiplier"
@@ -422,9 +510,14 @@ class AutoDailyTask(AutoEstateTask):
 
     def _run_extras(self, sections=None):
         selected = list(self._extra_sections() if sections is None else sections)
-        runner = DailyExtrasRunner(TaskRewardsSession(self),
-                                   sections=selected,
-                                   report_unselected=False)
+        return self._run_section_runner(
+            "daily_extras",
+            DailyExtrasRunner(TaskRewardsSession(self), sections=selected,
+                              report_unselected=False),
+            selected,
+        )
+
+    def _run_section_runner(self, module, runner, selected):
         report = runner.run()
         status = ("failed" if report.outcome == "failed"
                   else report.outcome if report.outcome in ("completed", "partial", "stopped")
@@ -442,7 +535,7 @@ class AutoDailyTask(AutoEstateTask):
                 reasons.setdefault(
                     name, str(report.reason) or "The task was stopped; no further input was sent.")
         return ModuleResult(
-            module="daily_extras",
+            module=module,
             status=status,
             success=status == "completed",
             outcome=summary,
@@ -452,6 +545,26 @@ class AutoDailyTask(AutoEstateTask):
             report=report_text(report),
             steps=steps,
             reasons=reasons,
+        )
+
+    def _run_assist(self, sections=None):
+        selected = list(sections or ["assist"])
+        return self._run_section_runner(
+            "daily_estate_assist",
+            DailyEstateAssistRunner(TaskRewardsSession(self), sections=selected,
+                                    report_unselected=False),
+            selected,
+        )
+
+    def _run_topup(self, sections=None):
+        selected = list(sections or [step_id for step_id in ("coffee_topup", "consumable_topup")
+                                     if step_id in dict(
+                                         (step.id, step) for step in DAILY_STEPS)])
+        return self._run_section_runner(
+            "daily_topup",
+            DailyTopupRunner(TaskRewardsSession(self), sections=selected,
+                             report_unselected=False),
+            selected,
         )
 
     @staticmethod
@@ -489,6 +602,7 @@ class AutoDailyTask(AutoEstateTask):
             training_options.TRAINING_RESERVED_STAMINA,
             training_options.TRAINING_RESERVED_STAMINA_DEFAULT,
         ))
+        energy = training_options.energy_kwargs(self.config)
         if training_queue.enabled(self.config):
             try:
                 items = training_queue.read(self.config)
@@ -499,6 +613,7 @@ class AutoDailyTask(AutoEstateTask):
             runner = training_queue.TrainingQueueRunner(
                 TaskRewardsSession(self), items, multiplier=multiplier,
                 combat_timeout=combat_timeout, reserve=reserve,
+                total_budget=energy["total_budget"],
             )
         else:
             selection = training_options.selection(self.config)
@@ -517,8 +632,12 @@ class AutoDailyTask(AutoEstateTask):
                 multiplier=multiplier, dungeon=dungeon,
                 combat_timeout=combat_timeout, reserve=reserve,
                 goal_material=goal_material,
+                total_budget=energy["total_budget"],
+                allow_energy_use=energy["allow_energy_use"],
+                stabilizer_max=energy["stabilizer_max"],
             )
         report = runner.run()
+        record_training_details(self, report)
         if report.outcome in ("not_applicable", "skipped"):
             return report, None
         status = ("failed" if report.outcome == "failed"
@@ -542,15 +661,21 @@ class AutoDailyTask(AutoEstateTask):
             return self._module_result(bool(estate_ok))
         if kind == "rewards":
             return self._run_rewards(members)
+        if kind == "assist":
+            return self._run_assist(members)
+        if kind == "topup":
+            return self._run_topup(members)
         if kind == "gifts":
             from src.daily_gifts import GiftRunner
             # An enabled queue row is authoritative for this run.  The old
             # runner still checks legacy switches; present a read-only view
             # rather than mutating (and possibly persisting) user settings.
-            effective = ConfigOverrides(self.config, {
+            overrides = {
                 "Read Only (No Claim)": False,
                 "Enable Partner Gifts": True,
-            })
+            }
+            overrides.update(getattr(self, "_queue_row_overrides", {}) or {})
+            effective = ConfigOverrides(self.config, overrides)
             return GiftRunner(TaskRewardsSession(self)).run(effective)
         if kind == "training":
             report, result = self._run_training()
@@ -597,19 +722,49 @@ class AutoDailyTask(AutoEstateTask):
     # ------------------------------------------------------------------
     # Queue-driven run: ordered rows with fail-closed recovery between them.
     # ------------------------------------------------------------------
-    def _queue_leave_page(self, target):
-        """One recovery attempt after a borrowed manual task has run.
+    def _queue_journal(self):
+        injected = getattr(self, "_queue_journal_override", None)
+        if injected is not None:
+            return injected
+        config_file = getattr(self.config, "config_file", None)
+        if config_file:
+            return QueueJournal(Path(config_file).parent / "recovery" / "daily_queue_state.json")
+        return QueueJournal(None)
 
-        This is the single seam tests replace with an offline result.  The
-        production implementations use only verified, fail-closed navigation:
-        coffee gets its own receipt/menu exit; the other allow-listed tasks
-        return through the shared world/menu navigation.
+    def queue_recovery_state(self):
+        """Return ``(state, error)`` of the durable daily-queue progress journal."""
+        return self._queue_journal().load()
+
+    def queue_has_unresolved_item(self) -> bool:
+        state, error = self.queue_recovery_state()
+        return bool(error or QueueJournal.active_unresolved(state))
+
+    def has_pending_queue_progress(self) -> bool:
+        state, error = self.queue_recovery_state()
+        return bool(state or error)
+
+    def confirm_and_skip_current(self) -> bool:
+        """Archive the row awaiting a human check and resume from the next row."""
+        from src.pending_charges import default_ledger
+
+        if default_ledger().snapshot().blocked:
+            raise QueueJournalError(
+                "Resolve pending charge records before skipping the current queue item."
+            )
+        _, skipped = self._queue_journal().confirm_and_skip_current()
+        return bool(skipped)
+
+    def _queue_leave_page(self, target):
+        """One bounded recovery attempt after a borrowed manual task has run.
+
+        This is the single seam tests replace with an offline result.  Handoff
+        facts (spending/handoff authorization, confirmed child outcome, later
+        rows) travel in ``_queue_handoff_context`` while the runtime calls it.
         """
-        if target == "AutoCoffeeTask":
-            from src.coffee.navigation import leave_workshop
-            return leave_workshop(self)
-        from src.daily_navigation import return_home
-        return return_home(task=self)
+        from src.daily_queue_exit import leave_after_row
+
+        context = getattr(self, "_queue_handoff_context", None)
+        return leave_after_row(self, target, context)
 
     @staticmethod
     def _queue_label(record):
@@ -626,10 +781,89 @@ class AutoDailyTask(AutoEstateTask):
         # queue version; load_rows only reads queue state from here on.
         migrate_plan(self.config)
         rows, queue_error = load_rows(self.config)
-        outcome = QueueRuntime(self).run(rows) if not queue_error else None
+        journal = self._queue_journal()
+        journal_state, journal_error = journal.load()
+        resume = False
+        resumed_from = ""
+        effective_allow = option_enabled(self.config, ALLOW_SPENDING_KEY)
+        effective_skip_coffee = option_enabled(self.config, SKIP_COFFEE_REWARD_KEY)
+        effective_skip_vine = option_enabled(self.config, SKIP_RED_VINE_LOSS_KEY)
+        if not queue_error and journal_error:
+            queue_error = journal_error
+        elif not queue_error and journal_state is not None:
+            if QueueJournal.active_unresolved(journal_state):
+                active = journal_state.get("active") or (journal_state.get("pending") or [""])[0]
+                reason = journal_state.get("reason", "")
+                detail = f" at {active}" if active else ""
+                if reason:
+                    detail += f" ({reason})"
+                queue_error = (
+                    "The previous daily queue pass stopped with an unresolved item"
+                    f"{detail}. Confirm the game screen and pending charge ledger, then use "
+                    "Confirm and Skip Current in the Daily Tasks page before running again."
+                )
+            else:
+                from src.pending_charges import default_ledger
+
+                if default_ledger().snapshot().blocked:
+                    queue_error = (
+                        "Resolve pending charge records before resuming the unfinished daily queue."
+                    )
+                else:
+                    resume_rows = journal.resume_rows(journal_state)
+                    if not resume_rows:
+                        journal.clear()
+                        journal_state = None
+                    else:
+                        rows = resume_rows
+                        resume = True
+                        resumed_from = str(journal_state.get("active") or "")
+                        effective_allow = False
+                        effective_skip_coffee = False
+                        effective_skip_vine = False
+        elif not queue_error and effective_allow:
+            from src.pending_charges import default_ledger
+
+            if default_ledger().snapshot().blocked:
+                queue_error = (
+                    "Resolve pending charge records before starting a queue pass with spending allowed."
+                )
+        if not queue_error and not resume:
+            try:
+                journal_state = journal.begin(
+                    rows,
+                    allow_spending=effective_allow,
+                    skip_coffee_reward=effective_skip_coffee,
+                    skip_red_vine_loss=effective_skip_vine,
+                )
+            except QueueJournalError as exc:
+                queue_error = str(exc)
+        outcome = None
+        if not queue_error:
+            outcome = QueueRuntime(
+                self,
+                allow_spending=effective_allow,
+                skip_coffee_reward=effective_skip_coffee,
+                skip_red_vine_loss=effective_skip_vine,
+            ).run(rows)
+            if journal_state is not None:
+                try:
+                    journal.record_run(
+                        journal_state,
+                        outcome.records,
+                        cancelled=outcome.cancelled,
+                        cleanup_failed=outcome.cleanup_failed,
+                        cleanup_reason=outcome.cleanup_reason,
+                    )
+                except QueueJournalError as exc:
+                    queue_error = str(exc)
         results = list(outcome.results) if outcome is not None else []
         records = list(outcome.records) if outcome is not None else []
         notices = list(outcome.notices) if outcome is not None else []
+        if resume:
+            notices.append("Resumed the unfinished daily queue from the next pending row with spending and reward skipping off.")
+            if resumed_from:
+                notices.append(f"Resumed after interrupted row: {resumed_from}.")
         cancelled = bool(outcome.cancelled) if outcome is not None else False
         if not cancelled and task_is_disabled(self):
             cancelled = True

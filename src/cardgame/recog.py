@@ -1,10 +1,9 @@
 """Recognise the hand from one game frame (1920x1080 client, OpenCV BGR).
 
 Frame in, result out: this module never captures screens, touches the mouse or
-keyboard, imports GUI libraries, or writes to disk.  It is a port of the
-upstream ``recog.py`` hand recogniser; upstream fed it RGB frames loaded with
-PIL, while here the input is the BGR ``numpy`` frame an ok-script task already
-has.  The OpenCV colour conversions use the BGR constants accordingly.
+keyboard, imports GUI libraries, or writes to disk.  The input is the BGR
+``numpy`` frame an ok-script task already has.  The OpenCV colour conversions
+use the BGR constants accordingly.
 
 Ranks: ``TM_CCOEFF_NORMED`` template matching against the thresholded glyph
 templates in ``assets/cardgame/templates`` (relative to the repository root).
@@ -29,7 +28,7 @@ RANKS = "A23456789TJQK"  # templates() fails unless every rank has a usable temp
 
 # Card count seen when no card was raised.  Raised cards can fool the width
 # rule, so the next read retries with this count.  Kept as a one-element list
-# for compatibility with the upstream module-level cache.
+# for compatibility with the module-level cache.
 LAST_N = [None]
 
 

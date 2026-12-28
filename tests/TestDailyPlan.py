@@ -71,8 +71,9 @@ class TestDailyPlanModel(unittest.TestCase):
         self.assertEqual(normalize_order(None), list(DEFAULT_PLAN_ORDER))
         saved = ["training", "mail", "roam", "estate", "signin", "pass", "plan"]
         self.assertEqual(normalize_order(saved), [
-            "training", "mail", "roam", "estate", "activity", "pass", "plan",
-            "gifts",
+            "training", "mail", "roam", "monthly", "estate", "reputation",
+            "achievement", "exploration", "signin", "forecast", "pass", "plan",
+            "estate_assist", "gifts", "coffee_topup", "consumable_topup",
         ])
 
     def test_migration_runs_once_and_legacy_off_does_not_reactivate_claims(self):
@@ -85,15 +86,19 @@ class TestDailyPlanModel(unittest.TestCase):
         self.assertTrue(migrate_plan(legacy))
         self.assertEqual(legacy[VERSION_KEY], PLAN_VERSION)
         self.assertTrue(legacy[LEGACY_MASTER_KEY])
-        self.assertEqual(enabled_steps(legacy), [DAILY_STEPS[0]])
-        for key in STEP_CONFIG_KEYS[1:]:
+        self.assertEqual([step.id for step in enabled_steps(legacy)],
+                         ["monthly", "estate"])
+        for key in ("Claim Roam Rewards", "Claim Pass Rewards",
+                    "Claim Stage Plan Rewards", "Claim Mail Rewards"):
             self.assertFalse(legacy[key])
         # A later manual edit of the hidden legacy key cannot override switches.
         legacy[LEGACY_MASTER_KEY] = True
         self.assertFalse(migrate_plan(legacy))
-        self.assertEqual(enabled_steps(legacy), [DAILY_STEPS[0]])
+        self.assertEqual([step.id for step in enabled_steps(legacy)],
+                         ["monthly", "estate"])
         legacy["Claim Mail Rewards"] = True
-        self.assertEqual([step.id for step in enabled_steps(legacy)], ["estate", "mail"])
+        self.assertEqual([step.id for step in enabled_steps(legacy)],
+                         ["monthly", "estate", "mail"])
 
     def test_migration_preserves_individual_switches_when_legacy_master_was_on(self):
         defaults = {step.config_key: step.default_enabled for step in DAILY_STEPS}
@@ -104,7 +109,7 @@ class TestDailyPlanModel(unittest.TestCase):
         self.assertTrue(migrate_plan(defaults))
         self.assertEqual(
             [step.id for step in enabled_steps(defaults)],
-            ["estate", "roam", "plan", "mail"],
+            ["monthly", "estate", "roam", "plan", "mail"],
         )
         self.assertFalse(migrate_plan(defaults))
 
@@ -114,8 +119,9 @@ class TestDailyPlanModel(unittest.TestCase):
                   "Run Auto Training": True}
         self.assertTrue(migrate_plan(config))
         self.assertEqual(config[ORDER_KEY], [
-            "training", "mail", "roam", "estate", "activity", "pass", "plan",
-            "gifts",
+            "training", "mail", "roam", "monthly", "estate", "reputation",
+            "achievement", "exploration", "signin", "forecast", "pass", "plan",
+            "estate_assist", "gifts", "coffee_topup", "consumable_topup",
         ])
         self.assertEqual(config[VERSION_KEY], PLAN_VERSION)
         self.assertFalse(migrate_plan(config))
@@ -127,53 +133,74 @@ class TestDailyPlanModel(unittest.TestCase):
         self.assertFalse(config["Run Auto Training"])
         self.assertEqual(config[ORDER_KEY], list(DEFAULT_PLAN_ORDER))
         self.assertEqual([step.id for step in enabled_steps(config)],
-                         ["estate", "roam", "pass", "plan"])
+                         ["monthly", "estate", "roam", "pass", "plan"])
 
     def test_enabled_steps_follow_saved_order_and_each_own_switch(self):
         config = {step.config_key: step.default_enabled for step in DAILY_STEPS}
         order = ["mail", "plan", "training", "activity", "estate", "pass", "roam", "gifts"]
         config.update({ORDER_KEY: order, VERSION_KEY: 1, LEGACY_MASTER_KEY: True})
-        self.assertEqual([s.id for s in enabled_steps(config)], ["plan", "estate", "pass", "roam"])
+        self.assertEqual([s.id for s in enabled_steps(config)],
+                         ["plan", "monthly", "estate", "pass", "roam"])
         config["Claim Pass Rewards"] = False
         config["Claim Mail Rewards"] = True
+        # The old merged key is a migration inbox only after v9.
         config["Claim Activity Rewards"] = True
+        self.assertEqual([s.id for s in enabled_steps(config)],
+                         ["mail", "plan", "monthly", "estate", "roam"])
+        config["Claim Sign-in Rewards"] = True
+        config["Claim Fourteen-day Forecast"] = True
         config["Run Auto Training"] = True
         self.assertEqual([s.id for s in enabled_steps(config)],
-                         ["mail", "plan", "training", "activity", "estate", "roam"])
+                         ["mail", "plan", "training", "signin", "forecast",
+                          "monthly", "estate", "roam"])
         # The legacy master is migration-only; it cannot override visible switches.
         config[LEGACY_MASTER_KEY] = False
         self.assertEqual(
             [s.id for s in enabled_steps(config)],
-            ["mail", "plan", "training", "activity", "estate", "roam"],
+            ["mail", "plan", "training", "signin", "forecast",
+             "monthly", "estate", "roam"],
         )
 
     def test_execution_groups_coalesce_adjacent_steps_without_reordering(self):
         by_id = {step.id: step for step in DAILY_STEPS}
-        steps = [by_id[x] for x in ("roam", "pass", "mail", "plan", "activity", "estate")]
+        steps = [by_id[x] for x in (
+            "roam", "pass", "mail", "plan", "forecast", "estate",
+            "coffee_topup", "consumable_topup")]
         self.assertEqual(execution_groups(steps), [
             ("rewards", ("roam", "pass")), ("extras", ("mail",)),
-            ("rewards", ("plan",)), ("extras", ("activity",)), ("estate", ("estate",)),
+            ("rewards", ("plan",)), ("extras", ("forecast",)),
+            ("estate", ("estate",)),
+            ("topup", ("coffee_topup", "consumable_topup")),
         ])
         self.assertEqual(execution_groups([]), [])
 
     def test_shift_and_drop_helpers_preserve_all_steps_and_handle_edges(self):
         original = list(DEFAULT_PLAN_ORDER)
         self.assertEqual(shift_step(original, "training", -1), original)
-        self.assertEqual(shift_step(original, "gifts", 1),
-                         ["training", "estate", "roam", "gifts", "pass", "plan",
-                          "activity", "mail"])
+        self.assertEqual(shift_step(original, "gifts", 1), [
+            "training", "monthly", "estate", "estate_assist", "roam", "gifts",
+            "pass", "plan", "reputation", "achievement", "exploration", "signin",
+            "forecast", "mail", "coffee_topup", "consumable_topup",
+        ])
         self.assertEqual(shift_step(original, "unknown", 1), original)
-        self.assertEqual(shift_step(original, "plan", 1)[4:7], ["pass", "activity", "plan"])
-        self.assertEqual(shift_step(original, "plan", -1)[4:7], ["plan", "pass", "activity"])
+        plan_index = original.index("plan")
+        self.assertEqual(shift_step(original, "plan", 1)[plan_index - 1:plan_index + 2],
+                         ["pass", "reputation", "plan"])
+        self.assertEqual(shift_step(original, "plan", -1)[plan_index - 1:plan_index + 2],
+                         ["plan", "pass", "reputation"])
         # Drop before/after accounts for removing the source first, both ways.
-        self.assertEqual(place_step(original, "mail", "estate", True),
-                         ["training", "mail", "estate", "gifts", "roam", "pass", "plan",
-                          "activity"])
-        self.assertEqual(place_step(original, "estate", "mail", False),
-                         ["training", "gifts", "roam", "pass", "plan", "activity", "mail",
-                          "estate"])
-        self.assertEqual(place_step(original, "mail", "roam", False)[:5],
-                         ["training", "estate", "gifts", "roam", "mail"])
+        self.assertEqual(place_step(original, "mail", "estate", True), [
+            "training", "monthly", "mail", "estate", "estate_assist", "gifts",
+            "roam", "pass", "plan", "reputation", "achievement", "exploration",
+            "signin", "forecast", "coffee_topup", "consumable_topup",
+        ])
+        self.assertEqual(place_step(original, "estate", "mail", False), [
+            "training", "monthly", "estate_assist", "gifts", "roam", "pass",
+            "plan", "reputation", "achievement", "exploration", "signin",
+            "forecast", "mail", "estate", "coffee_topup", "consumable_topup",
+        ])
+        self.assertEqual(place_step(original, "mail", "roam", False)[:6],
+                         ["training", "monthly", "estate", "estate_assist", "gifts", "roam"])
         self.assertEqual(place_step(original, "roam", "roam", True), original)
         self.assertEqual(place_step(original, "unknown", "mail", True), original)
 
@@ -329,6 +356,7 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
             ORDER_KEY: order, VERSION_KEY: 1, "Read Only (No Claim)": False,
             "Claim Mail Rewards": True, "Claim Sign-in Rewards": True,
             "Run Auto Training": True,
+            "Allow Task Spending": True,
         })
         from src.training import TrainingReport
         task._run_training = Mock(return_value=(TrainingReport(
@@ -367,16 +395,20 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
             extras.side_effect = make_extras
             self.assertTrue(task.run())
         self.assertEqual(calls, [
-            ("rewards", ["plan"]), "estate", ("extras", ["activity"]),
-            ("rewards", ["roam"]), ("extras", ["mail"]), ("rewards", ["pass"]),
+            ("rewards", ["plan"]), ("extras", ["monthly"]), "estate",
+            ("extras", ["signin"]), ("rewards", ["roam"]),
+            ("extras", ["mail"]), ("rewards", ["pass"]),
         ])
         report = self.saved_report(task)
         self.assertEqual(report["status"], "completed")
         self.assertEqual([item["module"] for item in report["modules"]],
-                         ["daily_rewards", "city_estate", "daily_extras", "daily_rewards",
-                          "daily_extras", "daily_rewards"])
+                         ["daily_rewards", "daily_extras", "city_estate", "daily_extras",
+                          "daily_rewards", "daily_extras", "daily_rewards"])
         self.assertEqual(report["modules"][0]["outcome"], "plan=claimed")
-        self.assertIn("Disabled daily steps: gifts.", report["message"])
+        self.assertIn(
+            "Disabled daily steps: reputation, achievement, exploration, forecast, gifts, "
+            "estate_assist, coffee_topup, consumable_topup.",
+            report["message"])
         task._run_training.assert_called_once_with()
 
     def test_disabled_step_is_skipped_without_calling_its_runner(self):
@@ -384,7 +416,8 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
 
         task = self.make_task()
         task.config.update({VERSION_KEY: 1, "Read Only (No Claim)": False,
-                            "Claim Pass Rewards": False, "Claim Roam Rewards": False})
+                            "Claim Pass Rewards": False, "Claim Roam Rewards": False,
+                            "Claim Monthly Card": False})
         calls = []
         report = RewardsReport(outcome="completed", returned_home=True,
                                claim_confirmed=True, sections={"plan": "claimed"})
@@ -398,8 +431,11 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
             self.assertTrue(task.run())
         self.assertEqual(calls, ["estate", ("rewards", ["plan"])])
         saved = self.saved_report(task)
-        self.assertIn("Disabled daily steps: roam, pass, activity, mail, training, gifts.",
-                      saved["message"])
+        self.assertIn(
+            "Disabled daily steps: roam, pass, monthly, reputation, achievement, "
+            "exploration, signin, forecast, mail, training, gifts, estate_assist, "
+            "coffee_topup, consumable_topup.",
+            saved["message"])
 
     def test_failed_group_does_not_stop_later_groups_and_message_lists_each_step(self):
         from src.tasks.AutoDailyTask import AutoDailyTask
@@ -446,7 +482,8 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
             rewards.side_effect = make_rewards
             self.assertFalse(task.run())
         self.assertEqual(calls, [
-            ("extras", ["mail"]), ("rewards", ["pass"]), ("extras", ["activity"]),
+            ("extras", ["mail"]), ("rewards", ["pass"]),
+            ("extras", ["signin"]), ("extras", ["monthly"]),
             "estate", ("rewards", ["roam"]), ("rewards", ["plan"]),
         ])
         extras.assert_called()
@@ -455,14 +492,21 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
         saved = self.saved_report(task)
         self.assertEqual(saved["status"], "failed")
         self.assertFalse(saved["success"])
-        self.assertEqual(len(saved["modules"]), 6)
+        self.assertEqual(len(saved["modules"]), 7)
         self.assertEqual([item["module"] for item in saved["modules"]],
                          ["daily_extras", "daily_rewards", "daily_extras",
-                          "city_estate", "daily_rewards", "daily_rewards"])
+                          "daily_extras", "city_estate", "daily_rewards",
+                          "daily_rewards"])
         self.assertIn(
             "Step results: Mail claim-all=failed; Detective Pass rewards=failed; "
-            "Activity page claims=failed; City Estate income=completed; Roam rewards=failed; "
-            "Stage Plan rewards=completed; Auto Training=skipped; Partner gifts=skipped.",
+            "Reputation rewards (履迹)=skipped; Achievement rewards=skipped; "
+            "Exploration rewards (城区探索)=skipped; "
+            "Opening sign-in rewards=failed; Fourteen-day forecast rewards=skipped; "
+            "Monthly card daily reward=failed; City Estate income=completed; "
+            "Roam rewards=failed; Stage Plan rewards=completed; Auto Training=skipped; "
+            "Estate assistance (claim + dispatch)=skipped; Partner gifts=skipped; "
+            "Activity top-up · Peak coffee=skipped; "
+            "Activity top-up · Green consumable=skipped.",
             saved["message"],
         )
         self.assertNotIn("Clean up Coffee", saved["message"])
@@ -475,7 +519,8 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
             if isinstance(args[0][0], str) and args[0][0].startswith("Daily Plan State: ")
         }
         self.assertEqual(published["Daily Plan State: mail"], "failed")
-        self.assertEqual(published["Daily Plan State: activity"], "failed")
+        self.assertEqual(published["Daily Plan State: signin"], "failed")
+        self.assertEqual(published["Daily Plan State: monthly"], "failed")
         self.assertEqual(published["Daily Plan State: estate"], "completed")
         self.assertEqual(published["Daily Plan State: plan"], "completed")
         self.assertEqual(published["Daily Plan State: training"], "off")
@@ -501,8 +546,9 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
         extras.assert_not_called()
         saved = self.saved_report(task)
         self.assertEqual(len(saved["modules"]), 1)
-        self.assertIn("Read Only (No Claim) is on. Skipped steps: mail, activity.",
-                      saved["message"])
+        self.assertIn(
+            "Read Only (No Claim) is on. Skipped steps: mail, monthly, signin.",
+            saved["message"])
 
     def test_all_steps_off_is_a_failed_noop_with_a_clear_reason(self):
         from src.tasks.AutoDailyTask import AutoDailyTask
@@ -549,36 +595,39 @@ class TestDailyPlanPanel(unittest.TestCase):
             config = {step.config_key: step.default_enabled for step in DAILY_STEPS}
             config.update({ORDER_KEY: [step.id for step in DAILY_STEPS], VERSION_KEY: 1})
             panel = DailyPlanPanel(config)
-            panel.resize(860, 680)
+            panel.resize(860, 1300)
             panel.show()
             app.processEvents()
-            assert [r.step.id for r in panel.rows.values()] == ['estate','roam','pass','plan','activity','mail','training','gifts']
+            original = [step.id for step in DAILY_STEPS]
+            assert [r.step.id for r in panel.rows.values()] == original
             assert panel.rows['mail'].switch.isChecked() is False
-            assert panel.count_label.text() == '已启用 4 / 8'
+            assert panel.count_label.text() == '已启用 5 / 16'
 
             panel.rows['mail'].switch.click()
             app.processEvents()
             assert config['Claim Mail Rewards'] is True
-            assert panel.count_label.text() == '已启用 5 / 8'
+            assert panel.count_label.text() == '已启用 6 / 16'
             assert panel.rows['mail'].switch.accessibleName().endswith('切换此步骤。')
             assert all(row.switch.toolTip() == '' for row in panel.rows.values())
 
             # The six-dot grip moves rows inline, with no native drag pixmap.
             from PySide6.QtCore import QPoint, Qt
-            original = ['estate','roam','pass','plan','activity','mail','training','gifts']
-            handle = panel.rows['activity'].handle
+            handle = panel.rows['forecast'].handle
             press = handle.mapToGlobal(QPoint(handle.width() // 2, handle.height() // 2))
-            assert panel.start_drag('activity', press)
+            assert panel.start_drag('forecast', press)
             assert panel._drag_proxy is not None
-            assert panel.rows['activity'].graphicsEffect() is not None
+            assert panel.rows['forecast'].graphicsEffect() is not None
             target_y = (panel.rows['plan'].y() + 12
-                        - panel.rows['activity'].height() // 2 + panel._drag_offset)
-            panel.move_drag('activity', panel.mapToGlobal(QPoint(20, target_y)))
+                        - panel.rows['forecast'].height() // 2 + panel._drag_offset)
+            panel.move_drag('forecast', panel.mapToGlobal(QPoint(20, target_y)))
             assert [panel._ordered_rows()[i].step.id for i in range(6)] == [
-                'estate','roam','pass','activity','plan','mail']
+                'estate','roam','pass','forecast','plan','monthly']
             panel.finish_drag(commit=True)
-            assert config[ORDER_KEY] == ['estate','roam','pass','activity','plan','mail','training','gifts']
-            assert panel._drag_proxy is None and panel.rows['activity'].graphicsEffect() is None
+            expected_after_drag = list(original)
+            expected_after_drag.remove('forecast')
+            expected_after_drag.insert(expected_after_drag.index('plan'), 'forecast')
+            assert config[ORDER_KEY] == expected_after_drag
+            assert panel._drag_proxy is None and panel.rows['forecast'].graphicsEffect() is None
 
             # Cancelling a drag restores the previous order without saving.
             config[ORDER_KEY] = list(original)
@@ -590,7 +639,7 @@ class TestDailyPlanPanel(unittest.TestCase):
             assert panel._ordered_rows()[0].step.id == 'mail'
             panel.finish_drag(commit=False)
             assert panel.order() == original
-            assert [panel._rows_layout.itemAt(i).widget().step.id for i in range(8)] == original
+            assert [panel._rows_layout.itemAt(i).widget().step.id for i in range(16)] == original
 
             # Keyboard reordering works on the focused grip, in both directions.
             from PySide6.QtCore import QEvent
@@ -702,14 +751,17 @@ class TestDailyPlanPanel(unittest.TestCase):
             assert not detail.form.is_empty
             assert detail.tabs.current_key() == 'settings'
             keys = set(detail.form.config_widget_by_key)
-            visible_controls = set(original_values) - {LEGACY_MASTER_KEY}
+            visible_controls = set(original_values) - {
+                LEGACY_MASTER_KEY, 'Claim Activity Rewards'}
             assert visible_controls.issubset(keys)
             assert {
                 'Read Only (No Claim)', 'Accept One Extra Column', 'OCR Threshold',
                 'Navigation Timeout (s)', 'Step Timeout (s)',
             }.issubset(keys)
+            assert task.config_type['Claim Activity Rewards'].get('hidden')
             assert not keys.intersection({
-                LEGACY_MASTER_KEY, 'Run City Estate Income', ORDER_KEY, VERSION_KEY,
+                LEGACY_MASTER_KEY, 'Claim Activity Rewards', 'Run City Estate Income',
+                ORDER_KEY, VERSION_KEY,
             })
             for key in visible_controls:
                 assert detail.form.config_widget_by_key[key].isVisible()
@@ -727,25 +779,31 @@ class TestDailyPlanPanel(unittest.TestCase):
             app = QApplication.instance() or QApplication([])
             cfg.language = Language.ENGLISH
             from src.daily_plan_panel import DailyPlanPanel
-            from src.daily_plan import ORDER_KEY, VERSION_KEY
-            config = {VERSION_KEY: 1, ORDER_KEY: ['estate','roam','pass','plan','signin','mail'],
-                      'Run City Estate Income': True, 'Claim Roam Rewards': False,
-                      'Claim Pass Rewards': True, 'Claim Stage Plan Rewards': True,
-                      'Claim Sign-in Rewards': False, 'Claim Mail Rewards': False}
+            from src.daily_plan import DAILY_STEPS, DEFAULT_PLAN_ORDER, ORDER_KEY, VERSION_KEY
+            config = {step.config_key: step.default_enabled for step in DAILY_STEPS}
+            config.update({VERSION_KEY: 1, ORDER_KEY: list(DEFAULT_PLAN_ORDER)})
+            config['Claim Monthly Card'] = False
+            config['Claim Roam Rewards'] = False
             panel = DailyPlanPanel(config)
+            panel.resize(860, 1300)
+            panel.show()
+            app.processEvents()
             assert panel.heading.isHidden()
-            assert panel.count_label.text() == '3 of 8 on'
+            assert panel.count_label.text() == '3 of 16 on'
             assert panel.rows['estate'].title_label.text() == 'City Estate income'
             assert panel.rows['roam'].switch.accessibleName().startswith('Roam rewards: off')
             config['Claim Roam Rewards'] = True
-            config[ORDER_KEY] = ['training','estate','plan','pass','roam','signin','mail']
+            new_order = list(DEFAULT_PLAN_ORDER)
+            new_order.remove('plan')
+            new_order.insert(new_order.index('pass'), 'plan')
+            config[ORDER_KEY] = new_order
             changed = []
             panel.value_changed.connect(changed.append)
             panel.update_value()
-            assert panel.count_label.text() == '4 of 8 on'
+            assert panel.count_label.text() == '4 of 16 on'
             assert panel.rows['roam'].switch.isChecked()
-            assert panel.order()[2:5] == ['plan','pass','roam']
-            assert [panel._rows_layout.itemAt(i).widget().step.id for i in range(8)] == panel.order()
+            assert panel.order()[5:8] == ['roam','plan','pass']
+            assert [panel._rows_layout.itemAt(i).widget().step.id for i in range(16)] == panel.order()
             assert changed == []
             assert not panel.grab().isNull()
             print('DAILY_PLAN_EN_OK')
@@ -820,7 +878,7 @@ class TestDailyTasksPage(unittest.TestCase):
                 expected = [daily_queue.builtin_row(step_id)['key'] for step_id in DEFAULT_PLAN_ORDER]
                 assert list(page._row_widgets) == expected
                 assert [row['key'] for row in page._rows] == expected
-                assert page.count_label.text() == '已启用 4 / 8'
+                assert page.count_label.text() == '已启用 5 / 16'
                 assert page.add_button.isEnabled() is False
                 assert '选单' in page.add_button.toolTip()
                 combo = [
@@ -952,9 +1010,9 @@ class TestDailyTasksPage(unittest.TestCase):
                 assert page.detail_title.text() == 'Daily Tasks'
                 assert page.run_button.text() == 'Start'
                 assert 'City Estate' not in page.detail_description.text()
-                assert page.count_label.text() == '4 of 8 on'
+                assert page.count_label.text() == '5 of 16 on'
                 combo_texts = [page.add_combo.itemText(i) for i in range(page.add_combo.count())]
-                assert combo_texts == ['Choose a step or task to add…', 'Coffee Workshop', 'Auto Training', 'City Estate Income'], combo_texts
+                assert combo_texts == ['Choose a step or task to add…', 'Coffee Workshop', 'Coffee Idle Cleanup', 'Auto Training', 'Redvine Card Game', 'Hilbert Hotel', 'Auto Bounty', 'Auto Street Hunt', 'City Estate Income'], combo_texts
                 page._row_widgets['builtin:training'].switch.click()
                 app.processEvents()
                 assert task.config[DAILY_STEPS[0].config_key] is True

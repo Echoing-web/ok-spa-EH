@@ -8,9 +8,8 @@ in :mod:`src.axis.hint` and the overlay.  It answers two questions:
   step should the strip show right now?
 
 Nothing in here sends input.  Key presses are only observed so that the manual
-reminder advances when the player follows it.  The bindings deliberately keep
-upstream's manual helper semantics; program-driven input belongs to N2b and is
-not part of this module.
+reminder advances when the player follows it.  Program-driven input belongs
+to N2b and is not part of this module.
 """
 from __future__ import annotations
 
@@ -36,8 +35,8 @@ __all__ = [
 class ManualFollow(Follow):
     """Manual helper that advances time-based steps, including the gauge.
 
-    Upstream completes ``gauge`` only when the disc is seen full.  The local
-    build has no gear/gauge vision yet, so in manual mode the gauge step runs
+    The gauge could only be completed with disc vision, which is not wired
+    here yet, so in manual mode the gauge step runs
     on its configured duration just like attack and hold steps.  This is a
     conservative timer, not a claim that the disc was recognised.
     """

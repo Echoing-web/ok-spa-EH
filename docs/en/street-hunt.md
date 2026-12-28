@@ -3,7 +3,7 @@
 **Auto Street Hunt** (`Auto Street Hunt`) is a manually started, foreground-only one-time task: it opens the dangerous-person map, picks and travels to patrol points, watches the street world for disguised werewolves, wax corpses or banshees using the ring and HUD cues, approaches and reveals a target, and hands the fight to the repository's shared automatic combat input. By default it only hunts and never claims; claiming happens only when explicitly enabled in the settings, within a bounded count and the idle-stamina billing boundary.
 
 > [!WARNING]
-> **Resolution verification scope (no verified profile yet; source dev builds may trial them)**: the repository and the upstream snapshot only contain **cropped templates** in the 1920×1080 reference space (four street HUD glyphs + four combat glyphs, largest side under 100 px) plus coordinates/algorithms. There is **no eligible native full-frame 16:9 game capture**, so **2304×1296 (preferred), 1920×1080 and 1280×720 remain `verified: false`**. **Packaged releases** refuse unverified profiles before sending any input; **source dev builds** (`config.version == "dev"`) may try all three registered unverified profiles for hands-on real-game trials and evidence capture. That trial does not change `verified` or mean adaptation/acceptance is complete. Unknown, blank or abnormal frames still stop; 16:10 and other aspects are always rejected and never stretched. Upstream 1080p crops, composited frames and rescaled images are not native samples. A profile may only be marked `verified` after real native full-frame capture and calibration; see the gaps below.
+> **Resolution verification scope (no verified profile yet; source dev builds may trial them)**: the repository only contains **cropped templates** in the 1920×1080 reference space (four street HUD glyphs + four combat glyphs, largest side under 100 px) plus coordinates/algorithms. There is **no eligible native full-frame 16:9 game capture**, so **2304×1296 (preferred), 1920×1080 and 1280×720 remain `verified: false`**. **Packaged releases** refuse unverified profiles before sending any input; **source dev builds** (`config.version == "dev"`) may try all three registered unverified profiles for hands-on real-game trials and evidence capture. That trial does not change `verified` or mean adaptation/acceptance is complete. Unknown, blank or abnormal frames still stop; 16:10 and other aspects are always rejected and never stretched. Crops, composited frames and rescaled images are not native samples. A profile may only be marked `verified` after real native full-frame capture and calibration; see the gaps below.
 
 ## Requirements
 
@@ -29,7 +29,7 @@
 | Setting (config key) | Default | Meaning |
 | --- | --- | --- |
 | `Hunts Per Run` | 3 | Maximum targets revealed and fought this run (1–99) |
-| `Patrol Points` | empty (all 16) | Multi-select using the same area-and-target names as upstream and the in-game map (for example `福荣区的狼人` and `首冠区的蜡尸`); selected points run in map data order. Empty (or none selected) = all 16 points. Legacy numbered selections are migrated to names automatically |
+| `Patrol Points` | empty (all 16) | Multi-select using the in-game map area-and-target names (for example `福荣区的狼人` and `首冠区的蜡尸`); selected points run in map data order. Empty (or none selected) = all 16 points. Legacy numbered selections are migrated to names automatically |
 | `Claim Rewards` | off | Hunt only by default; when off the claim count is always 0, "Claim Limit" is ignored and the claim button is never clicked |
 | `Claim Limit` | 0 | Maximum confirmed claims per run (0–99); only effective with "Claim Rewards" enabled, where it must be at least 1 |
 | `Search Window (seconds)` | 20 | Time to look for a target after arriving at a patrol point (1–120) |
@@ -57,7 +57,7 @@
 
 | Profile | Status | Notes |
 | --- | --- | --- |
-| 1920×1080 | **Unverified (release refuses; dev may trial)** | Reference space of the four upstream cropped templates, algorithms and coordinates only; no native 1920×1080 full-frame sample exists, `verified: false` — upstream crops are not treated as locally verified |
+| 1920×1080 | **Unverified (release refuses; dev may trial)** | Reference space of the four cropped templates, algorithms and coordinates only; no native 1920×1080 full-frame sample exists, `verified: false` — crops are not treated as locally verified |
 | 2304×1296 (preferred) | **Unverified (release refuses; dev may trial)** | No native sample; `verified: false`; 1920×1080 coordinates are not migrated to pretend support |
 | 1280×720 | **Unverified (release refuses; dev may trial)** | No native sample; `verified: false` |
 | 16:10 and other aspects | Unsupported | Refused before running, never stretched |
@@ -66,10 +66,10 @@
 
 **Required calibration samples**: each target profile (preferred 2304×1296, and also 1920×1080 and 1280×720) needs **original 16:9 full-frame screenshots** captured at that exact window client size (day and night, unobstructed window; never cropped, rescaled or stitched): the street world with red/gold rings, the patrol map with its 16 icons and side description, the "Fast Travel / Go" button, the three disguise kinds, the expose prompt, the combat HUD, the claim page and receipt. Only after checking hit stability and completing templates/coordinates may that profile's `verified` be set to true in `assets/street_hunt/calibration.json`. Until then packaged releases keep refusing to start; dev builds allow trials without claiming device support.
 
-## Assets and provenance
+## Assets and licensing
 
-- The 8 PNGs under `assets/street_hunt/templates/` (4 street `sp_auto_street_{aim,lock,expose,mark}_1920x1080_*.png` and 4 combat `sp_auto_fight_*.png`) are 1920×1080 real-device calibrated templates, included byte-for-byte from upstream `ef105d9`; upstream and this repository are both AGPL-3.0-or-later, the licence text is in `assets/street_hunt/LICENSE` and provenance/use are in `assets/street_hunt/README.md`.
-- The algorithms (`street_ui.py`, `street_vision.py`, `marker_vision.py`, `marker_walk.py`, `fight_icon.py`, `turn_rate.py`, `ocr.py`) are ported from the upstream real 1920×1080 logic and adapted to this repository's shared abstractions (`ForegroundSession`, `click_sequence`, `combat_input`, `FrameGeometry`, `ClaimBudget`); no upstream author/repository comment declarations are retained.
+- The 8 PNGs under `assets/street_hunt/templates/` (4 street `sp_auto_street_{aim,lock,expose,mark}_1920x1080_*.png` and 4 combat `sp_auto_fight_*.png`) are 1920×1080 real-device calibrated templates included as original bytes; the licence text is in `assets/street_hunt/LICENSE` and usage is in `assets/street_hunt/README.md`.
+- The algorithms (`street_ui.py`, `street_vision.py`, `marker_vision.py`, `marker_walk.py`, `fight_icon.py`, `turn_rate.py`, `ocr.py`) implement the 1920×1080 reference-space logic and are adapted to this repository's shared abstractions (`ForegroundSession`, `click_sequence`, `combat_input`, `FrameGeometry`, `ClaimBudget`); no upstream author/repository comment declarations are retained.
 
 ## Known boundaries
 

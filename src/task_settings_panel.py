@@ -12,6 +12,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
+    QInputDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -119,10 +120,71 @@ _CLAIM_LIMIT = _field(
     tip_en="Maximum reward claims per run, with zero disabling claims.",
 )
 
+_CARD_STRATEGY_OPTIONS = (
+    ("Classic", "经典策略", "Classic"),
+    ("E_s", "E_s 策略", "E_s"),
+    ("Flush Priority", "同色优先（库拉蒂）", "Flush Priority"),
+    ("Smart Speedrun", "综合速通", "Smart Speedrun"),
+    ("Classic Value", "原版估分", "Classic Value"),
+    ("Orphan Growth", "孤行成长流（试验）", "Orphan Growth (experimental)"),
+    ("High Score", "高分稳过（试验）", "High Score (experimental)"),
+)
+
+_CARD_DIFFICULTY_OPTIONS = (
+    ("Auto Max", "自动最高已解锁", "Auto Max"),
+    ("I", "I 门外人大厅", "I"),
+    ("II", "II 公共休息室", "II"),
+    ("III", "III 静默廊道", "III"),
+    ("IV", "IV 竞秘者沙龙", "IV"),
+    ("V", "V 圆桌小厅", "V"),
+    ("VI", "VI 丝绒耳室", "VI"),
+    ("VII", "VII 烛照之台", "VII"),
+    ("VIII", "VIII 红藤深处", "VIII"),
+)
+
+_CARD_CHARACTER_OPTIONS = (
+    ("Auto", "自动（当前角色）", "Auto"),
+    ("Red Rose", "红蔷薇", "Red Rose"),
+    ("Alf", "阿芙", "Alf"),
+    ("Lorin", "劳伦", "Lorin"),
+    ("Bentham", "边沁", "Bentham"),
+    ("Argos", "尔阁", "Argos"),
+    ("Gratia", "库拉蒂", "Gratia"),
+)
+
+_CARD_PROGRESSION_OPTIONS = (
+    ("Climb All Characters", "全角色推进", "Climb All Characters"),
+    ("Climb Difficulties", "单角色升难度", "Climb Difficulties"),
+    ("Single", "单局重复", "Single"),
+)
+
+_CARD_FINALE_OPTIONS = (
+    ("Tally", "点击结算", "Tally"),
+    ("Finale", "进入红藤之末", "Finale"),
+    ("Auto", "领奖时自动进入", "Auto"),
+)
+
 _COFFEE_MODE_OPTIONS = (
     ("Daily", "日常模式", "Daily"),
     ("Fast", "快速模式", "Fast"),
     ("Peak", "高峰模式", "Peak"),
+)
+
+_COFFEE_LEVEL_OPTIONS = (
+    ("Auto", "自动", "Auto"),
+    ("Highest Unlocked", "最高已解锁", "Highest unlocked"),
+    *((f"Level {index}", f"第 {index} 关", f"Level {index}") for index in range(1, 8)),
+)
+
+_COFFEE_NAVIGATION_OPTIONS = (
+    ("Enter and Stay", "前往并停留", "Enter and stay"),
+    ("Enter and Exit", "前往并退出", "Enter and exit"),
+    ("Lobby Only", "仅大厅（不自动前往）", "Lobby only"),
+)
+
+_COFFEE_IDLE_CONSUME_OPTIONS = (
+    ("All", "全部", "All"),
+    ("Partial", "部分", "Partial"),
 )
 
 _HOTEL_DIFFICULTY_OPTIONS = (
@@ -154,7 +216,20 @@ _HOTEL_TEAM_OPTIONS = (
 _HOTEL_REWARD_OPTIONS = (
     ("Double (x120)", "双倍领取（消耗 120 精力）", "Double (x120)"),
     ("Single (x60)", "单倍领取（消耗 60 精力）", "Single (x60)"),
+    ("Prefer Double (x120/x60)", "优先双倍（不足时单倍）", "Prefer Double (x120/x60)"),
     ("Decline (Free)", "放弃（不消耗精力）", "Decline (free)"),
+)
+
+_HOTEL_RUN_MODE_OPTIONS = (
+    ("Full Run", "完整通关", "Full Run"),
+    ("First Room Weekly", "首房周常", "First Room Weekly"),
+    ("Four-Floor Speedrun", "四层速刷", "Four-Floor Speedrun"),
+)
+
+_HOTEL_STAMINA_BUDGET_OPTIONS = (
+    ("60", "60 精力", "60 stamina"),
+    ("120", "120 精力", "120 stamina"),
+    ("240", "240 精力", "240 stamina"),
 )
 
 _HOTEL_MAX_ROOMS_OPTIONS = (
@@ -167,12 +242,12 @@ _HOTEL_MAX_ROOMS_OPTIONS = (
 
 
 TASK_SETTINGS: dict[str, dict] = {
-    # Auto Battle exposes only its three sub-feature switches on the Tasks page.
+    # Auto Battle exposes only its five sub-feature switches on the Tasks page.
     # Tuning options stay in default_config for compatibility and internal use,
     # without surfacing every raw setting through the generic ConfigForm fallback.
     "AutoBattleTask": {
-        "summary_zh": "在开启游戏内简化战斗与进攻辅助后，自动锁定目标并按住左键连击；识别到「化解」「闪避」提示时自动按对应按键。",
-        "summary_en": "With in-game simplified combat and offensive assistance enabled, auto-lock a target and hold left click to attack; resolve and dodge prompts are answered automatically.",
+        "summary_zh": "在开启游戏内简化战斗与进攻辅助后，自动锁定目标并按住左键连击；识别到「化解」「闪避」提示及 E 技能 / Q 终结技就绪时自动按对应按键。",
+        "summary_en": "With in-game simplified combat and offensive assistance enabled, auto-lock a target and hold left click to attack; resolve and dodge prompts plus ready E skill and Q ultimate icons are answered automatically.",
         "fields": (
             _field(
                 "Auto Lock", "自动锁定敌人", "Auto-lock enemy", kind="bool", widget="switch",
@@ -189,13 +264,23 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_zh="出现闪避提示时自动按闪避键。",
                 tip_en="Automatically presses the dodge key when a dodge prompt appears.",
             ),
+            _field(
+                "Auto Skill", "自动释放 E 技能", "Auto E-skill", kind="bool", widget="switch",
+                tip_zh="连续两帧确认 E 技能就绪后自动按技能键。",
+                tip_en="Presses the skill key after the E icon is ready on two consecutive frames.",
+            ),
+            _field(
+                "Auto Ultimate", "自动释放 Q 终结技", "Auto Q-ultimate", kind="bool", widget="switch",
+                tip_zh="连续两帧确认 Q 终结技就绪后自动按终结技键。",
+                tip_en="Presses the ultimate key after the Q icon is ready on two consecutive frames.",
+            ),
         ),
         "note_zh": "",
         "note_en": "",
     },
     "AutoCardGameTask": {
-        "summary_zh": "自动进行红藤卡牌战役：按当前手牌选择出牌与弃牌，通关并继续推进。",
-        "summary_en": "Plays the Redvine card campaign automatically: choose plays and discards from your hand and advance through cleared stages.",
+        "summary_zh": "自动进行红藤卡牌战役：按所选策略出牌与购买，按难度、角色与推进模式循环，并遵守局数、重试、商店与终局设置。",
+        "summary_en": "Plays the Redvine card campaign automatically with the chosen strategy, difficulty, character and progression mode while honouring run, retry, shop and finale settings.",
         "fields": (
             _field(
                 "Claim Rewards", "领取红藤卡牌奖励", "Claim Redvine card rewards", kind="bool",
@@ -204,8 +289,8 @@ TASK_SETTINGS: dict[str, dict] = {
             ),
             _field(
                 "Use E_s Strategy", "使用 E_s 策略（实验性）", "Use E_s strategy (experimental)", kind="bool",
-                tip_zh="启用上游 v1.0.21 的 E_s 配对推演、较高商店购买目标和可选知者出售；默认仍使用经典策略。",
-                tip_en="Enables upstream's E_s paired rollouts, higher shop targets, and optional Knower selling; the classic strategy stays the default.",
+                tip_zh="启用 E_s 配对推演、较高商店购买目标和可选知者出售；默认仍使用经典策略。",
+                tip_en="Enables E_s paired rollouts, higher shop targets, and optional Knower selling while Classic remains default.",
             ),
             _field(
                 "Allow Selling Knowers", "允许出售知者", "Allow selling Knowers", kind="bool",
@@ -214,6 +299,94 @@ TASK_SETTINGS: dict[str, dict] = {
                 requires=("Use E_s Strategy", True),
                 disabled_zh="未生效：需先开启「使用 E_s 策略」",
                 disabled_en="Inactive: turn on “Use E_s strategy” first.",
+            ),
+            _field(
+                "Card Strategy", "出牌策略", "Card strategy", kind="enum",
+                options=_CARD_STRATEGY_OPTIONS,
+                tip_zh="选择红藤出牌与商店策略，默认经典；选经典时仍可由 E_s 开关启用 E_s。",
+                tip_en="Selects the Redvine play and shop strategy, defaulting to Classic while the E_s switch still enables E_s.",
+            ),
+            _field(
+                "Advice Only", "只看建议", "Advice only", kind="bool",
+                tip_zh="只读取手牌与商店并记录策略建议，不点击、不购买、不出售也不关闭任何弹窗。",
+                tip_en="Reads hands and shops and logs strategy advice without clicking, buying, selling or closing popups.",
+            ),
+            _field(
+                "Difficulty", "红藤难度", "Redvine difficulty", kind="enum",
+                options=_CARD_DIFFICULTY_OPTIONS,
+                tip_zh="指定新开局使用的难度 I 到 VIII，自动则按角色页进度选择已解锁的最高难度。",
+                tip_en="Sets difficulty I through VIII for new runs, while Auto Max follows unlocked progress on the character page.",
+            ),
+            _field(
+                "Character", "出战角色", "Character deck", kind="enum",
+                options=_CARD_CHARACTER_OPTIONS,
+                tip_zh="指定要出战的角色牌组，自动则沿用大厅当前角色，指定时会循环切换直到匹配。",
+                tip_en="Chooses the character deck, with Auto keeping the lobby character and named values cycling until matched.",
+            ),
+            _field(
+                "Progression Mode", "推进模式", "Progression mode", kind="enum",
+                options=_CARD_PROGRESSION_OPTIONS,
+                tip_zh="选择全角色推进、单角色升难度或单局重复，默认全角色推进。",
+                tip_en="Selects climbing all characters, climbing difficulties on one character, or repeating single runs, defaulting to all characters.",
+            ),
+            _field(
+                "Skip Cleared", "跳过已通关", "Skip cleared", kind="bool",
+                tip_zh="角色显示已通关时在全角色推进模式下跳过并切换，关闭后允许重打已通关角色。",
+                tip_en="Skips fully cleared characters in all-character mode and, when off, allows replaying cleared stages.",
+            ),
+            _field(
+                "Reorder Informants", "知者重排", "Reorder informants", kind="bool",
+                tip_zh="出牌前用前台拖拽把手牌中的知者按离线测算的最高分槽位顺序排列。",
+                tip_en="Drags held Knowers into the highest-scoring slot order using a foreground gesture before playing.",
+            ),
+            _field(
+                "Runs", "单局模式局数", "Runs in single mode", kind="int",
+                minimum=1, maximum=99, step=1, decimals=0,
+                tip_zh="单局重复模式下要完成的局数，其他推进模式忽略该值。",
+                tip_en="Number of completed games in Single progression mode, ignored by the other progression modes.",
+            ),
+            _field(
+                "Retry On Defeat", "失败自动重试次数", "Retries on defeat", kind="int",
+                minimum=0, maximum=99, step=1, decimals=0,
+                tip_zh="失败后自动重试的次数，设为 0 时首次失败即停止，胜利会清零计数。",
+                tip_en="Automatic free retries after defeat, with zero stopping on the first loss and wins resetting the count.",
+            ),
+            _field(
+                "Shop Enabled", "启用商店", "Shop enabled", kind="bool",
+                tip_zh="允许在商店购买、出售与升级，关闭后只点下一回合离开而不买卖或刷新。",
+                tip_en="Allows shop purchases, sales and upgrades and, when off, only leaves via Next without buying or refreshing.",
+            ),
+            _field(
+                "Refresh Shop", "允许刷新商店", "Refresh shop", kind="bool",
+                tip_zh="允许花费秘闻刷新商店商品，关闭后会跳过经典与 E_s 商店的刷新按钮。",
+                tip_en="Allows spending secret clues to refresh offers and, when off, skips refresh in both classic and E_s shops.",
+            ),
+            _field(
+                "Auto Switch Role", "自动换角色", "Auto switch role", kind="bool",
+                tip_zh="全角色推进时通关后自动切到下一个未锁定角色，关闭则停在当前角色。",
+                tip_en="Switches to the next unlocked character after clearing in all-character mode and stops when disabled.",
+            ),
+            _field(
+                "Continue After Claim", "领奖后继续下一关", "Continue after claim", kind="bool",
+                tip_zh="胜利结算并领奖或跳过后继续下一关，关闭则每次胜利后停止任务。",
+                tip_en="Continues to the next stage after a win settles and rewards are claimed or skipped, stopping when off.",
+            ),
+            _field(
+                "Speed Up", "启用倍速按钮", "Speed up", kind="bool",
+                tip_zh="桌面速度可读为一倍时点击两倍速并核对变化，读不到速度时保持原样。",
+                tip_en="Clicks the two-times table speed control when one-times is readable and verifies the change, leaving unreadable speeds untouched.",
+            ),
+            _field(
+                "Finale Mode", "终局模式", "Finale mode", kind="enum",
+                options=_CARD_FINALE_OPTIONS,
+                tip_zh="红藤尽头结算时默认点结算，选择终局会进入红藤之末，自动则在开启领奖时进入。",
+                tip_en="At the Redvine end settlement, Tally clicks settlement, Finale enters the finale, and Auto enters it when claiming rewards.",
+            ),
+            _field(
+                "Total Timeout (s)", "总超时（秒）", "Total timeout (s)", kind="int",
+                minimum=30, maximum=7200, step=1, decimals=0,
+                tip_zh="整次任务的总时间上限（秒），包含购物与重试，到达上限后停止。",
+                tip_en="Overall time limit in seconds for the whole run including shopping and retries, stopping when reached.",
             ),
             _field(
                 "Kurati Flush Strategy", "库拉蒂同花策略", "Kurati flush strategy", kind="bool",
@@ -227,8 +400,8 @@ TASK_SETTINGS: dict[str, dict] = {
             ),
             _CLAIM_LIMIT,
         ),
-        "note_zh": "开启领奖且上限大于零时，每次消耗 5 行程。高级策略选项默认全部关闭，仅经离线测试。",
-        "note_en": "Enable claiming and set a positive limit to spend 5 travel passes per claim. All advanced strategy options are off by default and tested offline only.",
+        "note_zh": "开启领奖且上限大于零时，每次消耗 5 行程；任务不会购买体力或补充行程。只看建议模式只读不点击。部分新选项与坐标仅经离线测试，未真机校准。",
+        "note_en": "Enable claiming and set a positive limit to spend 5 travel passes per claim; the task never buys stamina or refills passes. Advice Only is read-only. Some new options and coordinates are tested offline only and not yet calibrated on a live client.",
     },
     "AutoCoffeeTask": {
         "summary_zh": "自动经营咖啡工坊，按所选模式完成营业、结算并领取奖励。",
@@ -240,13 +413,75 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_en="Coffee Workshop operating mode.",
             ),
             _CLAIM_LIMIT,
+            _field(
+                "Shop Level", "关卡选择", "Shop level", kind="enum",
+                options=_COFFEE_LEVEL_OPTIONS,
+                tip_zh="日常/速刷关卡：自动按未通关推进或速刷默认关，也可选最高已解锁或固定第 1–7 关；峰值忽略。",
+                tip_en="Daily/Fast level: Auto uses unstarred or the default fast level, or choose Highest unlocked or Level 1–7; Peak ignores it.",
+            ),
+            _field(
+                "Max Runs", "营业局数", "Rounds per run", kind="int",
+                minimum=0, maximum=99, step=1, decimals=0,
+                tip_zh="本轮最多开始的营业局数（0–99）；0 表示跟随领奖上限或体力自然停止。",
+                tip_en="Maximum shifts to start per run (0–99); zero follows the claim limit or stamina until it stops.",
+            ),
+            _field(
+                "Reserve Idle Stamina", "保留空闲行程", "Idle stamina reserve", kind="int",
+                minimum=0, maximum=300, step=1, decimals=0,
+                tip_zh="保留的空闲行程（0–300）；大于零时每笔领奖都按 OCR 核对余额与扣费，读不清或不足则停在领奖前。",
+                tip_en="Idle stamina to keep (0–300); above zero each claim checks OCR balance and cost and stops before claiming if short or unreadable.",
+            ),
+            _field(
+                "Allow Travel Plan Refill", "允许行程计划表补体", "Allow travel-plan refill",
+                kind="bool",
+                tip_zh="显式允许使用背包行程计划表补体，默认关闭；未校准库存/数量/回执时保守停止，不购买体力。",
+                tip_en="Explicit opt-in to refill with owned 行程计划表 items; uncalibrated inventory/count/receipt stops safely and never buys stamina.",
+            ),
+            _field(
+                "Navigation", "自动前往/退出", "Navigation mode", kind="enum",
+                options=_COFFEE_NAVIGATION_OPTIONS,
+                tip_zh="进入与退出方式：前往并停留、前往并在完成后安全退出，或仅大厅（不自动前往）。",
+                tip_en="Navigation mode: enter and stay, enter and exit safely after finishing, or Lobby only without automatic travel.",
+            ),
+            _field(
+                "Total Timeout (s)", "总超时（秒）", "Total timeout (seconds)", kind="int",
+                minimum=60, maximum=86400, step=1, decimals=0,
+                tip_zh="本轮总超时时间（秒，60–86400）；到期停止并释放按住的输入。",
+                tip_en="Total run timeout in seconds (60–86400); expiry stops the run and releases held input.",
+            ),
         ),
-        "note_zh": "启动后会实际营业，领奖次数上限为零时停在领奖前。",
-        "note_en": "Running the shop consumes service opportunities. A zero claim limit stops before collecting rewards.",
+        "note_zh": "启动后会实际营业，领奖次数上限为零时停在领奖前；保留行程按结算页 OCR 实际余额与扣费核对，补体默认关闭且未校准时保守停止。",
+        "note_en": "Running the shop consumes service opportunities; a zero claim limit stops before collecting rewards. The reserve is checked against OCR balance and cost, while refill stays off by default and stops safely when uncalibrated.",
+    },
+    "AutoCoffeeIdleTask": {
+        "summary_zh": "独立速清空闲行程：每轮做满五杯提前结算，每次领取消耗 20 空闲行程，严格核对余额与回执。",
+        "summary_en": "Standalone idle-itinerary cleanup: five cups per round, early settlement, and a verified 20-idle-stamina claim each round.",
+        "fields": (
+            _field(
+                "Consumption Mode", "消耗模式", "Consumption mode", kind="enum",
+                options=_COFFEE_IDLE_CONSUME_OPTIONS,
+                tip_zh="速清消耗模式：全部继续到体力不足（每轮最多 15 次/300 点），部分按次数停止。",
+                tip_en="Idle cleanup mode: All runs until stamina is short (up to 15 claims / 300 points per run), while Partial uses the claim count.",
+            ),
+            _field(
+                "Partial Claim Limit", "部分领取次数", "Partial claim limit", kind="int",
+                minimum=1, maximum=15, step=1, decimals=0,
+                tip_zh="部分模式下最多领奖次数（1–15）；全部模式忽略。",
+                tip_en="Maximum claims in Partial mode (1–15); ignored in All mode.",
+            ),
+            _field(
+                "Total Timeout (s)", "总超时（秒）", "Total timeout (seconds)", kind="int",
+                minimum=60, maximum=86400, step=1, decimals=0,
+                tip_zh="本轮总超时时间（秒，60–86400）；到期停止并释放按住的输入。",
+                tip_en="Total run timeout in seconds (60–86400); expiry stops the run and releases held input.",
+            ),
+        ),
+        "note_zh": "仅刷「理论与实践」五杯速刷并领取每次 20 空闲行程的奖励，不购买、不补体、不按其他关卡价格领取；余额或到账读数不完整时保守停止。",
+        "note_en": "Only the 理论与实践 five-cup fast clear and its 20-idle-stamina claim are used; it never buys stamina, refills, or claims other level prices, and stops when balance or receipt readings are incomplete.",
     },
     "AutoHotelTask": {
-        "summary_zh": "从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；按所选关卡、难度和队伍设置登记入住，逐房间战斗并默认在最终住宿激励中选择免费放弃（付费的双倍/单倍需显式选择并通过精力余额预检），随后从结算页退出；也可在房间或战斗中途接管当前对局。",
-        "summary_en": "Opens 待办事项 from the open-world HUD with F2, switches to the 希尔伯特旅馆 tab, clicks the hotel card, and presses F at the entrance; registers with the chosen level, difficulty, and recommended or manual party, clears the rooms in simplified combat, and by default declines the final lodging reward for free (paid Double/Single require an explicit opt-in and pass a stamina-balance precheck), then exits from the settlement summary; it can also resume an active room or battle from the top-left HUD.",
+        "summary_zh": "从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；按所选关卡、难度和队伍设置登记入住，可连续刷取多轮，支持完整通关、首房周常与四层速刷，逐房间战斗并按预算与余额预检领取 5/12 宝箱及最终住宿激励，完成后可选择核对每周免费报酬与谨慎激活会员特权。",
+        "summary_en": "Opens 待办事项 with F2, enters Hilbert Hotel, registers with the chosen level, difficulty, and party, and can repeat multiple runs in Full Run, First Room Weekly, or Four-Floor Speedrun mode; it clears rooms, claims the 5/12 chest and final lodging reward only within the per-run stamina budget and balance precheck, and can verify weekly free rewards or cautiously activate one membership perk after returning to the lobby.",
         "fields": (
             _field(
                 "Level", "旅馆关卡", "Hotel level", kind="enum",
@@ -273,10 +508,10 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_en="Empty party: Recommended 1–3 applies the Nth enabled row and Manual sets it yourself, without replacing existing members.",
             ),
             _field(
-                "Final Reward", "最终住宿激励", "Final lodging reward",
+                "Final Reward", "住宿激励档位", "Lodging reward tier",
                 kind="enum", options=_HOTEL_REWARD_OPTIONS,
-                tip_zh="最终住宿激励：默认免费「放弃」，双倍（120 精力）与单倍（60 精力）需显式选择且经弹窗精力余额预检后才领取，缺失所选档位或无法确认余额时停止。",
-                tip_en="Final lodging bonus: Decline is the free default; paid Double (120) and Single (60) require explicit opt-in and a confirmed stamina balance.",
+                tip_zh="住宿激励档位：默认免费放弃，付费档位受单局预算与弹窗精力余额预检限制，速刷模式强制放弃。",
+                tip_en="Lodging reward tier: Decline is free, paid tiers use the per-run budget and stamina precheck, and speedruns decline.",
             ),
             _field(
                 "Resume Current Run", "中途继续当前对局", "Resume current run",
@@ -290,9 +525,37 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_zh="达到设定的清房数后不再开新房间，仅在战后选卡完成且确认脱战安全室内状态时按 Esc 并点击暂停菜单「保留进度」保存离店。",
                 tip_en="Stop starting new rooms after this quota, saving with Esc and Keep Progress only after card selection in a safe out-of-combat room.",
             ),
+            _field(
+                "Runs", "刷取次数", "Run count",
+                kind="int", minimum=1, maximum=99, step=1, decimals=0,
+                tip_zh="连续完成的旅馆轮数，每轮使用独立的单局精力预算，任一轮失败即停止。",
+                tip_en="Consecutive hotel runs, each with its own stamina budget; any failed run stops the remaining runs.",
+            ),
+            _field(
+                "Run Mode", "运行模式", "Run mode", kind="enum",
+                options=_HOTEL_RUN_MODE_OPTIONS,
+                tip_zh="运行模式：完整通关、首房周常或四层速刷，速刷模式强制放弃住宿激励且不接管旧存档。",
+                tip_en="Run mode: Full Run, First Room Weekly, or Four-Floor Speedrun; speedruns decline paid rewards and never adopt an existing save.",
+            ),
+            _field(
+                "Stamina Budget", "单局精力预算", "Per-run stamina budget", kind="enum",
+                options=_HOTEL_STAMINA_BUDGET_OPTIONS,
+                tip_zh="单局精力预算，供 5/12 宝箱与最终住宿激励共用，领取点击发出时扣减且本局不补充。",
+                tip_en="Per-run stamina budget shared by the 5/12 chest and final reward, deducted when a claim click is sent and never refilled in the run.",
+            ),
+            _field(
+                "Weekly Free Rewards", "领取每周免费报酬", "Claim weekly free rewards", kind="bool",
+                tip_zh="完成后回到大厅打开每周报酬，逐档确认绿勾领取最多六档共 3000 功绩。",
+                tip_en="After returning to the lobby, open Weekly Rewards and claim up to six ready tiers with a green-check verification for each.",
+            ),
+            _field(
+                "Auto Membership Perks", "自动使用会员特权", "Auto membership perks", kind="bool",
+                tip_zh="完成后回到大厅打开会员特权，每次最多谨慎激活一个印章足够且信息清晰的节点。",
+                tip_en="After returning to the lobby, open Membership Perks and cautiously activate at most one affordable clearly identified node per visit.",
+            ),
         ),
-        "note_zh": "启动后会实际开战、在战后选卡时用数字键 2 选中间一张再按 F 确认（不点击卡面）、关闭奖励弹窗，并按「最终住宿激励」选择领取（默认放弃，付费档位需显式选择并通过精力余额连续两帧预检），随后从结算页退出；不购买物品或体力、不重新挑战。只有四个队伍槽位都确认是空位且能看到「推荐搭档」时才会按推荐队伍设置应用方案；已有阵容、手动编队或无法确认时会停下。遇到特殊页面、关卡/难度不明、战斗失败或房号冲突时会停下并截图。可从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；也可在入口、大厅、登记页或房间、战斗中途启动；开启「中途继续当前对局」时按左上角 HUD 接管当前对局。设置「最大房间数」后，达到配额并确认战后选卡完成、处于脱战安全室内状态时，按 Esc 并点击「保留进度」保存离店；未知页或战斗未结束时不保存离店。",
-        "note_en": "Starting the task really starts fights, selects the middle card with the number key 2 and confirms it with F whenever a post-battle selection appears (never clicking the card face), closes reward popups, and claims the configured final lodging reward (Decline is the default; paid tiers require an explicit opt-in and a stamina balance confirmed on two consecutive frames), then exits from the settlement summary. It never buys items, buys stamina, or retries a failed battle. It applies the configured recommended team only when all four party slots are confirmed empty and 推荐搭档 is visible; it leaves the party unchanged and stops for an existing party, Manual, or an unconfirmed lineup. It stops and saves a screenshot on special pages, unclear level or difficulty, battle failure, or conflicting room numbers. From the open-world HUD, press F2 to open 待办事项, switch to the 希尔伯特旅馆 tab, click the hotel card, and press F at the entrance; it can also start at the entrance, lobby, registration page, room, or battle. With Resume Current Run enabled, adopt a run inside a room or battle from the top-left HUD. With Max Rooms set, once the quota is cleared and post-battle card selection is complete in a confirmed safe out-of-combat room state, press Esc and click Keep Progress to save and leave; never on unknown pages or while a battle is unfinished.",
+        "note_zh": "启动后会实际开战并支持多轮连续刷取；默认完整通关，首房周常与四层速刷会在目标房间选卡完成并确认选门提示后经暂停菜单退出结算，速刷遇旧存档或 8 间路线会停止。单局精力预算默认 60，由 5/12 宝箱与最终住宿激励按遇到顺序共用，付费点击发出即扣减且结果未知时停止不重试；每周报酬逐档确认绿勾，会员特权每次最多激活一个节点。",
+        "note_en": "Starting the task really starts fights and can repeat runs; Full Run is the default, while First Room Weekly and Four-Floor Speedrun exit via the pause menu after target-room card selection and next-room prompt, stopping on an existing save or an 8-room route. The per-run stamina budget defaults to 60 and is shared in encounter order by the 5/12 chest and final lodging reward, deducted when a paid click is sent and never retried on an uncertain result; weekly rewards verify each tier's green check and membership perks activate at most one node per visit.",
     },
     "AutoCollectCluesTask": {
         "summary_zh": "自动识别并点击画面中的线索，没有线索时按住 S 转动镜头继续寻找，最后结束观察。",
@@ -468,9 +731,19 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_zh="可填 1–7 表示周一至周日，用英文逗号分隔，留空表示每天。",
                 tip_en="Optional comma-separated weekdays 1–7 (Monday–Sunday); empty runs every day.",
             ),
+            _field(
+                "Selected Named Profile", "命名方案", "Named profile", kind="text",
+                tip_zh="填写要执行的已保存命名方案，留空则按方案 A 或 B 执行。",
+                tip_en="Name of a saved profile to run instead of Plan A or B; empty uses the legacy plan.",
+            ),
+            _field(
+                "Allow Task Spending", "允许消耗资源", "Allow task spending", kind="bool",
+                tip_zh="关闭时方案只运行可强制零消耗的步骤，恢复中断也绝不重新授权消耗。",
+                tip_en="When off, only steps that can be forced to consume nothing run, and resuming never grants spending.",
+            ),
         ),
-        "note_zh": "支持 estate、daily、training，redvine 或 coffee 只能放在最后。",
-        "note_en": "Use estate, daily or training, optionally ending with redvine or coffee.",
+        "note_zh": "支持 estate、daily、training，redvine 或 coffee 只能放在最后；命名方案与日常队列可保存、应用并导出导入。",
+        "note_en": "Use estate, daily or training, optionally ending with redvine or coffee; named profiles and the daily queue can be saved, applied and exported.",
     },
     "AutoSkipStoryTask": {
         "summary_zh": "自动推进剧情对话；开启「跳过剧情」后改为跳过已遇到的剧情。",
@@ -694,8 +967,23 @@ class CompactTaskSettings(QWidget):
             self.import_button.setObjectName("profileImport")
             self.import_button.setText(_tr("导入方案…", "Import profiles…"))
             self.import_button.clicked.connect(self._import_profiles)
+            self.save_profile_button = Button(parent=self)
+            self.save_profile_button.setObjectName("profileSaveNamed")
+            self.save_profile_button.setText(_tr("保存命名方案…", "Save named profile…"))
+            self.save_profile_button.clicked.connect(self._save_named_profile)
+            self.apply_profile_button = Button(parent=self)
+            self.apply_profile_button.setObjectName("profileApplyNamed")
+            self.apply_profile_button.setText(_tr("应用命名方案…", "Apply named profile…"))
+            self.apply_profile_button.clicked.connect(self._apply_named_profile)
+            self.delete_profile_button = Button(parent=self)
+            self.delete_profile_button.setObjectName("profileDeleteNamed")
+            self.delete_profile_button.setText(_tr("删除命名方案…", "Delete named profile…"))
+            self.delete_profile_button.clicked.connect(self._delete_named_profile)
             transfer_layout.addWidget(self.export_button)
             transfer_layout.addWidget(self.import_button)
+            transfer_layout.addWidget(self.save_profile_button)
+            transfer_layout.addWidget(self.apply_profile_button)
+            transfer_layout.addWidget(self.delete_profile_button)
             root.addWidget(transfer)
         root.addStretch(1)
 
@@ -740,6 +1028,90 @@ class CompactTaskSettings(QWidget):
             self._task.apply_import(text)
         except Exception as exc:
             QMessageBox.warning(self, _tr("导入失败", "Import failed"), str(exc))
+            return
+        self.update_config()
+        self.value_changed.emit()
+
+    def _save_named_profile(self):
+        name, accepted = QInputDialog.getText(
+            self, _tr("保存命名方案", "Save named profile"),
+            _tr("方案名称（1–32 字）：", "Profile name (1-32 characters):"),
+        )
+        if not accepted or not str(name).strip():
+            return
+        from src.task_profiles import ProfileError
+
+        legacy = self._task.config.get("Selected Profile", "A")
+        plan_text = self._task.config.get("Plan " + str(legacy), "estate")
+        try:
+            try:
+                self._task.save_named_profile(name, plan_text=plan_text)
+            except ProfileError as exc:
+                if "already exists" not in str(exc):
+                    raise
+                if QMessageBox.question(
+                    self, _tr("覆盖命名方案", "Overwrite named profile"),
+                    _tr("同名方案已存在，是否覆盖？", "A profile with this name exists. Overwrite it?"),
+                ) != QMessageBox.StandardButton.Yes:
+                    return
+                self._task.save_named_profile(name, plan_text=plan_text, overwrite=True)
+        except Exception as exc:
+            QMessageBox.warning(self, _tr("保存失败", "Save failed"), str(exc))
+            return
+        self.update_config()
+        self.value_changed.emit()
+
+    def _apply_named_profile(self):
+        try:
+            names = self._task.named_profile_names()
+        except Exception as exc:
+            QMessageBox.warning(self, _tr("读取方案失败", "Load profiles failed"), str(exc))
+            return
+        if not names:
+            QMessageBox.information(
+                self, _tr("应用命名方案", "Apply named profile"),
+                _tr("还没有已保存的命名方案。", "No saved named profiles yet."),
+            )
+            return
+        selected = self._task.config.get("Selected Named Profile", "")
+        index = names.index(selected) if selected in names else 0
+        name, accepted = QInputDialog.getItem(
+            self, _tr("应用命名方案", "Apply named profile"),
+            _tr("选择方案：", "Choose a profile:"), names, index, False,
+        )
+        if not accepted or not name:
+            return
+        try:
+            self._task.apply_named_profile(name)
+        except Exception as exc:
+            QMessageBox.warning(self, _tr("应用失败", "Apply failed"), str(exc))
+            return
+        self.update_config()
+        self.value_changed.emit()
+
+    def _delete_named_profile(self):
+        try:
+            names = self._task.named_profile_names()
+        except Exception as exc:
+            QMessageBox.warning(self, _tr("读取方案失败", "Load profiles failed"), str(exc))
+            return
+        if not names:
+            return
+        name, accepted = QInputDialog.getItem(
+            self, _tr("删除命名方案", "Delete named profile"),
+            _tr("选择要删除的方案：", "Choose a profile to delete:"), names, 0, False,
+        )
+        if not accepted or not name:
+            return
+        if QMessageBox.question(
+            self, _tr("删除命名方案", "Delete named profile"),
+            _tr(f"删除方案「{name}」？", f"Delete profile “{name}”?"),
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self._task.delete_named_profile(name)
+        except Exception as exc:
+            QMessageBox.warning(self, _tr("删除失败", "Delete failed"), str(exc))
             return
         self.update_config()
         self.value_changed.emit()

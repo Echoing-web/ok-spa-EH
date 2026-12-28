@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 from src.frame_geometry import FrameGeometryError, attach_geometry, client_area, geometry_of
+from src.game_language import canonicalize_text_for_task, english_ocr_fallback_enabled
 
 WIDTH = 1280
 HEIGHT = 720
@@ -148,6 +149,34 @@ class RewardsReader:
         self.task = task
         self.tpl = templates if templates is not None else load_templates(templates_path)
 
+    def _english_enabled(self):
+        try:
+            return self.task is not None and english_ocr_fallback_enabled(self.task)
+        except Exception:
+            return False
+
+    def _ocr_rows(self, image):
+        if self.task is None:
+            return []
+        frame = image
+        if frame.ndim == 2:
+            frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+        found = self.task.ocr(frame=np.ascontiguousarray(frame), threshold=.70) or ()
+        rows = []
+        for box in found:
+            raw = getattr(box, "name", None) or getattr(box, "text", None) or ""
+            try:
+                raw = canonicalize_text_for_task(raw, self.task)
+            except Exception:
+                pass
+            text = re.sub(r"\s+", "", _unicode_normalize("NFKC", str(raw)))
+            if not text:
+                continue
+            cx = float(box.x) + float(box.width) / 2
+            cy = float(box.y) + float(box.height) / 2
+            rows.append((text, round(cx), round(cy)))
+        return rows
+
     # ---- navigation -------------------------------------------------
     def scene(self, img):
         g = gray(img)
@@ -168,6 +197,21 @@ class RewardsReader:
             return "todo"
         if has(g, "plan") and has(g, "plan_bar"):
             return "plan"
+        if self._english_enabled():
+            texts = [text for text, _x, _y in self._ocr_rows(img)]
+            if any(text in ("已获得", "获得物品") for text in texts):
+                return "got"
+            if "城中漫游" in texts and ("待办事项" in texts or "历练" in texts):
+                return "roam"
+            if "阶段计划" in texts:
+                return "plan"
+            if "待办事项" in texts:
+                return "todo"
+            if "侦探行令" in texts:
+                if "轨迹" in texts:
+                    return "pass_track"
+                if "任务" in texts:
+                    return "pass_tasks"
         return ""
 
     def world(self, g):
@@ -177,7 +221,12 @@ class RewardsReader:
         return all(self.tpl.world_key(g, key) for key in _WORLD_KEYS)
 
     def is_menu(self, g):
-        return self.tpl.visible(g, "menu_pass") or self.tpl.visible(g, "menu_plan")
+        if self.tpl.visible(g, "menu_pass") or self.tpl.visible(g, "menu_plan"):
+            return True
+        if self._english_enabled():
+            return any(text in ("侦探行令", "阶段计划")
+                       for text, _x, _y in self._ocr_rows(g))
+        return False
 
     def menu_point(self, g, key):
         if key not in ("pass", "plan") or not self.is_menu(g):
@@ -192,6 +241,11 @@ class RewardsReader:
             point = self.tpl._locate(g, t, box, .74)
             if point:
                 return point
+        if self._english_enabled():
+            label = "侦探行令" if key == "pass" else "阶段计划"
+            matches = [(x, y) for text, x, y in self._ocr_rows(g) if text == label]
+            if len(matches) == 1:
+                return matches[0]
         return None
 
     # ---- 城中漫游 ---------------------------------------------------
@@ -313,7 +367,12 @@ class RewardsReader:
         found = self.task.ocr(frame=np.ascontiguousarray(roi), threshold=threshold) or ()
         rows = []
         for box in found:
-            text = re.sub(r"\s+", "", _unicode_normalize("NFKC", box.name or ""))
+            raw = getattr(box, "name", None) or getattr(box, "text", None) or ""
+            try:
+                raw = canonicalize_text_for_task(raw, self.task)
+            except Exception:
+                pass
+            text = re.sub(r"\s+", "", _unicode_normalize("NFKC", str(raw)))
             cx = x + (box.x + box.width / 2) / scale
             cy = y + (box.y + box.height / 2) / scale
             rows.append((text, round(cx), round(cy)))

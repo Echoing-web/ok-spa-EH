@@ -62,6 +62,7 @@ from src.input_guard import is_background_interaction, is_foreground_interaction
 from src.held_inputs import register_pause_listener
 from src import keybindings
 from src.blocking_dialogs import detect_blocking_dialog
+from src.game_language import canonicalize_text_for_task, english_ocr_fallback_enabled
 from src.task_control import is_task_cancel, task_stopped
 from src.training_combat import (
     _WEEKLY_OBJECTIVE_SCORE,
@@ -69,6 +70,7 @@ from src.training_combat import (
     CombatPolicy,
     combat_state,
 )
+from src.training_energy import StabilizerReceipt
 from src.training_options import GOAL_MATERIALS
 from src.training_reader import TRAINING_DUNGEON_OPTIONS, TRAINING_GROUPS
 
@@ -195,6 +197,34 @@ _GOAL_TITLE_RIGHT = 960
 _STAMINA_THRESHOLD = 130
 
 
+# 精力补充（稳定剂）页面：1920×1080 坐标和
+# OCR 门禁。只有正文明确写着「消耗1稳定剂补充60精力」时才允许确认，任何
+# 其他补充方式或读不清的页面都不点击确认。
+_REFILL_PLUS = {
+    "prep": (1682, 61),
+    "scroll": (1682, 61),
+    "list": (1682, 61),
+    "difficulty": (1739, 61),
+    "enter": (1739, 61),
+}
+_REFILL_CHOOSE = (1131, 763)
+_REFILL_CONFIRM = (1131, 719)
+_REFILL_CLOSE = (1449, 294)
+_REFILL_OBTAINED = (960, 900)
+_REFILL_TIMEOUT = 8.0
+_REFILL_GAIN = 60
+_REFILL_CAP = 240
+
+
+@dataclass(frozen=True)
+class RefillView:
+    """One verified OCR reading of the 精力补充 dialog."""
+
+    page: str = "unknown"  # choose / amount / obtained / unknown
+    owned: int | None = None
+    energy: int | None = None
+
+
 class TrainingSkip(RuntimeError):
     """The screen is safe to leave but the selected target is not payable."""
 
@@ -297,6 +327,10 @@ def _read(task, frame, region):
     words = []
     for box in boxes:
         raw = getattr(box, "name", None) or getattr(box, "text", "") or ""
+        try:
+            raw = canonicalize_text_for_task(raw, task)
+        except Exception:
+            pass
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(raw)))
         if not text:
             continue
@@ -418,6 +452,86 @@ def _list_target(frame, hit, target):
             and (frame[point[1] - 9:point[1] + 9, x - 50:x - 28, :3].min(axis=2) > 155).mean() > .75):
         return "list", point
     return None
+
+
+def _english_list_target(task, frame, target):
+    """English OCR fallback for a training category card and its Go button.
+
+    Expected regions are the same 1920x1080 calibration as the template path;
+    an unrecognized or ambiguous card/link pair returns ``None`` (no input).
+    """
+    if not english_ocr_fallback_enabled(task) or target not in TRAINING_DUNGEON_OPTIONS:
+        return None
+    group = _category(target)
+    if group is None or frame is None or frame.shape[:2] != (1080, 1920):
+        return None
+    tabs = _read(task, frame, (240, 280, 500, 900))
+    if not any(word.text in _TABS or word.text == _WEEKLY_CATEGORY for word in tabs):
+        return None
+    cards = _read(task, frame, (520, 280, 1770, 920))
+    titles = [word for word in cards if word.text == target]
+    if len(titles) != 1:
+        return None
+    title = titles[0]
+    links = [word for word in cards if word.text == "前往"]
+    matches = [
+        word for word in links
+        if abs(word.x - title.x) * 1920 <= 90
+        and 90 <= (word.y - title.y) * 1080 <= 190
+    ]
+    if len(matches) != 1:
+        return None
+    return "list", (round(matches[0].x * 1920), round(matches[0].y * 1080))
+
+
+def _english_weekly_list_target(task, frame, target):
+    """English OCR fallback for the weekly Major Case Review list."""
+    if not english_ocr_fallback_enabled(task) or target not in _WEEKLY_DUNGEONS:
+        return None
+    if frame is None or frame.shape[:2] != (1080, 1920):
+        return None
+    tabs = [w for w in _read(task, frame, (260, 720, 480, 880))
+            if w.text == _WEEKLY_CATEGORY]
+    if len(tabs) != 1:
+        return None
+    tx, ty = tabs[0].x * 1920, tabs[0].y * 1080
+    if not (315 <= tx <= 385 and 750 <= ty <= 845):
+        return None
+    if ty > 795:
+        return "prep", (round(tx), round(ty))
+    titles = [w for w in _read(task, frame, (480, 270, 1250, 380))
+              if w.text in _WEEKLY_DUNGEONS]
+    if len(titles) != 2 or sum(w.text == target for w in titles) != 1:
+        return None
+    title = next(w for w in titles if w.text == target)
+    links = [w for w in _read(task, frame, (520, 780, 1250, 900))
+             if w.text == "前往"]
+    matches = [
+        w for w in links
+        if abs(w.x - title.x) * 1920 <= 90 and 790 <= w.y * 1080 <= 900
+    ]
+    if len(matches) != 1:
+        return None
+    return "list", (round(matches[0].x * 1920), round(matches[0].y * 1080))
+
+
+def _english_navigation_scene(task, frame):
+    """Explicit-English OCR fallback for the few navigation tab labels."""
+    if not english_ocr_fallback_enabled(task):
+        return Scene()
+    if frame is None or frame.shape[:2] != (1080, 1920):
+        return Scene()
+    menu = _read(task, frame, (470, 400, 700, 560))
+    entries = [w for w in menu if w.text == "城中漫游"]
+    if len(entries) == 1:
+        return Scene("menu", (round(entries[0].x * 1920), round(entries[0].y * 1080)))
+    heading = _read(task, frame, (250, 160, 520, 310))
+    if any(w.text == "城中漫游" for w in heading):
+        tabs = [w for w in _read(task, frame, (510, 170, 800, 300))
+                if w.text == "历练"]
+        if len(tabs) == 1:
+            return Scene("roam", (round(tabs[0].x * 1920), round(tabs[0].y * 1080)))
+    return Scene()
 
 
 def _locked_detail(frame, hit):
@@ -807,6 +921,10 @@ def _goal_words(task, frame):
     words = []
     for box in boxes:
         raw = getattr(box, "name", None) or getattr(box, "text", "") or ""
+        try:
+            raw = canonicalize_text_for_task(raw, task)
+        except Exception:
+            pass
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(raw)))
         if not text:
             continue
@@ -974,8 +1092,12 @@ def _recognize_target(frame, task, hit, target):
     if hit("training_heading", 560, 182, 784, 290, _HEADING_SCORE):
         if _category(target) == _WEEKLY_CATEGORY:
             step = _weekly_list_target(frame, task, hit, target)
+            if not step:
+                step = _english_weekly_list_target(task, frame, target)
         else:
             step = _list_target(frame, hit, target)
+            if not step:
+                step = _english_list_target(task, frame, target)
         if step:
             return Scene(*step, _balance(task, frame, 1571))
         return Scene()
@@ -1143,7 +1265,17 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
         return _difficulty(frame, task, hit, target, enter) if enter else unknown
     if _locked_detail(frame, hit):
         return _difficulty(frame, task, hit, target, None)
-    return unknown if key else _recognize_target(frame, task, hit, target)
+    if key:
+        return unknown
+    scene = _recognize_target(frame, task, hit, target)
+    if scene.page == "unknown" and english_ocr_fallback_enabled(task):
+        if _category(target) == _WEEKLY_CATEGORY:
+            step = _english_weekly_list_target(task, frame, target)
+        else:
+            step = _english_list_target(task, frame, target)
+        if step:
+            return Scene(*step, _balance(task, frame, 1742 if weekly else 1571))
+    return scene
 
 
 def navigation_scene(frame, task, hit):
@@ -1168,7 +1300,7 @@ def navigation_scene(frame, task, hit):
     alt = not esc and hit("hud_alt", 1780, 77, 1895, 135, .81)
     if h and (tab or j) and (esc or alt):
         return Scene("world")
-    return Scene()
+    return _english_navigation_scene(task, frame)
 
 
 class TrainingFlow:
@@ -2074,6 +2206,175 @@ class TrainingFlow:
             self.task.log_info(f"历练战斗：{labels.get(action, action)}")
         except Exception:
             pass
+
+    # ---- stamina item (稳定剂) refill -----------------------------------
+    def _refill_text(self, frame, box):
+        return "".join(word.text for word in _read(self.task, frame, box))
+
+    def read_refill_dialog(self, frame):
+        """Recognise one 精力补充 dialog frame; unknown unless all evidence fits."""
+        choose_title = self._refill_text(frame, (470, 268, 640, 318))
+        if choose_title == "精力补充":
+            owned_text = self._refill_text(frame, (838, 506, 940, 536))
+            if (self._refill_text(frame, (740, 568, 1180, 612))
+                    == "消耗1稳定剂补充60精力"
+                    and owned_text.isdigit()
+                    and self._refill_text(frame, (1060, 738, 1204, 790)) == "确认"):
+                energy = _energy(_read(self.task, frame, (1644, 36, 1738, 86)))
+                return RefillView("choose", int(owned_text), energy)
+            return RefillView()
+        if self._refill_text(frame, (565, 312, 732, 362)) == "精力补充":
+            ratio = re.fullmatch(
+                r"1/(\d+)", self._refill_text(frame, (830, 486, 892, 518)))
+            if (ratio
+                    and self._refill_text(frame, (790, 524, 890, 556)) == "稳定剂"
+                    and re.fullmatch(
+                        r"兑换次数:?1", self._refill_text(frame, (870, 574, 1050, 612)))
+                    and self._refill_text(frame, (1060, 694, 1204, 746)) == "确认"):
+                energy = _energy(_read(self.task, frame, (1788, 36, 1880, 86)))
+                return RefillView("amount", int(ratio[1]), energy)
+            return RefillView()
+        if (self._refill_text(frame, (890, 208, 1030, 262)) == "已获得"
+                and "点击空白区域关闭" in self._refill_text(
+                    frame, (850, 970, 1070, 1012))):
+            return RefillView("obtained")
+        return RefillView()
+
+    def _observe_refill(self, accepted, timeout=_REFILL_TIMEOUT):
+        accepted = set(accepted)
+        deadline = self.clock() + timeout
+        last = None
+        while self.clock() < deadline:
+            self.guard()
+            frame = self._capture()
+            view = self.read_refill_dialog(frame)
+            if view.page in accepted:
+                if view == last:
+                    return view
+                last = view
+            else:
+                last = None
+            self._sleep(.08)
+        raise RuntimeError("未确认精力补充页面，停止操作")
+
+    def _close_refill_best_effort(self):
+        try:
+            self._click(_REFILL_CLOSE)
+            self._sleep(.12)
+        except Exception:
+            pass
+
+    def _wait_list_after_refill(self, energy_after):
+        """Wait for the list page again after closing 精力补充.
+
+        A late 「已获得」 overlay is dismissed with its own blank-area click.
+        The list's stamina reading must be at least ``energy_after`` and at most
+        one point higher (natural recovery); anything else stops.
+        """
+        deadline = self.clock() + 10.0
+        last = None
+        while self.clock() < deadline:
+            self.guard()
+            frame = self._capture()
+            overlay = self.read_refill_dialog(frame)
+            if overlay.page == "obtained":
+                self._click(_REFILL_OBTAINED)
+                self._sleep(.15)
+                last = None
+                continue
+            view = self.sample()
+            if view.page == "list" and view.energy is not None:
+                if energy_after <= view.energy <= min(_REFILL_CAP, energy_after + 1):
+                    if last is not None and _same_view(last, view):
+                        return view
+                    last = view
+                else:
+                    raise RuntimeError(
+                        "关闭精力补充后历练列表精力读数与回执不一致，停止操作")
+            else:
+                last = None
+            self._sleep(.08)
+        raise RuntimeError("用药后未确认回到历练列表，停止操作")
+
+    def probe_stabilizers(self, list_view):
+        """Open the refill dialog from the list, read owned bottles and energy, close it.
+
+        No stamina item is consumed.  Returns ``(owned, energy, fresh_list)``.
+        The dialog is only opened after a fresh list frame matches ``list_view``.
+        """
+        fresh = self.sample()
+        if not _same_view(list_view, fresh) or fresh.page != "list" or fresh.energy is None:
+            raise RuntimeError("打开精力补充前页面已变化，未读取稳定剂数量")
+        self._click(_REFILL_PLUS["list"])
+        view = self._observe_refill({"choose"})
+        if view.owned is None or view.energy is None:
+            self._close_refill_best_effort()
+            raise RuntimeError("精力补充页面未读出稳定剂数量或精力，未使用")
+        self._click(_REFILL_CLOSE)
+        refreshed = self._wait_list_after_refill(view.energy)
+        return view.owned, view.energy, refreshed
+
+    def use_stabilizer(self, list_view, plan, *, authorize):
+        """Use exactly one planned stabilizer bottle and verify its receipt.
+
+        ``authorize`` is called immediately before the confirm click; it must
+        durably write the pending-charge record or raise (then nothing is
+        clicked).  A missing or mismatched receipt raises and never retries.
+        """
+        fresh = self.sample()
+        if (not _same_view(list_view, fresh) or fresh.page != "list"
+                or fresh.energy is None or fresh.energy != plan.energy_before):
+            raise RuntimeError("使用稳定剂前页面或精力已变化，未使用")
+        self._click(_REFILL_PLUS["list"])
+        view = self._observe_refill({"choose"})
+        if (view.owned != plan.bottles_before or view.energy != plan.energy_before):
+            self._close_refill_best_effort()
+            raise RuntimeError("精力补充页面与计划的精力或稳定剂数量不符，未使用")
+        self._click(_REFILL_CHOOSE)
+        amount = self._observe_refill({"amount"})
+        if amount.owned != plan.bottles_before or amount.energy != plan.energy_before:
+            self._close_refill_best_effort()
+            raise RuntimeError("稳定剂数量页与计划不符，未使用")
+        authorize(plan)
+        self.guard()
+        self._click(_REFILL_CONFIRM)
+        deadline = self.clock() + 12.0
+        receipt_view = None
+        while self.clock() < deadline:
+            self.guard()
+            frame = self._capture()
+            current = self.read_refill_dialog(frame)
+            if current.page == "obtained":
+                self._click(_REFILL_OBTAINED)
+                self._sleep(.15)
+                continue
+            if current.page == "choose":
+                if current.owned is None or current.energy is None:
+                    raise RuntimeError("用药后精力补充页面读数不完整，停止操作")
+                if (current.owned == plan.bottles_before
+                        and current.energy == plan.energy_before):
+                    # The dialog has not refreshed yet; keep waiting for the
+                    # post-use receipt rather than mistaking old values for a
+                    # wrong receipt.
+                    receipt_view = None
+                    self._sleep(.08)
+                    continue
+                if (current.owned != plan.expected_bottles_after
+                        or not plan.min_energy_after <= current.energy <= plan.max_energy_after):
+                    raise RuntimeError("稳定剂使用回执与计划不符，结果待人工核对")
+                if current == receipt_view:
+                    break
+                receipt_view = current
+            else:
+                receipt_view = None
+            self._sleep(.08)
+        else:
+            raise RuntimeError("未确认稳定剂使用回执，结果待人工核对")
+        receipt = StabilizerReceipt(
+            bottles_after=receipt_view.owned, energy_after=receipt_view.energy)
+        self._click(_REFILL_CLOSE)
+        refreshed = self._wait_list_after_refill(receipt.energy_after)
+        return receipt, refreshed
 
     def enter_and_reach_claim(self, list_view, *, limit, baseline, combat_timeout=270.0):
         """Select the target card, clear highest difficulty, fight, return claim view."""

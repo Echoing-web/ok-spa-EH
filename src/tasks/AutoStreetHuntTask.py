@@ -33,6 +33,7 @@ class AutoStreetHuntTask(ForegroundGuard, MyBaseTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.support_schedule_task = True
         self.last_error = None
         self.name = "Auto Street Hunt"
         self.description = (

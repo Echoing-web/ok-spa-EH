@@ -380,6 +380,10 @@ class TestOkScriptCompatibilityFacade(unittest.TestCase):
                 "src.child_session_methods",
                 install_child_session_methods=self._installer("child_session_methods"),
             ),
+            "src.schedule_snapshots": _module(
+                "src.schedule_snapshots",
+                install_schedule_snapshots=self._installer("schedule_snapshots"),
+            ),
         }
 
     def _call(self, *args, **kwargs):
@@ -434,6 +438,7 @@ class TestOkScriptCompatibilityFacade(unittest.TestCase):
                 ("ui_polish", (), {}),
                 ("run_bar_phase", (), {}),
                 ("child_session_methods", (), {}),
+                ("schedule_snapshots", (), {}),
             ],
         )
 
@@ -462,6 +467,7 @@ class TestOkScriptCompatibilityFacade(unittest.TestCase):
                 ("ui_polish", (), {}),
                 ("run_bar_phase", (), {}),
                 ("child_session_methods", (), {}),
+                ("schedule_snapshots", (), {}),
             ],
         )
 

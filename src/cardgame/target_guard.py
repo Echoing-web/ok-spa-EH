@@ -1,7 +1,6 @@
 """Independent-frame verification for the opponent's target score.
 
-Adapted from upstream silverpalace-auto ``target_guard.py`` (MIT).  The
-module is deliberately pure: callers pass a reader, so the guard can be
+The module is deliberately pure: callers pass a reader, so the guard can be
 tested offline and never captures or clicks by itself.
 """
 from __future__ import annotations

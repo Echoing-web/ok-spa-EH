@@ -51,6 +51,9 @@ _FIELD_ZH = {
     "Dodge Match Threshold": "闪避提示识别阈值",
     "Dodge Cooldown": "闪避响应冷却",
     "Navigation Timeout (s)": "导航超时（秒）",
+    "Page Timeout (s)": "每页超时（秒）",
+    "Page Interval (s)": "翻页间隔（秒）",
+    "Max Pages per Pool": "每个卡池最多页数",
     "Step Timeout (s)": "每步超时（秒）",
     "Loading Timeout (s)": "加载超时（秒）",
     "Press Cooldown": "按键冷却",
@@ -60,6 +63,7 @@ _FIELD_ZH = {
     "Top": "上边界",
     "Bottom": "下边界",
     "Read Only (No Claim)": "只读预览（不领取）",
+    "Bounty Scope": "悬赏范围",
     "Accept One Extra Column": "接受多一栏收益",
     "Claim Rewards": "领取奖励",
     "Custom Codes": "补充兑换码",
@@ -110,6 +114,11 @@ _CARD_STATUS_ZH = {
     "single_done": "单次推关完成",
     "pilot": "托管运行结束",
     "all_cleared": "全部通关",
+    "character_cleared": "当前角色已通关",
+    "claim_done": "领奖后停止",
+    "runs_done": "已完成设定局数",
+    "advice": "只看建议已结束",
+    "finale": "已进入红藤之末",
 }
 
 _DAILY_STEP_ZH = {step.title_en: step.title_zh for step in DAILY_STEPS}
@@ -258,6 +267,10 @@ _rule(
     lambda m: f"{_field_zh(m['field'])}必须是 true 或 false。",
 )
 _rule(
+    r"(?P<field>.+?) must be a number\.",
+    lambda m: f"{_field_zh(m['field'])}必须是数字。",
+)
+_rule(
     r"Custom Codes contains an unsupported entry \((?P<sample>[^)]*)\)\. "
     r"Use 4–32 uppercase letters or digits per code\.",
     _format(
@@ -280,6 +293,10 @@ _rule(
 _rule(
     r"Card Game run finished \((?P<status>[^)]+)\)\.",
     lambda m: f"红藤卡牌运行结束（{_CARD_STATUS_ZH.get(m['status'], m['status'])}）。",
+)
+_rule(
+    r"Coffee Workshop finished, but automatic exit was not confirmed: (?P<reason>.+)",
+    lambda m: f"咖啡工坊已完成，但未能确认自动退出：{m['reason']}",
 )
 _rule(
     r"Coffee Workshop stopped after (?P<error>[A-Za-z_][A-Za-z0-9_]*); "
@@ -324,6 +341,27 @@ _rule(
 _rule(
     r"Dodge prompt icon detected; pressed (?P<key>.+) to dodge\.",
     _format("检测到闪避提示图标，已按下 {key} 闪避。"),
+)
+_rule(
+    r"Quest follow stopped: (?P<reason>.+)\.",
+    _format("跟随任务已停止：{reason}。"),
+)
+_rule(
+    r"Quest follow: pressed (?P<key>\S+) for objective '(?P<objective>.*)' \((?P<label>.*)\)\.",
+    _format("跟随任务：已为目标「{objective}」按下 {key}（{label}）。"),
+)
+_rule(
+    r"Prologue assist stopped: (?P<reason>.+)\.",
+    _format("开荒辅助已停止：{reason}。"),
+)
+_rule(
+    r"Prologue assist: clicked tutorial button '(?P<label>.*)'\.",
+    _format("开荒辅助：已点击教程按钮「{label}」。"),
+)
+_rule(
+    r"Prologue assist: pressed (?P<key>\S+) for (?P<kind>grapple|interact) prompt '(?P<label>.*)'\.",
+    lambda m: f"开荒辅助：已按 {m['key']} 响应"
+    f"{'钩索' if m['kind'] == 'grapple' else '交互'}提示「{m['label']}」。",
 )
 
 # One-click daily and the City Estate status report.  Lines are translated
@@ -532,7 +570,7 @@ _rule(
 # Keep task output locale-independent. Also handle mixed-language results
 # emitted by earlier builds. Localize the base through its own catalog/rule.
 _rule(
-    r"(?P<base>Coffee Workshop run finished\.|Card Game campaign finished: all characters are cleared\."
+    r"(?P<base>Coffee Workshop run finished\.|Coffee Idle Cleanup run finished\.|Card Game campaign finished: all characters are cleared\."
     r"|Card Game run finished \([^)]+\)\.)  "
     r"(?:Verified claims: (?P<count>\d+/\d+)\.|已核实领奖 (?P<legacy>\d+/\d+) 次。)",
     lambda m: f"{_localize_line(m['base'])}  已核实领奖 {m['count'] or m['legacy']} 次。",

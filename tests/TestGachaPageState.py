@@ -100,7 +100,7 @@ class GachaPageStateTest(unittest.TestCase):
                 page.refresh()
                 pump()
                 assert not page.error_state.isVisible()
-                # The upstream-style overview now starts collapsed; recovery
+                # The compact overview now starts collapsed; recovery
                 # must still expose a toggle that reveals fresh metrics.
                 assert not page.stats_row.isVisible()
                 page.range_bar.overview_button.click()

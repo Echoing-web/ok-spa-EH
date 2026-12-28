@@ -41,6 +41,61 @@ def _amounts(amounts):
     return "  ".join(parts)
 
 
+_KIND_LABELS = {
+    run_stats.DETAIL_KIND_TRAINING: ("历练副本", "Training dungeon"),
+    run_stats.DETAIL_KIND_MATERIAL: ("历练材料", "Training material"),
+    run_stats.DETAIL_KIND_HOTEL_ROOM: ("旅馆房间", "Hotel room"),
+    run_stats.DETAIL_KIND_HOTEL_DOOR: ("旅馆找门", "Hotel door search"),
+    run_stats.DETAIL_KIND_HOTEL_RENEW: ("旅馆续期", "Hotel renewal"),
+    run_stats.DETAIL_KIND_HOTEL_STAMINA: ("旅馆体力", "Hotel stamina"),
+}
+
+_UNIT_LABELS = {
+    "runs": ("局", "runs"),
+    "items": ("个", "items"),
+    "rooms": ("间", "rooms"),
+    "times": ("次", "times"),
+    "points": ("点", "points"),
+}
+
+
+def _kind_label(kind):
+    zh, en = _KIND_LABELS.get(kind, (kind, kind))
+    return _tr(zh, en)
+
+
+def _unit_label(unit):
+    if not unit:
+        return UNKNOWN
+    zh, en = _UNIT_LABELS.get(unit, (unit, unit))
+    return _tr(zh, en)
+
+
+def _number(value):
+    if value is None:
+        return UNKNOWN
+    return f"{round(float(value), 1):g}"
+
+
+def display_detail_rows(details):
+    """Return the detail table rows as plain lists for tests and the page."""
+
+    rows = []
+    for row in details or ():
+        if not isinstance(row, dict):
+            continue
+        rows.append([
+            row.get("time") or UNKNOWN,
+            row.get("task") or UNKNOWN,
+            _kind_label(row.get("kind") or ""),
+            row.get("name") or UNKNOWN,
+            _number(row.get("count")),
+            _unit_label(row.get("unit") or ""),
+            _number(row.get("seconds")),
+        ])
+    return rows
+
+
 def display_rows(records):
     """Return the table rows as plain lists; pure so tests need no widgets."""
 
@@ -118,8 +173,14 @@ class RunStatsPage(CustomTab):
         self.export_button = Button(_tr("导出 CSV", "Export CSV"), parent=actions)
         self.export_button.setObjectName("runStatsExport")
         self.export_button.clicked.connect(self.export)
+        self.detail_export_button = Button(
+            _tr("导出明细 CSV", "Export details CSV"), parent=actions,
+        )
+        self.detail_export_button.setObjectName("runStatsDetailExport")
+        self.detail_export_button.clicked.connect(self.export_details)
         bar.addWidget(self.refresh_button)
         bar.addWidget(self.export_button)
+        bar.addWidget(self.detail_export_button)
         self.status = Label("", "secondary", actions, word_wrap=True)
         self.status.setObjectName("runStatsStatus")
         bar.addWidget(self.status, 1)
@@ -141,9 +202,41 @@ class RunStatsPage(CustomTab):
         card_layout.addWidget(self.table, 1)
         root.addWidget(self.card, 1)
 
+        detail_title = Label(
+            _tr(
+                "最近 500 条明细（副本 / 房间 / 收益）",
+                "Latest 500 detail rows (dungeon / room / income)",
+            ),
+            "secondary", self.content,
+        )
+        root.addWidget(detail_title)
+        self.detail_card = Card(self.content)
+        self.detail_card.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding,
+        )
+        detail_layout = QVBoxLayout(self.detail_card)
+        detail_layout.setContentsMargins(12, 12, 12, 12)
+        self.detail_table = QTableWidget(0, len(_DETAIL_COLUMNS), self.detail_card)
+        self.detail_table.setObjectName("runStatsDetailTable")
+        self.detail_table.setHorizontalHeaderLabels(
+            [_tr(zh, en) for zh, en in _DETAIL_COLUMNS]
+        )
+        self.detail_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.detail_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.detail_table.verticalHeader().setVisible(False)
+        self.detail_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.detail_table.horizontalHeader().setStretchLastSection(True)
+        detail_layout.addWidget(self.detail_table, 1)
+        root.addWidget(self.detail_card, 1)
+
     # -- data -----------------------------------------------------------------
     def refresh(self) -> None:
-        rows = display_rows(self.store.records())
+        records = self.store.records()
+        rows = display_rows(records)
         self.table.setRowCount(0)
         self.table.setRowCount(len(rows))
         for index, row in enumerate(rows):
@@ -152,10 +245,25 @@ class RunStatsPage(CustomTab):
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled
                               | Qt.ItemFlag.ItemIsSelectable)
                 self.table.setItem(index, column, item)
+        details = run_stats.recent_details(records)
+        detail_rows = display_detail_rows(details)
+        self.detail_table.setRowCount(0)
+        self.detail_table.setRowCount(len(detail_rows))
+        for index, row in enumerate(detail_rows):
+            for column, text in enumerate(row):
+                item = QTableWidgetItem(str(text))
+                item.setFlags(Qt.ItemFlag.ItemIsEnabled
+                              | Qt.ItemFlag.ItemIsSelectable)
+                self.detail_table.setItem(index, column, item)
         self._loaded = True
         if rows:
             self.status.setText(
-                _tr("共 {n} 组记录", "{n} group(s)").format(n=len(rows))
+                _tr("共 {n} 组记录 · {m} 条明细", "{n} group(s) · {m} detail(s)")
+                .format(n=len(rows), m=len(detail_rows))
+            )
+        elif detail_rows:
+            self.status.setText(
+                _tr("{m} 条明细", "{m} detail(s)").format(m=len(detail_rows))
             )
         else:
             self.status.setText(_tr("还没有运行记录", "No runs recorded yet"))
@@ -164,6 +272,18 @@ class RunStatsPage(CustomTab):
         """Write the CSV next to the store and report where it went."""
 
         target = run_stats.export_default(self.store)
+        if target is None:
+            self.status.setText(_tr("导出失败：目录不可写", "Export failed: folder is not writable"))
+            return None
+        self.status.setText(
+            _tr("已导出 {name}", "Exported {name}").format(name=Path(target).name)
+        )
+        return target
+
+    def export_details(self):
+        """Write the newest detail CSV next to the store and report where it went."""
+
+        target = run_stats.export_details(self.store)
         if target is None:
             self.status.setText(_tr("导出失败：目录不可写", "Export failed: folder is not writable"))
             return None
@@ -190,4 +310,14 @@ _COLUMNS = (
     ("消耗", "Consumed"),
     ("收益", "Income"),
     ("未知项", "Unknown"),
+)
+
+_DETAIL_COLUMNS = (
+    ("记录时间", "Time"),
+    ("任务", "Task"),
+    ("类型", "Kind"),
+    ("名称", "Name"),
+    ("数量", "Count"),
+    ("单位", "Unit"),
+    ("耗时（秒）", "Seconds"),
 )

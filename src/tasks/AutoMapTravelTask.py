@@ -3,6 +3,10 @@ from __future__ import annotations
 
 from src.click_timing import click_task_relative
 from src.combat_input import combat_input
+from src.game_language import (
+    canonical_ocr_rows,
+    english_ocr_fallback_enabled,
+)
 from src.map_travel import (
     REFERENCE_HEIGHT,
     REFERENCE_WIDTH,
@@ -35,6 +39,8 @@ class AutoMapTravelTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         self.decision_frame_timeout = 0.15
         self.default_config.update({"_enabled": False})
         self._tracker = MapTravelTracker()
+        self._ocr_rows = None
+        self._ocr_at = 0.0
 
     def _now(self):
         return active_monotonic(self)
@@ -42,24 +48,49 @@ class AutoMapTravelTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
     def _read_frame(self):
         return self.frame
 
+    def _english_rows(self, frame, now, *, force=False):
+        if not english_ocr_fallback_enabled(self):
+            return None
+        if not force and self._ocr_rows is not None and now - self._ocr_at < 0.25:
+            return self._ocr_rows
+        try:
+            boxes = self.ocr(frame=frame, threshold=0.6) or ()
+            rows = canonical_ocr_rows(boxes, self)
+        except Exception:
+            rows = None
+        self._ocr_rows = rows
+        self._ocr_at = now
+        return rows
+
     def run(self):
         if not combat_input.can_drive(self):
             return False
         frame = self._read_frame()
         if frame is None:
             return False
-        target = self._tracker.look(frame, self._now())
+        now = self._now()
+        rows = self._english_rows(frame, now)
+        if rows is not None:
+            target = self._tracker.look_ocr(frame, now, rows)
+        else:
+            target = self._tracker.look(frame, now)
         if target is None:
             return False
-        return self._click_target(target[0], target[1])
+        return self._click_target(target[0], target[1], english=rows is not None)
 
-    def _click_target(self, name, point):
+    def _click_target(self, name, point, *, english=False):
         guard = self._input_guard_check()
         if not guard.ok:
             self.log_debug(f"Map travel click skipped: {guard.code}")
             return False
         fresh = self._read_frame()
-        if fresh is None or not self._tracker.still(fresh, name):
+        if fresh is None:
+            return False
+        if english:
+            rows = self._english_rows(fresh, self._now(), force=True)
+            if rows is None or not self._tracker.still_ocr(fresh, name, rows):
+                return False
+        elif not self._tracker.still(fresh, name):
             return False
         try:
             sent = click_task_relative(

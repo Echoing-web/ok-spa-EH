@@ -68,8 +68,8 @@ class AxisReminderTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
     def _read_team(self, frame):
         """Read the real combat-frame wheel; failures come back as explained readings.
 
-        The adapter is read-only and uses the measured upstream coordinates,
-        templates and thresholds.  Its :class:`TeamReading` always stops
+        The adapter is read-only and uses the calibrated coordinates, templates and
+        thresholds.  Its :class:`TeamReading` always stops
         guidance with a reason when the wheel/templates/frame cannot confirm
         the declared slots, so the default task never skips the lineup check.
         """
@@ -127,6 +127,8 @@ class AxisReminderTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         if state == 'combat':
             if self._reminder is None or not self._reminder.fighting:
                 axis, reason = active()
+                if axis is not None and getattr(axis, 'is_script', False):
+                    axis, reason = None, '这套脚本轴只支持自动打轴；提醒条只支持普通步骤轴'
                 self._reminder = Reminder(axis, reason)
                 self._log_reason(reason)
                 # Enter the combat session first so the lineup check and key

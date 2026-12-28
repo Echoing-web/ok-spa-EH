@@ -664,7 +664,7 @@ class TestCursorSyncClassification(unittest.TestCase):
                 self.assertEqual(separator, " - ")
                 self.assertEqual(parsed_title, "CursorSyncBackground")
                 self.assertEqual(description, expected_description)
-                self.assertNotIn("移植", label)
+                self.assertNotIn("候选", label)
 
     def test_interaction_picker_label_does_not_override_ok_script_methods(self):
         from src.app_ui_i18n import _AppUiTranslator

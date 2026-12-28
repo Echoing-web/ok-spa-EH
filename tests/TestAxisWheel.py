@@ -40,7 +40,7 @@ def _draw_tags(frame, tags):
 
 
 def compose_frame(lineup=SLUGS, *, size=(1920, 1080), tags=(2, 3, 4), seed=7):
-    """A 1080p test frame with upstream avatars/tags at measured positions."""
+    """A 1080p test frame with avatars/tags at measured positions."""
     rng = np.random.default_rng(seed)
     frame = rng.integers(20, 236, (1080, 1920, 3), dtype=np.uint8)
     for (_, cx, cy, _, _), slug in zip(team_wheel.WHEEL_SLOTS, lineup):

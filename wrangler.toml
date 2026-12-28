@@ -1,0 +1,19 @@
+name = "ok-spa-workshop"
+main = "workshop_worker/src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[observability]
+enabled = true
+
+[vars]
+ALLOW_REGISTER = "true"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ok-spa-workshop"
+database_id = "12737f10-d3b1-4dc2-a5be-4d2e64bbfb30"
+
+[[kv_namespaces]]
+binding = "BLOB_KV"
+id = "e50a86c27c98411c88e185060691a61e"

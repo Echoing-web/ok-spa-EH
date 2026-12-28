@@ -7,34 +7,51 @@ from PySide6.QtCore import QCoreApplication, QLocale
 
 import src.task_ui_i18n as task_ui_i18n
 from src.task_ui_i18n import localize_task_text
+from src.axis.loop import AxisLoopTask
 from src.tasks.AutoBattleTask import AutoBattleTask
+from src.tasks.AutoBountyTask import AutoBountyTask
 from src.tasks.AutoCardGameTask import AutoCardGameTask
 from src.tasks.AutoCoffeeTask import AutoCoffeeTask
+from src.tasks.AutoCoffeeIdleTask import AutoCoffeeIdleTask
 from src.tasks.AutoCollectCluesTask import AutoCollectCluesTask
 from src.tasks.AutoDailyTask import AutoDailyTask
 from src.tasks.AutoEstateTask import AutoEstateTask
+from src.tasks.AutoFollowQuestTask import AutoFollowQuestTask
+from src.tasks.AutoPrologueAssistTask import AutoPrologueAssistTask
+from src.tasks.AutoGatherRouteTask import AutoGatherRouteTask
 from src.tasks.AutoLoginTask import AutoLoginTask
+from src.tasks.AutoNewspaperTask import AutoNewspaperTask
 from src.tasks.AutoRedeemCodeTask import AutoRedeemCodeTask
 from src.tasks.AutoSkipStoryTask import AutoSkipStoryTask
+from src.tasks.AutoTradePortTask import AutoTradePortTask
 from src.tasks.AutoTrainingTask import AutoTrainingTask
 from src.tasks.TaskProfileTask import TaskProfileTask
 from src.tasks.DailyAssistanceTask import DailyAssistanceTask
+from src.tasks.GachaTask import GachaTask
 
 
 ROOT = Path(__file__).resolve().parent.parent
 TASKS = (
+    AxisLoopTask,
     AutoBattleTask,
+    AutoBountyTask,
     AutoCardGameTask,
     AutoCoffeeTask,
+    AutoCoffeeIdleTask,
     AutoCollectCluesTask,
     AutoDailyTask,
     AutoEstateTask,
+    AutoFollowQuestTask,
+    AutoGatherRouteTask,
     AutoLoginTask,
+    AutoPrologueAssistTask,
     AutoRedeemCodeTask,
     AutoSkipStoryTask,
+    AutoTradePortTask,
     AutoTrainingTask,
     TaskProfileTask,
     DailyAssistanceTask,
+    GachaTask,
 )
 
 
@@ -100,6 +117,10 @@ class TestTaskUiI18n(unittest.TestCase):
     def test_static_labels_and_dynamic_notifications(self):
         cases = {
             "Task Result": "任务结果",
+            "Bounty Scope": "悬赏范围",
+            "Small Only": "仅小悬赏",
+            "Bounty Scope must be All or Small Only.":
+                "悬赏范围必须是「全部」或「仅小悬赏」。",
             "Warning": "警告",
             "Error": "错误",
             "Log": "日志",
@@ -121,6 +142,17 @@ class TestTaskUiI18n(unittest.TestCase):
                 "检测到剧情对话字幕（置信度 0.87），已发送空格键推进对话。",
             "Story dialogue advance prompt detected (confidence 0.87); sent Space to advance the dialogue.":
                 "检测到剧情对话推进提示（置信度 0.87），已发送 Space 推进对话。",
+            "Quest follow stopped: the objective distance did not improve.":
+                "跟随任务已停止：目标距离没有缩短。",
+            "Quest follow stopped: something_else.": "跟随任务已停止：something_else。",
+            "Quest follow: pressed f for objective '主线 · 前往旅馆' (交谈).":
+                "跟随任务：已为目标「主线 · 前往旅馆」按下 f（交谈）。",
+            "Prologue assist stopped: the interaction prompt did not clear after repeated presses.":
+                "开荒辅助已停止：交互提示在多次按键后仍未消失。",
+            "Prologue assist: clicked tutorial button '下一页'.":
+                "开荒辅助：已点击教程按钮「下一页」。",
+            "Prologue assist: pressed f for grapple prompt '钩索'.":
+                "开荒辅助：已按 f 响应钩索提示「钩索」。",
         }
         for source, expected in cases.items():
             with self.subTest(source=source):
@@ -231,13 +263,13 @@ class TestTaskUiI18n(unittest.TestCase):
         source = (
             "Step results: City Estate income=completed; Roam rewards=failed; "
             "Detective Pass rewards=completed; Stage Plan rewards=blocked; "
-            "Activity page claims=skipped; Mail claim-all=stopped; Auto Training=partial."
+            "Opening sign-in rewards=skipped; Mail claim-all=stopped; Auto Training=partial."
         )
         self.assertEqual(
             localize_task_text(source),
             "步骤结果：城市地产收益=已完成；城中漫游奖励=失败；"
             "侦探行令 · 纪事与行录=已完成；阶段计划奖励=已阻止；"
-            "活动页领取=已跳过；邮件一键领取=已停止；自动历练=部分完成。",
+            "开幕签到奖励=已跳过；邮件一键领取=已停止；自动历练=部分完成。",
         )
         # Unknown titles or states are passed through unchanged.
         self.assertEqual(
@@ -258,6 +290,12 @@ class TestTaskUiI18n(unittest.TestCase):
             (AutoBattleTask, "Dodge Key", "not a supported key",
              "闪避按键必须是单个字符或受支持的按键名（例如 shift）。"),
             (AutoSkipStoryTask, "Skip Story", 1, "跳过剧情必须是 true 或 false。"),
+            (AutoFollowQuestTask, "Walk to Objective", 1, "向目标移动必须是 true 或 false。"),
+            (AutoFollowQuestTask, "Action Cooldown (s)", "bad", "动作冷却（秒）必须是数字。"),
+            (AutoFollowQuestTask, "Walk Step (s)", 0, "行走步长（秒）必须在 0.1 到 2 秒之间。"),
+            (AutoPrologueAssistTask, "Story Handling", "Manual",
+             "剧情处理必须是 Off、Advance Dialogue 或 Skip Story。"),
+            (AutoPrologueAssistTask, "Auto Grapple", 1, "自动钩索必须是 true 或 false。"),
             (AutoEstateTask, "Step Timeout (s)", 1,
              "每步超时（秒）必须在 2 到 120 秒之间。"),
             (AutoCoffeeTask, "Mode", "Turbo", "模式必须是日常、速刷或峰值。"),

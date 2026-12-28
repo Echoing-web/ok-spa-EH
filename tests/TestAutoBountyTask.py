@@ -40,3 +40,22 @@ class FailureReportingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BountyScopeTaskConfigTests(unittest.TestCase):
+    def test_scope_config_default_options_and_validation(self):
+        from unittest.mock import Mock
+
+        task = AutoBountyTask(Mock(), None)
+        self.assertEqual(task.default_config["Bounty Scope"], "All")
+        self.assertEqual(task.config_type["Bounty Scope"]["options"], ["All", "Small Only"])
+        self.assertIn("Bounty Scope", task.config_description)
+        self.assertIsNone(task.validate_config("Bounty Scope", "All"))
+        self.assertIsNone(task.validate_config("Bounty Scope", "Small Only"))
+        for value in ("small_only", "", None, 1, "Unknown"):
+            with self.subTest(value=value):
+                self.assertIn(
+                    "must be All or Small Only",
+                    task.validate_config("Bounty Scope", value),
+                )
+        self.assertIsNone(task.validate_config("Other", "ignored"))

@@ -13,12 +13,20 @@ from typing import Any, Callable, Optional, Sequence
 from .approach import BountyApproach
 from .combat import BountyCombatSession
 from .model import Page, ResultKind, TargetPanel
-from .navigation import NavigationError, POSTER, POSTER_POINTS, GROUND
+from .navigation import (
+    BountyScopeStop,
+    NavigationError,
+    POSTER,
+    POSTER_POINTS,
+    GROUND,
+)
 from .observation import BountyObservationDriver, ObservationOutcome
 from .rules import (
     STAGES,
     TALK_TIMEOUT,
     CLUE_CLICKS,
+    SCOPE_ALL,
+    SCOPE_SMALL_ONLY,
     BountyPlan,
     is_bounty_caught,
     settings,
@@ -186,6 +194,11 @@ class BountyRunner:
             seconds=CASE_TIMEOUT,
         )
 
+    def _choose_panel(self):
+        if getattr(self.plan, "scope", SCOPE_ALL) == SCOPE_SMALL_ONLY:
+            return self.nav.choose(scope=self.plan.scope)
+        return self.nav.choose()
+
     def _reach(self, panel: TargetPanel) -> bool:
         title = panel.title or ""
         still = lambda obs: (
@@ -201,7 +214,7 @@ class BountyRunner:
             self._say(f"还没走到「{title}」：{result.reason}")
             if attempt == 0:
                 self.nav.open_case()
-                again = self.nav.choose()
+                again = self._choose_panel()
                 if again.title != panel.title:
                     panel = again
                 self._say(f"重新追踪「{panel.title or title}」")
@@ -297,7 +310,7 @@ class BountyRunner:
     def _solve(self) -> bool:
         for _ in range(STAGES):
             self.nav.open_case()
-            panel = self.nav.choose()
+            panel = self._choose_panel()
             self._current = panel.title
             self._reach(panel)
             if panel.fight:
@@ -342,7 +355,11 @@ class BountyRunner:
                 index, name, _ = picked
                 self._take(index, name)
                 continue
-            self._solve()
+            try:
+                self._solve()
+            except BountyScopeStop as stop:
+                self._say(str(stop))
+                return self._finish(str(stop))
             # A caught target consumes one slot; read the case again in case the
             # reward panel is still open or another held target remains.
             if self.plan.max_bounties and len(self.done) >= self.plan.max_bounties:

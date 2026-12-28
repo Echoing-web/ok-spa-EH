@@ -1,8 +1,7 @@
 """打轴的判断：只决定这一步该「按住左键／按住 E／点一下几号位」。
 
-本地适配自上游自走轴的判断（ok-sp ef105d9 的 axis_play.py），不发送任何输入。
-时间全部由调用方传入（任务用 active_monotonic），所以暂停不计时、测试可注入时钟。
-与上游一致，这里只按轴步骤和画面看到的状态推断；看不清时由任务在调用前停手。
+不发送任何输入。时间全部由调用方传入（任务用 active_monotonic），所以暂停不计时、
+测试可注入时钟。这里只按轴步骤和画面看到的状态推断；看不清时由任务在调用前停手。
 """
 from __future__ import annotations
 
@@ -43,8 +42,9 @@ class Seen:
 class Play:
     """跟着一场战斗走的判断。同一场里一直用同一个对象；换场新建。"""
 
-    def __init__(self, axis, track=None):
+    def __init__(self, axis, track=None, classic=False):
         self.axis = axis
+        self.classic = bool(classic)
         self.track = track or Track(axis)
         self.notes: list[str] = []   # 最近跳过了什么，给人和日志看
         self.last = None
@@ -138,7 +138,12 @@ class Play:
                 return 'idle' if now - self.pressed < (JOINED if self._hurry() else SETTLE) else None
             if self.spent >= step.seconds or (step.kind == 'gauge' and seen.full):
                 return None
-            return {'wait': 'idle', 'charge': 'charge'}.get(step.kind, 'attack')
+            if step.kind == 'wait':
+                return 'idle'
+            if step.kind == 'charge':
+                return 'charge'
+            # 经典模式下按住左键只出重击，普攻需要连点。
+            return 'click:left' if self.classic else 'attack'
 
         kind = 'ultimate' if step.kind == 'ultimate' else 'skill'
         lit = getattr(seen, kind)
