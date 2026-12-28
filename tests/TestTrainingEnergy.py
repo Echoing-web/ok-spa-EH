@@ -1,16 +1,21 @@
 """Offline tests for the pure training stamina budget and energy-item policy."""
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from src.training_budget import TrainingBudget, TrainingBudgetError, TrainingCharge
 from src.training_energy import (
     BATTLE, PENDING, STOP, USE_STABILIZER, StabilizerReceipt, TrainingEnergy,
     TrainingEnergyError,
 )
+from src.training import TrainingReport, TrainingRunner
+from src.training_flow import Scene
+from src.pending_charges import PendingChargeLedger
 from src import training_options
 from src.tasks.AutoTrainingTask import AutoTrainingTask
 from src.tasks.AutoDailyTask import AutoDailyTask
+from tests.TestDailyRewards import FakeOcrTask, FakeSession, world
+from tests.TestAutoTraining import _FakeTrainingFlow
 
 
 def receipt(points, runs, doubled):
@@ -73,13 +78,19 @@ class TestTrainingTotalBudget(unittest.TestCase):
         self.assertIsNone(budget.next_charge(240))
         self.assertTrue(budget.finished(240))
 
-    def test_explicit_double_never_falls_back_under_the_budget(self):
+    def test_explicit_double_falls_back_to_single_under_the_budget(self):
         budget = TrainingBudget(total_budget=90, multiplier="2x")
         self.assertEqual(budget.next_charge(240), TrainingCharge(60, 1, True))
         budget.settle(receipt(60, 1, True))
         self.assertEqual(budget.total_budget - budget.confirmed_points, 30)
+        self.assertEqual(budget.next_charge(240), TrainingCharge(30, 1, False))
+        budget.settle(receipt(30, 1, False))
         self.assertIsNone(budget.next_charge(240))
         self.assertTrue(budget.finished(240))
+        self.assertEqual(budget.confirmed_points, 90)
+        # Stamina too: with only 30 left, 2x claims a single reward instead.
+        low = TrainingBudget(multiplier="2x")
+        self.assertEqual(low.next_charge(30), TrainingCharge(30, 1, False))
 
     def test_natural_recovery_does_not_refill_the_spend_cap(self):
         budget = TrainingBudget(multiplier="auto", total_budget=60)
@@ -287,7 +298,8 @@ class TestTrainingEnergyPolicy(unittest.TestCase):
     def test_bottle_that_does_not_unlock_a_battle_is_not_used(self):
         energy = TrainingEnergy(allow_energy_use=True, stabilizer_max=5,
                                 multiplier="2x", reserve=100)
-        # 15 + 60 = 75, spendable after reserve is 75 < 120 for explicit 2x.
+        # 50 is already inside the 100 reserve; one bottle reaches 110, still
+        # only 10 spendable, which cannot pay even the single 30 fallback.
         step = energy.next_step(50, 5, entered=True)
         self.assertEqual((step.action, step.reason),
                          (STOP, "bottle_does_not_unlock_a_battle"))
@@ -339,10 +351,14 @@ class TestTrainingEnergyConfig(unittest.TestCase):
             self.assertIn(key, task.config_description)
             self.assertTrue(task.config_description[key])
 
-    def test_daily_runner_does_not_expose_read_only_budget_controls(self):
+    def test_daily_runner_exposes_and_reads_budget_controls(self):
         task = AutoDailyTask(Mock(), None)
-        for key in training_options.TRAINING_ENERGY_DEFAULTS:
-            self.assertNotIn(key, task.default_config)
+        for key, value in training_options.TRAINING_ENERGY_DEFAULTS.items():
+            self.assertEqual(task.default_config[key], value)
+        self.assertIsNone(task.validate_config(
+            training_options.TRAINING_TOTAL_STAMINA_BUDGET, 90))
+        self.assertIsNotNone(task.validate_config(
+            training_options.TRAINING_TOTAL_STAMINA_BUDGET, -1))
 
     def test_budget_validation_boundaries(self):
         task = AutoTrainingTask(Mock(), None)
@@ -380,6 +396,161 @@ class TestTrainingEnergyConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             training_options.energy_kwargs({
                 training_options.TRAINING_STABILIZER_MAX: 11})
+
+
+class _EnergyFlow(_FakeTrainingFlow):
+    """Fake flow with list stamina-item controls for offline runner tests."""
+
+    def __init__(self, energy, *, owned=0, receipt_override=None, use_error=None):
+        super().__init__([energy])
+        self.list_energy = energy
+        self.owned = owned
+        self.receipt_override = receipt_override
+        self.use_error = use_error
+        self.probed = 0
+        self.used = 0
+
+    def goto_list(self):
+        view = super().goto_list()
+        self.list_energy = view.energy
+        return view
+
+    def probe_stabilizers(self, list_view):
+        self.probed += 1
+        self._record("probe", self.owned, self.list_energy)
+        return self.owned, self.list_energy, Scene(
+            "list", (1240, 145), energy=self.list_energy)
+
+    def use_stabilizer(self, list_view, plan, *, authorize):
+        self.used += 1
+        self._record("use", plan.bottles_before, plan.energy_before,
+                     plan.expected_energy)
+        authorize(plan)
+        if self.use_error:
+            raise self.use_error
+        if self.receipt_override is not None:
+            return self.receipt_override, Scene(
+                "list", (1240, 145), energy=self.list_energy)
+        self.owned -= 1
+        self.list_energy = plan.expected_energy
+        receipt = StabilizerReceipt(self.owned, plan.expected_energy)
+        return receipt, Scene("list", (1240, 145), energy=self.list_energy)
+
+
+class TestTrainingRunnerEnergyIntegration(unittest.TestCase):
+    def make_runner(self, flow, *, ledger=None, **kwargs):
+        session = FakeSession(world(), task=FakeOcrTask([]))
+        runner = TrainingRunner(
+            session, dungeon="实战锻炼", stability_timeout=.03, poll=.001,
+            combat_timeout=12, journal=ledger or PendingChargeLedger(), **kwargs)
+        runner.flow = flow
+        return runner
+
+    def test_authorized_stabilizer_is_used_verified_and_booked_once(self):
+        flow = _EnergyFlow(20, owned=3)
+        ledger = PendingChargeLedger()
+        runner = self.make_runner(
+            flow, ledger=ledger, multiplier="1x", total_budget=60,
+            allow_energy_use=True, stabilizer_max=2)
+        report = runner.run()
+        self.assertEqual(report.outcome, "completed")
+        self.assertEqual((report.confirmed_runs, report.confirmed_points), (2, 60))
+        self.assertEqual(report.stabilizers_used, 1)
+        self.assertEqual((flow.probed, flow.used), (1, 1))
+        self.assertIn(("use", 3, 20, 80), flow.calls)
+        self.assertEqual([call for call in flow.calls if call[0] == "enter"], [
+            ("enter", 30, 80, 12)])
+        snapshot = ledger.snapshot()
+        self.assertEqual(snapshot.pending, ())
+        kinds = [record["kind"] for record in snapshot.archives]
+        self.assertEqual(kinds.count("training_energy"), 1)
+        self.assertEqual(kinds.count("training"), 2)
+        energy_record = next(r for r in snapshot.archives
+                             if r["kind"] == "training_energy")
+        self.assertEqual(energy_record["resolution"], "confirmed")
+        self.assertEqual(energy_record["expected"]["bottles_after"], 2)
+
+    def test_mismatched_stabilizer_receipt_stops_pending_and_blocks_retry(self):
+        ledger = PendingChargeLedger()
+        flow = _EnergyFlow(
+            20, owned=3,
+            receipt_override=StabilizerReceipt(bottles_after=2, energy_after=79))
+        runner = self.make_runner(
+            flow, ledger=ledger, multiplier="1x", allow_energy_use=True,
+            stabilizer_max=2)
+        report = runner.run()
+        self.assertEqual(report.outcome, "failed")
+        self.assertIn("no retry is allowed", report.reason)
+        self.assertEqual((flow.probed, flow.used), (1, 1))
+        self.assertEqual(report.stabilizers_used, 0)
+        snapshot = ledger.snapshot()
+        self.assertEqual(len(snapshot.pending), 1)
+        self.assertEqual(snapshot.pending[0]["kind"], "training_energy")
+        self.assertTrue(any("仍待人工核对" in note or "待核记录" in note
+                            for note in report.notes))
+
+        blocked_flow = _EnergyFlow(20, owned=3)
+        blocked = self.make_runner(
+            blocked_flow, ledger=ledger, multiplier="1x",
+            allow_energy_use=True, stabilizer_max=2)
+        again = blocked.run()
+        self.assertEqual(again.outcome, "blocked")
+        self.assertEqual(blocked_flow.calls, [])
+
+    def test_no_owned_bottle_stops_without_confirming_any_use(self):
+        flow = _EnergyFlow(20, owned=0)
+        ledger = PendingChargeLedger()
+        runner = self.make_runner(
+            flow, ledger=ledger, multiplier="1x", allow_energy_use=True,
+            stabilizer_max=3)
+        report = runner.run()
+        self.assertEqual((flow.probed, flow.used), (1, 0))
+        self.assertEqual(report.confirmed_runs, 0)
+        self.assertEqual(report.stabilizers_used, 0)
+        self.assertEqual(ledger.snapshot().pending, ())
+        self.assertTrue(any("no_stabilizer_available" in note
+                            for note in report.notes))
+
+    def test_unauthorized_or_disabled_never_probes_or_uses_items(self):
+        for kwargs in ({"allow_energy_use": False, "stabilizer_max": 3},
+                       {"allow_energy_use": True, "stabilizer_max": 0}):
+            with self.subTest(kwargs=kwargs):
+                flow = _EnergyFlow(20, owned=3)
+                runner = self.make_runner(flow, multiplier="1x", **kwargs)
+                report = runner.run()
+                self.assertEqual((flow.probed, flow.used), (0, 0))
+                self.assertEqual(report.confirmed_runs, 0)
+
+    def test_queue_flag_never_probes_or_uses_items(self):
+        flow = _EnergyFlow(20, owned=3)
+        runner = self.make_runner(
+            flow, multiplier="1x", allow_energy_use=True, stabilizer_max=3,
+            queue=True)
+        runner.run()
+        self.assertEqual((flow.probed, flow.used), (0, 0))
+
+    def test_daily_and_standalone_runner_receive_energy_settings(self):
+        task = AutoDailyTask(Mock(), None)
+        task.config = dict(task.default_config)
+        category = training_options.SUPPORTED_CATEGORIES[0]
+        task.config.update({
+            training_options.TRAINING_DUNGEON_CATEGORY: category,
+            category: training_options.dungeons_in(category)[0],
+            training_options.TRAINING_TOTAL_STAMINA_BUDGET: 90,
+            training_options.TRAINING_ALLOW_ENERGY_USE: True,
+            training_options.TRAINING_STABILIZER_MAX: 2,
+        })
+        training = Mock()
+        training.run.return_value = TrainingReport(
+            outcome="completed", mode="until_empty", dungeon="实战锻炼",
+            confirmed_runs=0, confirmed_points=0, returned_home=True)
+        with patch("src.tasks.AutoDailyTask.TrainingRunner", return_value=training) as factory, \
+                patch("src.tasks.AutoDailyTask.TaskRewardsSession"):
+            task._run_training()
+        kwargs = factory.call_args.kwargs
+        self.assertEqual(kwargs["total_budget"], 90)
+        self.assertIs(kwargs["allow_energy_use"], True)
+        self.assertEqual(kwargs["stabilizer_max"], 2)
 
 
 if __name__ == "__main__":

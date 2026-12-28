@@ -167,12 +167,12 @@ _HOTEL_MAX_ROOMS_OPTIONS = (
 
 
 TASK_SETTINGS: dict[str, dict] = {
-    # Auto Battle exposes only its three sub-feature switches on the Tasks page.
+    # Auto Battle exposes only its five sub-feature switches on the Tasks page.
     # Tuning options stay in default_config for compatibility and internal use,
     # without surfacing every raw setting through the generic ConfigForm fallback.
     "AutoBattleTask": {
-        "summary_zh": "在开启游戏内简化战斗与进攻辅助后，自动锁定目标并按住左键连击；识别到「化解」「闪避」提示时自动按对应按键。",
-        "summary_en": "With in-game simplified combat and offensive assistance enabled, auto-lock a target and hold left click to attack; resolve and dodge prompts are answered automatically.",
+        "summary_zh": "在开启游戏内简化战斗与进攻辅助后，自动锁定目标并按住左键连击；识别到「化解」「闪避」提示及 E 技能 / Q 终结技就绪时自动按对应按键。",
+        "summary_en": "With in-game simplified combat and offensive assistance enabled, auto-lock a target and hold left click to attack; resolve and dodge prompts plus ready E skill and Q ultimate icons are answered automatically.",
         "fields": (
             _field(
                 "Auto Lock", "自动锁定敌人", "Auto-lock enemy", kind="bool", widget="switch",
@@ -188,6 +188,16 @@ TASK_SETTINGS: dict[str, dict] = {
                 "Auto Dodge", "自动闪避", "Auto-dodge", kind="bool", widget="switch",
                 tip_zh="出现闪避提示时自动按闪避键。",
                 tip_en="Automatically presses the dodge key when a dodge prompt appears.",
+            ),
+            _field(
+                "Auto Skill", "自动释放 E 技能", "Auto E-skill", kind="bool", widget="switch",
+                tip_zh="连续两帧确认 E 技能就绪后自动按技能键。",
+                tip_en="Presses the skill key after the E icon is ready on two consecutive frames.",
+            ),
+            _field(
+                "Auto Ultimate", "自动释放 Q 终结技", "Auto Q-ultimate", kind="bool", widget="switch",
+                tip_zh="连续两帧确认 Q 终结技就绪后自动按终结技键。",
+                tip_en="Presses the ultimate key after the Q icon is ready on two consecutive frames.",
             ),
         ),
         "note_zh": "",

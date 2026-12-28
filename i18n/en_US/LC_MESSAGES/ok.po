@@ -3328,3 +3328,218 @@ msgid ""
 msgstr ""
 "Seconds an unrecognized frame may persist (for example during a fade) before"
 " inspection stops without sending more input."
+
+msgid "Auto Skill"
+msgstr "Auto Skill"
+
+
+msgid "Skill Key"
+msgstr "Skill Key"
+
+
+msgid "Skill Hold (s)"
+msgstr "Skill Hold (s)"
+
+
+msgid "Skill Cooldown (s)"
+msgstr "Skill Cooldown (s)"
+
+
+msgid "Auto Ultimate"
+msgstr "Auto Ultimate"
+
+
+msgid "Ultimate Key"
+msgstr "Ultimate Key"
+
+
+msgid "Ultimate Hold (s)"
+msgstr "Ultimate Hold (s)"
+
+
+msgid "Ultimate Cooldown (s)"
+msgstr "Ultimate Cooldown (s)"
+
+
+msgid ""
+"Press Skill Key when the E skill icon is confirmed ready for two fresh "
+"combat frames and has been dark again since the last press. Off: use the "
+"skill yourself."
+msgstr ""
+"Press Skill Key when the E skill icon is confirmed ready for two fresh "
+"combat frames and has been dark again since the last press. Off: use the "
+"skill yourself."
+
+
+msgid "Key to press when the E skill icon is ready (default: e)."
+msgstr "Key to press when the E skill icon is ready (default: e)."
+
+
+msgid "How long to hold the skill key down, in seconds (0-1; default 0.05)."
+msgstr "How long to hold the skill key down, in seconds (0-1; default 0.05)."
+
+
+msgid ""
+"Minimum seconds between two automatic E skill presses (0-10; default 0.45)."
+msgstr ""
+"Minimum seconds between two automatic E skill presses (0-10; default 0.45)."
+
+
+msgid ""
+"Press Ultimate Key when the Q ultimate icon is confirmed ready for two fresh"
+" combat frames and has reset since the last press. Off: use the ultimate "
+"yourself."
+msgstr ""
+"Press Ultimate Key when the Q ultimate icon is confirmed ready for two fresh"
+" combat frames and has reset since the last press. Off: use the ultimate "
+"yourself."
+
+
+msgid "Key to press when the Q ultimate icon is ready (default: q)."
+msgstr "Key to press when the Q ultimate icon is ready (default: q)."
+
+
+msgid ""
+"How long to hold the ultimate key down, in seconds (0-1; default 0.05)."
+msgstr ""
+"How long to hold the ultimate key down, in seconds (0-1; default 0.05)."
+
+
+msgid ""
+"Minimum seconds between two automatic Q ultimate presses (0-10; default "
+"0.45)."
+msgstr ""
+"Minimum seconds between two automatic Q ultimate presses (0-10; default "
+"0.45)."
+
+
+msgid ""
+"For in-game simplified combat with offensive assistance enabled: when the "
+"combat HUD appears, press the lock button once (middle by default), then "
+"hold the left button for combos. An already locked target is left alone. "
+"Keep the hold through brief HUD gaps in combat effects, and release it when "
+"combat cannot be confirmed. While the task is enabled, it answers the 化解 "
+"prompt with Space and the 闪避 prompt with the dodge key, and presses the "
+"configured E skill or Q ultimate key once that icon is confirmed ready on "
+"two consecutive frames; the held attack is chained back afterwards. Turn "
+"Auto Resolve, Auto Dodge, Auto Skill or Auto Ultimate off to handle that "
+"input yourself."
+msgstr ""
+"For in-game simplified combat with offensive assistance enabled: when the "
+"combat HUD appears, press the lock button once (middle by default), then "
+"hold the left button for combos. An already locked target is left alone. "
+"Keep the hold through brief HUD gaps in combat effects, and release it when "
+"combat cannot be confirmed. While the task is enabled, it answers the 化解 "
+"prompt with Space and the 闪避 prompt with the dodge key, and presses the "
+"configured E skill or Q ultimate key once that icon is confirmed ready on "
+"two consecutive frames; the held attack is chained back afterwards. Turn "
+"Auto Resolve, Auto Dodge, Auto Skill or Auto Ultimate off to handle that "
+"input yourself."
+
+
+msgid ""
+"Automatically select and clear a training dungeon and claim its rewards. "
+"Pick a category under Training Dungeon Category and then a dungeon in the "
+"second-level list; 暂未选择 is the default and does not run. The task opens 待办事项"
+" → 漫游 → 历练, selects the matching category tab and dungeon card, travels to "
+"the entrance, chooses the highest unlocked difficulty, fights and claims the"
+" planned reward. Weekly 重案回顾 dungeons are supported as well: they enter "
+"through the party page with the current team, always claim the single "
+"60-stamina reward and stop when this week's reward count is used up. Choose "
+"a fixed number of completed battles, or keep running while you have enough "
+"stamina for the next battle; a doubled claim still counts as one run. "
+"Optionally enable Training Queue to run up to eight category/dungeon/run-"
+"count entries in order under the same stamina budget and reserve. Each "
+"charge and receipt is verified before continuing. It never buys stamina with"
+" currency or changes your team. When Allow Stamina Item Use is on and "
+"Training Stabilizer Limit is above zero, it may consume owned stabilizers "
+"only at the training panel when the next planned battle is otherwise "
+"unaffordable; every bottle is planned under the same budget and reserve, "
+"written to the pending ledger before confirmation, and checked against its "
+"receipt. An uncertain outcome stops without retrying. The training queue "
+"never uses stabilizers. Uses the default foreground mouse/keyboard, or the "
+"experimental CursorSyncBackground backend for background clicks. Simplified "
+"Chinese UI and 16:9 only."
+msgstr ""
+"Automatically select and clear a training dungeon and claim its rewards. "
+"Pick a category under Training Dungeon Category and then a dungeon in the "
+"second-level list; 暂未选择 is the default and does not run. The task opens 待办事项"
+" → 漫游 → 历练, selects the matching category tab and dungeon card, travels to "
+"the entrance, chooses the highest unlocked difficulty, fights and claims the"
+" planned reward. Weekly 重案回顾 dungeons are supported as well: they enter "
+"through the party page with the current team, always claim the single "
+"60-stamina reward and stop when this week's reward count is used up. Choose "
+"a fixed number of completed battles, or keep running while you have enough "
+"stamina for the next battle; a doubled claim still counts as one run. "
+"Optionally enable Training Queue to run up to eight category/dungeon/run-"
+"count entries in order under the same stamina budget and reserve. Each "
+"charge and receipt is verified before continuing. It never buys stamina with"
+" currency or changes your team. When Allow Stamina Item Use is on and "
+"Training Stabilizer Limit is above zero, it may consume owned stabilizers "
+"only at the training panel when the next planned battle is otherwise "
+"unaffordable; every bottle is planned under the same budget and reserve, "
+"written to the pending ledger before confirmation, and checked against its "
+"receipt. An uncertain outcome stops without retrying. The training queue "
+"never uses stabilizers. Uses the default foreground mouse/keyboard, or the "
+"experimental CursorSyncBackground backend for background clicks. Simplified "
+"Chinese UI and 16:9 only."
+
+
+msgid ""
+"Choose the dungeon to clear automatically in this category. The task selects"
+" this card in the game's training list and takes the highest unlocked "
+"difficulty. Use Training Mode below to run until stamina is insufficient or "
+"for a fixed number of completed runs, and Training Claim Multiplier to "
+"choose single or doubled rewards (2x falls back to a single claim when 60 is"
+" unaffordable but 30 is not). Weekly 重案回顾 dungeons always claim the single "
+"60-stamina reward, ignore the multiplier setting, fight with the current "
+"team, and stop when this week's reward count is used up. It never buys "
+"stamina or changes your team."
+msgstr ""
+"Choose the dungeon to clear automatically in this category. The task selects"
+" this card in the game's training list and takes the highest unlocked "
+"difficulty. Use Training Mode below to run until stamina is insufficient or "
+"for a fixed number of completed runs, and Training Claim Multiplier to "
+"choose single or doubled rewards (2x falls back to a single claim when 60 is"
+" unaffordable but 30 is not). Weekly 重案回顾 dungeons always claim the single "
+"60-stamina reward, ignore the multiplier setting, fight with the current "
+"team, and stop when this week's reward count is used up. It never buys "
+"stamina or changes your team."
+
+
+msgid ""
+"Auto and 2x claim the doubled reward whenever the current stamina and "
+"remaining budget can pay 60; when only 30 can be paid they automatically "
+"fall back to a single claim. Explicit 1x always claims 30. Weekly 重案回顾 "
+"dungeons always claim the single 60-stamina reward."
+msgstr ""
+"Auto and 2x claim the doubled reward whenever the current stamina and "
+"remaining budget can pay 60; when only 30 can be paid they automatically "
+"fall back to a single claim. Explicit 1x always claims 30. Weekly 重案回顾 "
+"dungeons always claim the single 60-stamina reward."
+
+
+msgid ""
+"Explicitly allow consuming stabilizer bottles when the current stamina "
+"cannot pay the next planned battle. Off by default; without this "
+"authorization no item is opened or used. Each use is verified by its bottle-"
+"count and stamina receipt and stops without retrying if the outcome is "
+"uncertain. The training queue never uses stabilizers."
+msgstr ""
+"Explicitly allow consuming stabilizer bottles when the current stamina "
+"cannot pay the next planned battle. Off by default; without this "
+"authorization no item is opened or used. Each use is verified by its bottle-"
+"count and stamina receipt and stops without retrying if the outcome is "
+"uncertain. The training queue never uses stabilizers."
+
+
+msgid ""
+"Maximum stabilizer bottles this run may consume (0-10); 0 disables use even "
+"when Allow Stamina Item Use is on. Each bottle is planned only when it "
+"unlocks an affordable battle under the same budget and reserve, and the "
+"queue never uses them."
+msgstr ""
+"Maximum stabilizer bottles this run may consume (0-10); 0 disables use even "
+"when Allow Stamina Item Use is on. Each bottle is planned only when it "
+"unlocks an affordable battle under the same budget and reserve, and the "
+"queue never uses them."

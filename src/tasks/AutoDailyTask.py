@@ -122,6 +122,7 @@ class AutoDailyTask(AutoEstateTask):
         })
         training_options.configure(self)
         training_queue.configure(self)
+        self.config_description.update(training_options.TRAINING_ENERGY_HELP)
         self.config_description.update({
             "Claim Daily Rewards": "Legacy compatibility setting. It is applied only once "
                                    "during migration to carry an old off state into the "
@@ -163,9 +164,12 @@ class AutoDailyTask(AutoEstateTask):
                              "Runs (1–99). One battle claimed with 2x counts as one run, so "
                              "any target is valid; each battle must still have enough stamina "
                              "for the selected multiplier.",
-            "Training Claim Multiplier": "Auto uses 2x whenever the current stamina can pay "
-                                         "the doubled bill and otherwise 1x. Explicit 1x/2x "
-                                         "never switch billing.",
+            "Training Claim Multiplier": "Auto and 2x claim the doubled reward whenever the "
+                                         "current stamina and remaining budget can pay 60; "
+                                         "when only 30 can be paid they automatically fall "
+                                         "back to a single claim. Explicit 1x always claims "
+                                         "30. Weekly 重案回顾 dungeons always claim the "
+                                         "single 60-stamina reward.",
             "Training Combat Timeout (s)": "Maximum seconds per fight before releasing the "
                                            "held mouse button and stopping (30–900).",
             "Training Reserved Stamina": "Stamina kept aside for other activities (0–240, "
@@ -205,6 +209,7 @@ class AutoDailyTask(AutoEstateTask):
             "Training Claim Multiplier": {
                 "options": list(training_options.TRAINING_CLAIM_MULTIPLIERS),
             },
+            **{key: {} for key in training_options.TRAINING_ENERGY_DEFAULTS},
         })
         # The merged standalone Auto Training task owns the visible training
         # settings. Keep their schema here for validation but never duplicate
@@ -212,7 +217,8 @@ class AutoDailyTask(AutoEstateTask):
         for key in (*training_options.SELECTION_KEYS, "Run Auto Training",
                     "Training Mode", "Training Runs", "Training Claim Multiplier",
                     training_options.TRAINING_RESERVED_STAMINA,
-                    "Training Combat Timeout (s)", *training_queue.QUEUE_KEYS):
+                    "Training Combat Timeout (s)", *training_queue.QUEUE_KEYS,
+                    *training_options.TRAINING_ENERGY_DEFAULTS):
             self.config_type.setdefault(key, {})["hidden"] = True
         self._last_estate_run = None
 
@@ -294,6 +300,8 @@ class AutoDailyTask(AutoEstateTask):
             return None
         if key == "Run Auto Training":
             return None if isinstance(value, bool) else "Run Auto Training must be true or false."
+        if key in training_options.TRAINING_ENERGY_DEFAULTS:
+            return training_options.energy_validation_error(key, value)
         if key == "Training Mode" and value not in training_options.TRAINING_MODES:
             return "Training Mode must select a supported mode."
         if (key == "Training Claim Multiplier"
@@ -489,6 +497,7 @@ class AutoDailyTask(AutoEstateTask):
             training_options.TRAINING_RESERVED_STAMINA,
             training_options.TRAINING_RESERVED_STAMINA_DEFAULT,
         ))
+        energy = training_options.energy_kwargs(self.config)
         if training_queue.enabled(self.config):
             try:
                 items = training_queue.read(self.config)
@@ -499,6 +508,7 @@ class AutoDailyTask(AutoEstateTask):
             runner = training_queue.TrainingQueueRunner(
                 TaskRewardsSession(self), items, multiplier=multiplier,
                 combat_timeout=combat_timeout, reserve=reserve,
+                total_budget=energy["total_budget"],
             )
         else:
             selection = training_options.selection(self.config)
@@ -517,6 +527,9 @@ class AutoDailyTask(AutoEstateTask):
                 multiplier=multiplier, dungeon=dungeon,
                 combat_timeout=combat_timeout, reserve=reserve,
                 goal_material=goal_material,
+                total_budget=energy["total_budget"],
+                allow_energy_use=energy["allow_energy_use"],
+                stabilizer_max=energy["stabilizer_max"],
             )
         report = runner.run()
         if report.outcome in ("not_applicable", "skipped"):

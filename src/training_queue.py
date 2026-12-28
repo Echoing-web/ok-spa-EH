@@ -35,7 +35,9 @@ from src.training_options import (
     TRAINING_COMBAT_TIMEOUT_DEFAULT, TRAINING_COMBAT_TIMEOUT_MAX,
     TRAINING_COMBAT_TIMEOUT_MIN, TRAINING_DEFAULTS, TRAINING_RESERVED_STAMINA,
     TRAINING_RESERVED_STAMINA_DEFAULT, TRAINING_RESERVED_STAMINA_MAX,
-    TRAINING_RESERVED_STAMINA_MIN, dungeons_in,
+    TRAINING_RESERVED_STAMINA_MIN, TRAINING_TOTAL_STAMINA_BUDGET,
+    TRAINING_TOTAL_STAMINA_BUDGET_DEFAULT, TRAINING_TOTAL_STAMINA_BUDGET_MAX,
+    TRAINING_TOTAL_STAMINA_BUDGET_MIN, dungeons_in,
 )
 
 # Internal multiplier codes accepted by TrainingRunner (the UI uses Auto/1x/2x).
@@ -93,6 +95,7 @@ class QueuePolicy:
     reserve: int = 0
     combat_timeout: float = 270.0
     skip_unavailable: bool = True
+    total_budget: int = TRAINING_TOTAL_STAMINA_BUDGET_DEFAULT
 
     def __post_init__(self):
         if self.multiplier not in _TRAINING_CLAIM_MODES:
@@ -106,6 +109,10 @@ class QueuePolicy:
             raise ValueError("Training combat timeout must be a finite number")
         if not isinstance(self.skip_unavailable, bool):
             raise ValueError("skip_unavailable must be true or false")
+        if (isinstance(self.total_budget, bool) or not isinstance(self.total_budget, int)
+                or not TRAINING_TOTAL_STAMINA_BUDGET_MIN <= self.total_budget
+                <= TRAINING_TOTAL_STAMINA_BUDGET_MAX):
+            raise ValueError("Training total stamina budget must be an integer from 0 to 480")
 
     def as_dict(self):
         return {
@@ -114,6 +121,7 @@ class QueuePolicy:
             "combat_timeout": float(self.combat_timeout),
             "skip_unavailable": self.skip_unavailable,
             "stamina_unit": TRAINING_STAMINA_UNIT,
+            "total_budget": self.total_budget,
         }
 
 
@@ -137,9 +145,15 @@ def policy_from_config(config):
     if (not math.isfinite(timeout)
             or not TRAINING_COMBAT_TIMEOUT_MIN <= timeout <= TRAINING_COMBAT_TIMEOUT_MAX):
         timeout = TRAINING_COMBAT_TIMEOUT_DEFAULT
+    total_budget = config.get(
+        TRAINING_TOTAL_STAMINA_BUDGET, TRAINING_TOTAL_STAMINA_BUDGET_DEFAULT)
+    if (isinstance(total_budget, bool) or not isinstance(total_budget, int)
+            or not TRAINING_TOTAL_STAMINA_BUDGET_MIN <= total_budget
+            <= TRAINING_TOTAL_STAMINA_BUDGET_MAX):
+        total_budget = TRAINING_TOTAL_STAMINA_BUDGET_DEFAULT
     return QueuePolicy(
         multiplier=multiplier, reserve=reserve, combat_timeout=timeout,
-        skip_unavailable=True,
+        skip_unavailable=True, total_budget=total_budget,
     )
 
 
@@ -189,8 +203,8 @@ def _stamina_per_run(multiplier):
     """Return (min, max) stamina per verified claim for the selected multiplier."""
     if multiplier == "1x":
         return TRAINING_STAMINA_UNIT, TRAINING_STAMINA_UNIT
-    if multiplier == "2x":
-        return TRAINING_STAMINA_UNIT * 2, TRAINING_STAMINA_UNIT * 2
+    # Auto and 2x both prefer the doubled bill and fall back to a single one
+    # when the balance or remaining budget cannot pay 60.
     return TRAINING_STAMINA_UNIT, TRAINING_STAMINA_UNIT * 2
 
 
@@ -352,7 +366,8 @@ class TrainingQueueRunner:
 
     def __init__(self, session, items, *, multiplier="auto", reserve=0,
                  combat_timeout=270.0, poll=.20, stability_timeout=8.0,
-                 journal=None, runner_factory=None, skip_unavailable=True):
+                 journal=None, runner_factory=None, skip_unavailable=True,
+                 total_budget=TRAINING_TOTAL_STAMINA_BUDGET_DEFAULT):
         items = tuple(items)
         if not items:
             raise ValueError("Training queue needs at least one entry")
@@ -363,6 +378,7 @@ class TrainingQueueRunner:
         self.policy = QueuePolicy(
             multiplier=multiplier, reserve=reserve,
             combat_timeout=combat_timeout, skip_unavailable=skip_unavailable,
+            total_budget=total_budget,
         )
         self.session = session
         self.items = items
@@ -370,19 +386,24 @@ class TrainingQueueRunner:
         self.reserve = self.policy.reserve
         self.combat_timeout = float(self.policy.combat_timeout)
         self.skip_unavailable = self.policy.skip_unavailable
+        self.total_budget = self.policy.total_budget
         self.poll = float(poll)
         self.stability_timeout = float(stability_timeout)
         self.journal = journal
         self._runner_factory = runner_factory
         self.report = None
 
-    def _new_runner(self, item):
+    def _new_runner(self, item, remaining_budget):
         options = dict(
             mode="fixed", limit_runs=item.rounds, multiplier=self.multiplier,
             reserve=self.reserve, dungeon=item.dungeon,
             combat_timeout=self.combat_timeout, poll=self.poll,
             stability_timeout=self.stability_timeout, journal=self.journal,
             skip_unavailable=self.skip_unavailable,
+            total_budget=remaining_budget,
+            # Queue entries share the battle budget but never use stamina
+            # items, even if the standalone task allows them.
+            allow_energy_use=False, stabilizer_max=0, queue=True,
         )
         if self._runner_factory is not None:
             return self._runner_factory(item, **options)
@@ -408,11 +429,24 @@ class TrainingQueueRunner:
         )
         report = self.report
         completed_entries = 0
+        spent_points = 0
         for index, item in enumerate(self.items, 1):
+            if self.total_budget == 0:
+                remaining_budget = 0 if spent_points == 0 else None
+            else:
+                remaining_budget = self.total_budget - spent_points
+                if index > 1 and remaining_budget < TRAINING_STAMINA_UNIT:
+                    remaining_budget = None
+            if remaining_budget is None:
+                report.outcome = "partial" if completed_entries else "failed"
+                report.reason = (
+                    f"Training budget exhausted before entry {index}/{total} "
+                    f"({item.label}); no further battle was entered.")
+                return report
             self._note(f"Training queue · entry {index}/{total}: {item.label}")
             planned = estimate.entries[index - 1]
             try:
-                part = self._new_runner(item).run()
+                part = self._new_runner(item, remaining_budget).run()
             except Exception as exc:
                 outcome, reason = self._entry_failure(item, exc)
                 part = TrainingReport(
@@ -422,7 +456,9 @@ class TrainingQueueRunner:
                 )
             report.confirmed_runs += int(part.confirmed_runs or 0)
             report.confirmed_points += int(part.confirmed_points or 0)
+            spent_points += int(part.confirmed_points or 0)
             report.started_battles += int(part.started_battles or 0)
+            report.stabilizers_used += int(getattr(part, "stabilizers_used", 0) or 0)
             report.claim_confirmed = report.claim_confirmed or bool(part.claim_confirmed)
             report.returned_home = bool(part.returned_home)
             report.notes.extend(part.notes or ())

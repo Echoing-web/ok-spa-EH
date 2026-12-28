@@ -176,6 +176,31 @@ def _simple_mode(image, mark):
 
 
 @dataclass(frozen=True)
+class SkillObservation:
+    """Only the E skill and Q ultimate lit/dark states from one frame.
+
+    Unlike :class:`CombatObservation` this does not require the team wheel or
+    training HUD, so the generic Auto Battle trigger can reuse the calibrated
+    icon readers without changing its own HUD gating.
+    """
+
+    skill_lit: bool = False
+    skill_dark: bool = False
+    ultimate_lit: bool = False
+    ultimate_dark: bool = False
+    problem: str = ""
+    warning: str = ""
+
+    @property
+    def skill_known(self):
+        return bool(self.skill_lit or self.skill_dark)
+
+    @property
+    def ultimate_known(self):
+        return bool(self.ultimate_lit or self.ultimate_dark)
+
+
+@dataclass(frozen=True)
 class CombatObservation:
     """One normalized frame's complete combat reading.
 
@@ -226,6 +251,45 @@ def _ultimate_state(image, assets):
             and _template_score(image, assets['q_key'], Q_KEY_BOX) >= Q_KEY_SCORE):
         lit, dark = True, False
     return bool(lit), bool(dark)
+
+
+def read_skill_state(frame):
+    """Read only the calibrated E/Q icon states for one 16:9 frame.
+
+    Never raises.  An unrecognisable frame, missing assets or an icon whose
+    state is neither clearly lit nor clearly dark is reported as unknown and
+    must never authorise a key press.
+    """
+    try:
+        image = normalize_frame(frame)
+    except Exception as error:
+        message = str(error) or '看不清战斗画面（尺寸或比例不支持），先别自动打轴'
+        return SkillObservation(problem=message)
+    try:
+        assets = _load_assets(str(ASSET_DIR))
+    except _AssetsUnavailable as error:
+        return SkillObservation(
+            problem=f'缺少战斗视觉素材（{error}），确认不了技能和绝技亮暗，已停止自动打轴')
+    except Exception:
+        logger.warning('axis combat vision assets could not be loaded', exc_info=True)
+        return SkillObservation(
+            problem='缺少战斗视觉素材，确认不了技能和绝技亮暗，已停止自动打轴')
+    try:
+        skill_lit, skill_dark = _skill_state(image, assets)
+        ultimate_lit, ultimate_dark = _ultimate_state(image, assets)
+    except Exception:
+        logger.warning('axis combat vision recognition failed', exc_info=True)
+        return SkillObservation(problem='读取战斗画面里的技能和绝技状态出错，已停止自动打轴')
+    warnings = []
+    if not (skill_lit or skill_dark):
+        warnings.append('E 技能亮暗看不清，不会按 E')
+    if not (ultimate_lit or ultimate_dark):
+        warnings.append('Q 绝技亮暗看不清，不会按 Q')
+    return SkillObservation(
+        skill_lit=bool(skill_lit), skill_dark=bool(skill_dark),
+        ultimate_lit=bool(ultimate_lit), ultimate_dark=bool(ultimate_dark),
+        warning='；'.join(warnings),
+    )
 
 
 def read_state(frame):
@@ -284,5 +348,5 @@ __all__ = [
     'Q_KEY_FILE', 'Q_ALT_FILE', 'FIGHT_BOX', 'FIGHT_SCORE', 'FIGHT_RED',
     'SIMPLE_SCORE', 'E_LIT_BOX', 'E_LIT_SCORE', 'Q_LIT_BOX', 'Q_LIT_SCORE',
     'Q_KEY_BOX', 'Q_KEY_SCORE', 'Q_ALT_BOX', 'Q_ALT_SCORE', 'CombatObservation',
-    'any_skill', 'any_ultimate', 'read_state',
+    'SkillObservation', 'any_skill', 'any_ultimate', 'read_skill_state', 'read_state',
 ]

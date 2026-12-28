@@ -69,6 +69,7 @@ from src.training_combat import (
     CombatPolicy,
     combat_state,
 )
+from src.training_energy import StabilizerReceipt
 from src.training_options import GOAL_MATERIALS
 from src.training_reader import TRAINING_DUNGEON_OPTIONS, TRAINING_GROUPS
 
@@ -193,6 +194,34 @@ _GOAL_OTHER = ("更换培养目标", "前往")
 # words inside the title column may become part of a card title.
 _GOAL_TITLE_RIGHT = 960
 _STAMINA_THRESHOLD = 130
+
+
+# 精力补充（稳定剂）页面：与上游 Xicheng 实测标定相同的 1920×1080 坐标和
+# OCR 门禁。只有正文明确写着「消耗1稳定剂补充60精力」时才允许确认，任何
+# 其他补充方式或读不清的页面都不点击确认。
+_REFILL_PLUS = {
+    "prep": (1682, 61),
+    "scroll": (1682, 61),
+    "list": (1682, 61),
+    "difficulty": (1739, 61),
+    "enter": (1739, 61),
+}
+_REFILL_CHOOSE = (1131, 763)
+_REFILL_CONFIRM = (1131, 719)
+_REFILL_CLOSE = (1449, 294)
+_REFILL_OBTAINED = (960, 900)
+_REFILL_TIMEOUT = 8.0
+_REFILL_GAIN = 60
+_REFILL_CAP = 240
+
+
+@dataclass(frozen=True)
+class RefillView:
+    """One verified OCR reading of the 精力补充 dialog."""
+
+    page: str = "unknown"  # choose / amount / obtained / unknown
+    owned: int | None = None
+    energy: int | None = None
 
 
 class TrainingSkip(RuntimeError):
@@ -2074,6 +2103,175 @@ class TrainingFlow:
             self.task.log_info(f"历练战斗：{labels.get(action, action)}")
         except Exception:
             pass
+
+    # ---- stamina item (稳定剂) refill -----------------------------------
+    def _refill_text(self, frame, box):
+        return "".join(word.text for word in _read(self.task, frame, box))
+
+    def read_refill_dialog(self, frame):
+        """Recognise one 精力补充 dialog frame; unknown unless all evidence fits."""
+        choose_title = self._refill_text(frame, (470, 268, 640, 318))
+        if choose_title == "精力补充":
+            owned_text = self._refill_text(frame, (838, 506, 940, 536))
+            if (self._refill_text(frame, (740, 568, 1180, 612))
+                    == "消耗1稳定剂补充60精力"
+                    and owned_text.isdigit()
+                    and self._refill_text(frame, (1060, 738, 1204, 790)) == "确认"):
+                energy = _energy(_read(self.task, frame, (1644, 36, 1738, 86)))
+                return RefillView("choose", int(owned_text), energy)
+            return RefillView()
+        if self._refill_text(frame, (565, 312, 732, 362)) == "精力补充":
+            ratio = re.fullmatch(
+                r"1/(\d+)", self._refill_text(frame, (830, 486, 892, 518)))
+            if (ratio
+                    and self._refill_text(frame, (790, 524, 890, 556)) == "稳定剂"
+                    and re.fullmatch(
+                        r"兑换次数:?1", self._refill_text(frame, (870, 574, 1050, 612)))
+                    and self._refill_text(frame, (1060, 694, 1204, 746)) == "确认"):
+                energy = _energy(_read(self.task, frame, (1788, 36, 1880, 86)))
+                return RefillView("amount", int(ratio[1]), energy)
+            return RefillView()
+        if (self._refill_text(frame, (890, 208, 1030, 262)) == "已获得"
+                and "点击空白区域关闭" in self._refill_text(
+                    frame, (850, 970, 1070, 1012))):
+            return RefillView("obtained")
+        return RefillView()
+
+    def _observe_refill(self, accepted, timeout=_REFILL_TIMEOUT):
+        accepted = set(accepted)
+        deadline = self.clock() + timeout
+        last = None
+        while self.clock() < deadline:
+            self.guard()
+            frame = self._capture()
+            view = self.read_refill_dialog(frame)
+            if view.page in accepted:
+                if view == last:
+                    return view
+                last = view
+            else:
+                last = None
+            self._sleep(.08)
+        raise RuntimeError("未确认精力补充页面，停止操作")
+
+    def _close_refill_best_effort(self):
+        try:
+            self._click(_REFILL_CLOSE)
+            self._sleep(.12)
+        except Exception:
+            pass
+
+    def _wait_list_after_refill(self, energy_after):
+        """Wait for the list page again after closing 精力补充.
+
+        A late 「已获得」 overlay is dismissed with its own blank-area click.
+        The list's stamina reading must be at least ``energy_after`` and at most
+        one point higher (natural recovery); anything else stops.
+        """
+        deadline = self.clock() + 10.0
+        last = None
+        while self.clock() < deadline:
+            self.guard()
+            frame = self._capture()
+            overlay = self.read_refill_dialog(frame)
+            if overlay.page == "obtained":
+                self._click(_REFILL_OBTAINED)
+                self._sleep(.15)
+                last = None
+                continue
+            view = self.sample()
+            if view.page == "list" and view.energy is not None:
+                if energy_after <= view.energy <= min(_REFILL_CAP, energy_after + 1):
+                    if last is not None and _same_view(last, view):
+                        return view
+                    last = view
+                else:
+                    raise RuntimeError(
+                        "关闭精力补充后历练列表精力读数与回执不一致，停止操作")
+            else:
+                last = None
+            self._sleep(.08)
+        raise RuntimeError("用药后未确认回到历练列表，停止操作")
+
+    def probe_stabilizers(self, list_view):
+        """Open the refill dialog from the list, read owned bottles and energy, close it.
+
+        No stamina item is consumed.  Returns ``(owned, energy, fresh_list)``.
+        The dialog is only opened after a fresh list frame matches ``list_view``.
+        """
+        fresh = self.sample()
+        if not _same_view(list_view, fresh) or fresh.page != "list" or fresh.energy is None:
+            raise RuntimeError("打开精力补充前页面已变化，未读取稳定剂数量")
+        self._click(_REFILL_PLUS["list"])
+        view = self._observe_refill({"choose"})
+        if view.owned is None or view.energy is None:
+            self._close_refill_best_effort()
+            raise RuntimeError("精力补充页面未读出稳定剂数量或精力，未使用")
+        self._click(_REFILL_CLOSE)
+        refreshed = self._wait_list_after_refill(view.energy)
+        return view.owned, view.energy, refreshed
+
+    def use_stabilizer(self, list_view, plan, *, authorize):
+        """Use exactly one planned stabilizer bottle and verify its receipt.
+
+        ``authorize`` is called immediately before the confirm click; it must
+        durably write the pending-charge record or raise (then nothing is
+        clicked).  A missing or mismatched receipt raises and never retries.
+        """
+        fresh = self.sample()
+        if (not _same_view(list_view, fresh) or fresh.page != "list"
+                or fresh.energy is None or fresh.energy != plan.energy_before):
+            raise RuntimeError("使用稳定剂前页面或精力已变化，未使用")
+        self._click(_REFILL_PLUS["list"])
+        view = self._observe_refill({"choose"})
+        if (view.owned != plan.bottles_before or view.energy != plan.energy_before):
+            self._close_refill_best_effort()
+            raise RuntimeError("精力补充页面与计划的精力或稳定剂数量不符，未使用")
+        self._click(_REFILL_CHOOSE)
+        amount = self._observe_refill({"amount"})
+        if amount.owned != plan.bottles_before or amount.energy != plan.energy_before:
+            self._close_refill_best_effort()
+            raise RuntimeError("稳定剂数量页与计划不符，未使用")
+        authorize(plan)
+        self.guard()
+        self._click(_REFILL_CONFIRM)
+        deadline = self.clock() + 12.0
+        receipt_view = None
+        while self.clock() < deadline:
+            self.guard()
+            frame = self._capture()
+            current = self.read_refill_dialog(frame)
+            if current.page == "obtained":
+                self._click(_REFILL_OBTAINED)
+                self._sleep(.15)
+                continue
+            if current.page == "choose":
+                if current.owned is None or current.energy is None:
+                    raise RuntimeError("用药后精力补充页面读数不完整，停止操作")
+                if (current.owned == plan.bottles_before
+                        and current.energy == plan.energy_before):
+                    # The dialog has not refreshed yet; keep waiting for the
+                    # post-use receipt rather than mistaking old values for a
+                    # wrong receipt.
+                    receipt_view = None
+                    self._sleep(.08)
+                    continue
+                if (current.owned != plan.expected_bottles_after
+                        or not plan.min_energy_after <= current.energy <= plan.max_energy_after):
+                    raise RuntimeError("稳定剂使用回执与计划不符，结果待人工核对")
+                if current == receipt_view:
+                    break
+                receipt_view = current
+            else:
+                receipt_view = None
+            self._sleep(.08)
+        else:
+            raise RuntimeError("未确认稳定剂使用回执，结果待人工核对")
+        receipt = StabilizerReceipt(
+            bottles_after=receipt_view.owned, energy_after=receipt_view.energy)
+        self._click(_REFILL_CLOSE)
+        refreshed = self._wait_list_after_refill(receipt.energy_after)
+        return receipt, refreshed
 
     def enter_and_reach_claim(self, list_view, *, limit, baseline, combat_timeout=270.0):
         """Select the target card, clear highest difficulty, fight, return claim view."""

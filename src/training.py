@@ -24,6 +24,7 @@ from src.pending_charges import (PendingChargeError, PendingChargeLedger,
                                  default_ledger)
 from src.task_control import is_task_cancel, task_is_disabled
 from src.training_budget import TrainingBudget, TrainingBudgetError
+from src.training_energy import TrainingEnergy, TrainingEnergyError
 from src.training_flow import (TrainingExhausted, TrainingFlow, TrainingSkip,
                                TrainingTargetUnavailable)
 from src.training_options import GOAL_CHOOSE, GOAL_MATERIALS
@@ -45,6 +46,7 @@ class TrainingReport(RewardsReport):
     confirmed_points: int = 0
     reserved_stamina: int = 0
     started_battles: int = 0
+    stabilizers_used: int = 0
     notes: list[str] = field(default_factory=list)
 
 
@@ -97,7 +99,8 @@ class TrainingRunner(DailyRewardsRunner):
     def __init__(self, session, *, mode="until_empty", limit_runs=3, multiplier="auto",
                  unit=30, reserve=0, dungeon=None, combat_timeout=270.0, poll=.20,
                  stability_timeout=8.0, journal=None, skip_unavailable=False,
-                 goal_material=_UNSET_GOAL, total_budget=480):
+                 goal_material=_UNSET_GOAL, total_budget=480,
+                 allow_energy_use=False, stabilizer_max=0, queue=False):
         task = getattr(session, "task", None)
         if task is None:
             raise ValueError("TrainingRunner needs a session with a task for input and OCR")
@@ -129,9 +132,17 @@ class TrainingRunner(DailyRewardsRunner):
         super().__init__(session, reader=TrainingReader(task=task),
                          stability_timeout=stability_timeout, poll=.35,
                          sections=("training",))
-        self.budget = TrainingBudget(
-            mode, limit_runs, "1x" if self.weekly else multiplier,
-            60 if self.weekly else 30, reserve=reserve, total_budget=total_budget)
+        self.queue = bool(queue)
+        self.energy = TrainingEnergy(
+            mode=mode, limit_runs=limit_runs,
+            multiplier="1x" if self.weekly else multiplier,
+            unit=60 if self.weekly else 30, reserve=reserve,
+            total_budget=total_budget, allow_energy_use=allow_energy_use,
+            stabilizer_max=stabilizer_max, queue=self.queue,
+        )
+        # Backwards-compatible alias: the budget is the one inside the energy
+        # policy, so settled battle receipts reduce the shared spend cap.
+        self.budget = self.energy.budget
         self.journal = journal if journal is not None else default_ledger()
         self.combat_timeout = float(combat_timeout)
         self.poll = float(poll)
@@ -151,6 +162,69 @@ class TrainingRunner(DailyRewardsRunner):
     def _note(self, text):
         self.report.notes.append(text)
         self.session.log(text)
+
+    def _energy_use_allowed(self):
+        return bool(
+            self.energy.allow_energy_use and not self.energy.queue
+            and self.energy.stabilizer_max > self.energy.stabilizers_used
+        )
+
+    def _authorize_stabilizer(self, plan):
+        record = self.journal.begin(
+            "training_energy",
+            task="auto_training",
+            detail={
+                "mode": self.budget.mode,
+                "dungeon": self.selected_dungeon,
+                "bottles_before": plan.bottles_before,
+                "energy_before": plan.energy_before,
+                "expected_bottles_after": plan.expected_bottles_after,
+                "expected_energy": plan.expected_energy,
+            },
+            expected={
+                "bottles_after": plan.expected_bottles_after,
+                "min_energy_after": plan.min_energy_after,
+                "max_energy_after": plan.max_energy_after,
+            },
+        )
+        self._active_claim = {
+            "section": "training_energy",
+            "label": f"1 stabilizer ({plan.energy_before}→{plan.expected_energy})",
+            "record_id": record["id"],
+        }
+
+    def _settle_stabilizer(self, plan, receipt):
+        active = self._active_claim
+        record_id = active.get("record_id") if isinstance(active, dict) else None
+        if record_id:
+            try:
+                self.journal.mark_dispatched(record_id)
+            except PendingChargeError as exc:
+                self._note(
+                    "Training · stamina-item pending record dispatch state could not "
+                    f"be updated ({exc}); receipt verification continues.")
+        try:
+            self.energy.confirm_stabilizer(receipt)
+        except TrainingEnergyError as exc:
+            raise RewardsError(
+                f"Stabilizer receipt did not match the planned use ({exc}); "
+                "no retry is allowed.", code="training_energy") from exc
+        self.report.stabilizers_used = self.energy.stabilizers_used
+        if record_id:
+            try:
+                if not self.journal.settle(record_id):
+                    self._note(
+                        f"Training · stamina-item receipt verified, but pending record "
+                        f"{record_id} was no longer in the ledger.")
+            except PendingChargeError as exc:
+                self._note(
+                    f"Training · stamina-item receipt verified, but pending record "
+                    f"{record_id} could not be archived ({exc}); it still blocks later training.")
+        self._active_claim = None
+        self._note(
+            f"Training · stabilizer verified: 1 bottle used, stamina "
+            f"{plan.energy_before}→{receipt.energy_after}; "
+            f"total {self.energy.stabilizers_used} bottle(s) this run")
 
     def _next_goal_target(self):
         """Dungeon for the next planned run, rotating in page order."""
@@ -400,7 +474,8 @@ class TrainingRunner(DailyRewardsRunner):
             mode=self.budget.mode,
             requested_runs=self.budget.limit_runs if self.budget.mode == "fixed" else 0,
             dungeon=self.selected_dungeon,
-            reserved_stamina=self.budget.reserve)
+            reserved_stamina=self.budget.reserve,
+            stabilizers_used=0)
         self._active_claim = None
         self._started_input = False
         error = None
@@ -444,8 +519,68 @@ class TrainingRunner(DailyRewardsRunner):
             in_panel = pending_claim is None
             for _ in range(99):
                 self._check()
-                charge = self.budget.next_charge(baseline)
+                if (retry_from is not None and self._energy_use_allowed()
+                        and self.budget.preview(baseline) is None):
+                    # The result page has no refill entry.  When the user has
+                    # authorized stamina items and the next bill is not
+                    # affordable, leave through the world and re-read the list
+                    # before deciding whether a stabilizer is needed.
+                    self._exit_result(retry_from)
+                    retry_from = None
+                    in_panel = False
+                    list_view = self.flow.goto_list()
+                    in_panel = True
+                    baseline = list_view.energy
+                entered = pending_claim is None and list_view is not None
+                step = self.energy.next_step(baseline, 0, entered=entered)
+                if (step.action == "stop" and step.reason == "no_stabilizer_available"
+                        and pending_claim is None and list_view is not None):
+                    # The number of owned bottles is only known inside the
+                    # refill dialog.  Opening it does not consume an item; the
+                    # policy then plans from the actual owned count.
+                    try:
+                        owned, _observed_energy, list_view = self.flow.probe_stabilizers(
+                            list_view)
+                    except Exception as exc:
+                        if is_task_cancel(exc) or task_is_disabled(
+                                getattr(self.session, "task", None)):
+                            raise RewardsError(STOPPED_MESSAGE, code="stopped") from exc
+                        raise RewardsError(
+                            f"未确认稳定剂数量或精力补充页面（{exc}）；未使用稳定剂，停止操作。",
+                            code="training_energy") from exc
+                    baseline = list_view.energy
+                    step = self.energy.next_step(baseline, owned, entered=True)
+                if step.action == "use_stabilizer":
+                    plan = step.use
+                    self._note(
+                        f"Training · stamina {plan.energy_before}/240 below the next bill; "
+                        f"using 1 stabilizer ({plan.bottles_before}→"
+                        f"{plan.expected_bottles_after} bottles, expected stamina "
+                        f"{plan.expected_energy})")
+                    try:
+                        receipt, list_view = self.flow.use_stabilizer(
+                            list_view, plan, authorize=self._authorize_stabilizer)
+                    except RewardsError as exc:
+                        raise
+                    except Exception as exc:
+                        if isinstance(exc, PendingChargeError):
+                            raise RewardsError(
+                                f"待核记录未能安全写入，未确认稳定剂使用：{exc}",
+                                code="pending_store") from exc
+                        if (is_task_cancel(exc) or task_is_disabled(
+                                getattr(self.session, "task", None))):
+                            raise RewardsError(STOPPED_MESSAGE, code="stopped") from exc
+                        raise RewardsError(
+                            f"Stabilizer use was not confirmed ({exc}); no retry is allowed.",
+                            code="training_energy") from exc
+                    self._settle_stabilizer(plan, receipt)
+                    baseline = list_view.energy
+                    in_panel = True
+                    retry_from = None
+                    continue
+                charge = step.charge if step.action == "battle" else None
                 if charge is None:
+                    stop_reason = step.reason
                     if pending_claim is not None:
                         raise RewardsError(
                             "从战后画面续接时，训练预算或精力不足以领取本次奖励；"
@@ -457,6 +592,19 @@ class TrainingRunner(DailyRewardsRunner):
                     if in_panel and (self.budget.reserve > 0 or self.weekly):
                         self._leave_panel()
                         in_panel = False
+                    if step.action == "pending":
+                        raise RewardsError(
+                            f"A training charge or stamina-item use is still awaiting "
+                            f"receipt verification ({stop_reason}); stopped without "
+                            "another purchase.", code="training_budget")
+                    if stop_reason in (
+                            "authorization_required", "stabilizers_disabled",
+                            "not_entered", "stabilizer_limit_reached",
+                            "no_stabilizer_available", "stamina_full",
+                            "bottle_does_not_unlock_a_battle",
+                            "queue_never_uses_stabilizers", "budget_exhausted"):
+                        self._note(
+                            f"Training · stamina item policy stop: {stop_reason}")
                     if not self.budget.finished(baseline):
                         raise RewardsError(
                             f"Training target not reached: {self.budget.confirmed_runs} of "

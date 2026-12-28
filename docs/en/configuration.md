@@ -17,7 +17,7 @@ The **task log overlay** is configured under **Settings → Log Overlay → Show
 
 Background trigger tasks each have their own switch. Once turned off, a trigger stays off and does not turn back on just because the executor is still running.
 
-The **Key Bindings** page in the sidebar changes the in-game keys sent by built-in automation: Interact (`F` by default), Open training (`F2`), Back (`Esc`), Walk (`W`), training-combat Dodge (`Shift`), Ultimate (`Q`), Skill (`E`), and Advance story (`Space`). A saved change applies to the next key press without restarting. Two actions cannot share a key, and `F9` is ok-script's Start/Stop hotkey and cannot be bound. This changes what built-in automation sends, not the game's own key settings; Auto Battle's dodge key and lock button use defaults from its task configuration (left `Shift` and middle mouse, not shown on the Tasks page), and redemption-code typing keeps its own settings, while the hand-brewing Space action in Coffee Workshop and the resolve prompt's Space key remain fixed. Bindings are stored in `configs/keybindings.json`; if the file is damaged, the original is backed up and the defaults are used temporarily until you save from the page again.
+The **Key Bindings** page in the sidebar changes the in-game keys sent by built-in automation: Interact (`F` by default), Open training (`F2`), Back (`Esc`), Walk (`W`), training-combat Dodge (`Shift`), Ultimate (`Q`), Skill (`E`), and Advance story (`Space`). A saved change applies to the next key press without restarting. Two actions cannot share a key, and `F9` is ok-script's Start/Stop hotkey and cannot be bound. This changes what built-in automation sends, not the game's own key settings; Auto Battle's dodge key, skill keys and lock button use defaults from its task configuration (left `Shift`, E/Q and middle mouse, not shown on the Tasks page), and redemption-code typing keeps its own settings, while the hand-brewing Space action in Coffee Workshop and the resolve prompt's Space key remain fixed. Bindings are stored in `configs/keybindings.json`; if the file is damaged, the original is backed up and the defaults are used temporarily until you save from the page again.
 
 ## Game Launch and Path {#game-launch-and-path}
 
@@ -56,11 +56,11 @@ Task templates are calibrated mainly for **16:9**. A common resolution such as 1
 ok-spa reads task progress from screen recognition and uses real foreground mouse and keyboard input through `Pynput` (falling back to `PyDirect`) by default. Testing showed that `PostMessage` can send only some keyboard messages and ordinary clicks, cannot switch Auto Training's category tabs, and breaks Auto Battle, so it is no longer the default interaction method.
 
 - Keep the game window displayed normally and in the foreground while a task runs; do not minimize or cover it with other windows, and do not operate the game mouse or keyboard manually at the same time.
-- Auto Battle, including its resolve and dodge prompt options, requires real foreground input; it waits or pauses actions when the game is not in the foreground.
+- Auto Battle, including its resolve/dodge prompt options and E/Q skill assistance, requires real foreground input; it waits or pauses actions when the game is not in the foreground.
 - Do not run the app or game in a low-privilege child process, Windows Sandbox, or a session without an interactive desktop. Screen capture or input may not work there.
 - If frames stop updating, first check whether the game is minimized, fully covered by another window, or running with insufficient permissions.
 
-Auto Battle's combat assistance, including its resolve and dodge prompts, also requires the matching assistance options enabled in the game. See [Combat Assistance](tasks.md#combat-assistance).
+Auto Battle's combat assistance, including its resolve/dodge prompts and E/Q skill assistance, also requires the matching assistance options enabled in the game. See [Combat Assistance](tasks.md#combat-assistance).
 
 #### Experimental: cursor-synchronised background clicks (CursorSyncBackground)
 

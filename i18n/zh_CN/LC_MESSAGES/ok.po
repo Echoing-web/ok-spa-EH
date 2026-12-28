@@ -2883,3 +2883,173 @@ msgid ""
 "Seconds an unrecognized frame may persist (for example during a fade) before"
 " inspection stops without sending more input."
 msgstr "未识别画面（例如过渡动画期间）可持续的秒数；超过后巡检停止，不再发送输入。"
+
+msgid "Auto Skill"
+msgstr "自动释放 E 技能"
+
+
+msgid "Skill Key"
+msgstr "技能按键"
+
+
+msgid "Skill Hold (s)"
+msgstr "技能按键时长（秒）"
+
+
+msgid "Skill Cooldown (s)"
+msgstr "技能冷却（秒）"
+
+
+msgid "Auto Ultimate"
+msgstr "自动释放 Q 终结技"
+
+
+msgid "Ultimate Key"
+msgstr "终结技按键"
+
+
+msgid "Ultimate Hold (s)"
+msgstr "终结技按键时长（秒）"
+
+
+msgid "Ultimate Cooldown (s)"
+msgstr "终结技冷却（秒）"
+
+
+msgid ""
+"Press Skill Key when the E skill icon is confirmed ready for two fresh "
+"combat frames and has been dark again since the last press. Off: use the "
+"skill yourself."
+msgstr "连续两帧确认 E 技能图标就绪，且上次按下后图标已重新变暗时，自动按技能键。关闭后由你自己释放技能。"
+
+
+msgid "Key to press when the E skill icon is ready (default: e)."
+msgstr "E 技能图标就绪时要按下的按键（默认 e）。"
+
+
+msgid "How long to hold the skill key down, in seconds (0-1; default 0.05)."
+msgstr "技能按键按下的持续时间（秒，0-1，默认 0.05）。"
+
+
+msgid ""
+"Minimum seconds between two automatic E skill presses (0-10; default 0.45)."
+msgstr "两次自动释放 E 技能之间的最小间隔秒数（0-10，默认 0.45）。"
+
+
+msgid ""
+"Press Ultimate Key when the Q ultimate icon is confirmed ready for two fresh"
+" combat frames and has reset since the last press. Off: use the ultimate "
+"yourself."
+msgstr "连续两帧确认 Q 终结技图标就绪，且上次按下后已重新变暗时，自动按终结技键。关闭后由你自己释放终结技。"
+
+
+msgid "Key to press when the Q ultimate icon is ready (default: q)."
+msgstr "Q 终结技图标就绪时要按下的按键（默认 q）。"
+
+
+msgid ""
+"How long to hold the ultimate key down, in seconds (0-1; default 0.05)."
+msgstr "终结技按键按下的持续时间（秒，0-1，默认 0.05）。"
+
+
+msgid ""
+"Minimum seconds between two automatic Q ultimate presses (0-10; default "
+"0.45)."
+msgstr "两次自动释放 Q 终结技之间的最小间隔秒数（0-10，默认 0.45）。"
+
+
+msgid ""
+"For in-game simplified combat with offensive assistance enabled: when the "
+"combat HUD appears, press the lock button once (middle by default), then "
+"hold the left button for combos. An already locked target is left alone. "
+"Keep the hold through brief HUD gaps in combat effects, and release it when "
+"combat cannot be confirmed. While the task is enabled, it answers the 化解 "
+"prompt with Space and the 闪避 prompt with the dodge key, and presses the "
+"configured E skill or Q ultimate key once that icon is confirmed ready on "
+"two consecutive frames; the held attack is chained back afterwards. Turn "
+"Auto Resolve, Auto Dodge, Auto Skill or Auto Ultimate off to handle that "
+"input yourself."
+msgstr ""
+"配合游戏内简化战斗并开启进攻辅助：识别到战斗界面后，按一次鼠标中键锁定目标，再按住鼠标左键完成连击。已经锁定的目标不会重复按键。战斗特效导致界面短暂消失时保持按住，无法确认战斗状态时松开。任务启用期间，识别到「化解」提示时按空格，识别到「闪避」提示时按配置的闪避键，并在"
+" E 技能或 Q 终结技图标连续两帧确认就绪后按配置的技能键；随后从新画面恢复按住攻击。可分别关闭「自动化解」「自动闪避」「自动释放 E "
+"技能」「自动释放 Q 终结技」，由你自己处理对应输入。"
+
+
+msgid ""
+"Automatically select and clear a training dungeon and claim its rewards. "
+"Pick a category under Training Dungeon Category and then a dungeon in the "
+"second-level list; 暂未选择 is the default and does not run. The task opens 待办事项"
+" → 漫游 → 历练, selects the matching category tab and dungeon card, travels to "
+"the entrance, chooses the highest unlocked difficulty, fights and claims the"
+" planned reward. Weekly 重案回顾 dungeons are supported as well: they enter "
+"through the party page with the current team, always claim the single "
+"60-stamina reward and stop when this week's reward count is used up. Choose "
+"a fixed number of completed battles, or keep running while you have enough "
+"stamina for the next battle; a doubled claim still counts as one run. "
+"Optionally enable Training Queue to run up to eight category/dungeon/run-"
+"count entries in order under the same stamina budget and reserve. Each "
+"charge and receipt is verified before continuing. It never buys stamina with"
+" currency or changes your team. When Allow Stamina Item Use is on and "
+"Training Stabilizer Limit is above zero, it may consume owned stabilizers "
+"only at the training panel when the next planned battle is otherwise "
+"unaffordable; every bottle is planned under the same budget and reserve, "
+"written to the pending ledger before confirmation, and checked against its "
+"receipt. An uncertain outcome stops without retrying. The training queue "
+"never uses stabilizers. Uses the default foreground mouse/keyboard, or the "
+"experimental CursorSyncBackground backend for background clicks. Simplified "
+"Chinese UI and 16:9 only."
+msgstr ""
+"自动选择并通关历练副本、领取奖励。先在「历练副本分类」中选择分类，再在下方出现的二级列表中选择副本；默认为「暂未选择」，此时不会运行。任务会打开 "
+"待办事项 → 漫游 → "
+"历练，选择对应分类页签与副本卡片，前往副本入口，选择最高已解锁难度，战斗并领取计划中的奖励。也支持周本重案回顾：通过搭档页进入并沿用当前队伍，固定按单倍领取"
+" 60 精力档奖励，本周次数用尽后停止。可选择固定完成次数，或持续挑战直到剩余体力不足以进行下一场战斗；每场战斗领奖一次计 1 次，双倍领取也只算 1 "
+"次。可选择启用历练队列，在相同的精力预算与预留下，按顺序执行最多 8 "
+"条「分类/副本/场数」条目。每次扣费与结算回执都核对后才继续。不会购买体力或更换队伍。开启「允许使用体力道具」且「稳定剂使用上限」大于 0 "
+"时，仅当下一场计划战斗原本无法负担时，才会在历练面板消耗已拥有的稳定剂；每瓶都按相同的预算与预留规划，在确认前写入待核账本并核对药数与精力回执，结果不明会停止且不重试。历练队列永不使用稳定剂。默认使用前台键鼠，也可选用实验性的"
+" CursorSyncBackground 后台后端；仅支持简体中文界面和 16:9。"
+
+
+msgid ""
+"Choose the dungeon to clear automatically in this category. The task selects"
+" this card in the game's training list and takes the highest unlocked "
+"difficulty. Use Training Mode below to run until stamina is insufficient or "
+"for a fixed number of completed runs, and Training Claim Multiplier to "
+"choose single or doubled rewards (2x falls back to a single claim when 60 is"
+" unaffordable but 30 is not). Weekly 重案回顾 dungeons always claim the single "
+"60-stamina reward, ignore the multiplier setting, fight with the current "
+"team, and stop when this week's reward count is used up. It never buys "
+"stamina or changes your team."
+msgstr ""
+"选择此分类中要自动通关的副本。任务会在游戏历练列表中选中这张卡片，并选择最高已解锁难度。可在下方「历练模式」中选择刷到体力不足或固定完成轮数，并通过「领奖倍率」选择单倍或双倍奖励（双倍在"
+" 60 精力无法负担但 30 精力可负担时会自动降为单倍）。周本重案回顾固定按单倍领取 60 "
+"精力档奖励，忽略「领奖倍率」设置，沿用当前队伍战斗，并在本周可收取次数用尽后停止。不会购买体力或更换队伍。"
+
+
+msgid ""
+"Auto and 2x claim the doubled reward whenever the current stamina and "
+"remaining budget can pay 60; when only 30 can be paid they automatically "
+"fall back to a single claim. Explicit 1x always claims 30. Weekly 重案回顾 "
+"dungeons always claim the single 60-stamina reward."
+msgstr ""
+"「自动」和「双倍」在当前精力与剩余预算足够支付 60 时领取双倍奖励；只够支付 30 时自动降为单倍领取。显式选择「单倍」始终按 30 "
+"精力单倍领取。周本重案回顾固定按单倍领取 60 精力档奖励。"
+
+
+msgid ""
+"Explicitly allow consuming stabilizer bottles when the current stamina "
+"cannot pay the next planned battle. Off by default; without this "
+"authorization no item is opened or used. Each use is verified by its bottle-"
+"count and stamina receipt and stops without retrying if the outcome is "
+"uncertain. The training queue never uses stabilizers."
+msgstr ""
+"显式允许在当前精力无法支付下一场计划战斗时消耗稳定剂。默认关闭；未开启授权时不会打开或使用任何道具。每次使用都会核对药数与精力回执，结果不明时停止且不重试。历练队列永不使用稳定剂。"
+
+
+msgid ""
+"Maximum stabilizer bottles this run may consume (0-10); 0 disables use even "
+"when Allow Stamina Item Use is on. Each bottle is planned only when it "
+"unlocks an affordable battle under the same budget and reserve, and the "
+"queue never uses them."
+msgstr ""
+"本次运行最多可消耗的稳定剂瓶数（0-10）；设为 0 "
+"时即使开启「允许使用体力道具」也不会使用。只有能解锁一场符合相同预算与预留的战斗时才会规划使用，历练队列永不使用。"

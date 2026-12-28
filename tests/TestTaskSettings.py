@@ -25,13 +25,15 @@ class TestTaskSettingsPanel(unittest.TestCase):
             public_keys = {key for key in task.default_config if not key.startswith('_')}
             panel_keys = {field['key'] for field in schema['fields']}
             if name == 'AutoBattleTask':
-                # Auto Battle exposes only the three sub-feature switches; its
-                # tuning options stay internal and configurable.
+                # Auto Battle exposes its five on/off switches; tuning options
+                # stay internal and configurable.
                 self.assertEqual(
-                    panel_keys, {'Auto Lock', 'Auto Resolve', 'Auto Dodge'})
+                    panel_keys, {'Auto Lock', 'Auto Resolve', 'Auto Dodge',
+                                 'Auto Skill', 'Auto Ultimate'})
                 self.assertEqual(
                     [field['key'] for field in schema['fields']],
-                    ['Auto Lock', 'Auto Resolve', 'Auto Dodge'])
+                    ['Auto Lock', 'Auto Resolve', 'Auto Dodge',
+                     'Auto Skill', 'Auto Ultimate'])
                 self.assertTrue(
                     all(field['kind'] == 'bool' and field.get('widget') == 'switch'
                         for field in schema['fields']))
@@ -282,11 +284,12 @@ class TestTaskSettingsPanel(unittest.TestCase):
                     panel.update_config()
                     task.config.reset_to_default()
 
-            # Auto Battle's settings tab exposes only its three sub-feature
-            # switches, drawn with the same kit Switch as the standard trigger
-            # enable control in the task header. Tuning rows stay hidden.
+            # Auto Battle's settings tab exposes its five feature switches,
+            # drawn with the same kit Switch as the standard trigger enable
+            # control in the task header. Tuning rows stay hidden.
             battle = make_task('AutoBattleTask', {
                 'Auto Lock': True, 'Auto Resolve': True, 'Auto Dodge': True,
+                'Auto Skill': True, 'Auto Ultimate': True,
                 'Dodge Key': 'shift',
             })
             enable_calls = []
@@ -311,20 +314,25 @@ class TestTaskSettingsPanel(unittest.TestCase):
             assert panel.objectName() == 'scrollContents'
             assert detail.form is None
             from ok.ui.qt.kit.switch import Switch
-            assert list(panel.controls) == ['Auto Lock', 'Auto Resolve', 'Auto Dodge']
-            for key in ('Auto Lock', 'Auto Resolve', 'Auto Dodge'):
+            assert list(panel.controls) == [
+                'Auto Lock', 'Auto Resolve', 'Auto Dodge', 'Auto Skill', 'Auto Ultimate']
+            for key in ('Auto Lock', 'Auto Resolve', 'Auto Dodge', 'Auto Skill', 'Auto Ultimate'):
                 assert type(panel.controls[key]) is Switch, (key, type(panel.controls[key]))
                 assert panel.controls[key].isChecked() is True
                 assert panel.controls[key].parent() is panel
             assert panel.findChild(QLabel, 'taskSetting_auto_lockLabel').text() == '自动锁定敌人'
             assert panel.findChild(QLabel, 'taskSetting_auto_resolveLabel').text() == '自动化解'
             assert panel.findChild(QLabel, 'taskSetting_auto_dodgeLabel').text() == '自动闪避'
+            assert panel.findChild(QLabel, 'taskSetting_auto_skillLabel').text() == '自动释放 E 技能'
+            assert panel.findChild(QLabel, 'taskSetting_auto_ultimateLabel').text() == '自动释放 Q 终结技'
             cues = panel.findChildren(HelpCue)
-            assert len(cues) == 3
+            assert len(cues) == 5
             assert {cue.objectName(): cue.toolTip() for cue in cues} == {
                 'taskSetting_auto_lockHelp': '进入新战斗时自动锁定敌人。',
                 'taskSetting_auto_resolveHelp': '出现化解提示时自动按空格。',
                 'taskSetting_auto_dodgeHelp': '出现闪避提示时自动按闪避键。',
+                'taskSetting_auto_skillHelp': '连续两帧确认 E 技能就绪后自动按技能键。',
+                'taskSetting_auto_ultimateHelp': '连续两帧确认 Q 终结技就绪后自动按终结技键。',
             }
             assert panel.note_label.isHidden()
             assert detail.description_label.text() == TASK_SETTINGS['AutoBattleTask']['summary_zh']
@@ -339,6 +347,8 @@ class TestTaskSettingsPanel(unittest.TestCase):
                 panel.controls['Auto Lock'],
                 panel.controls['Auto Resolve'],
                 panel.controls['Auto Dodge'],
+                panel.controls['Auto Skill'],
+                panel.controls['Auto Ultimate'],
             ], visible_switches
             controller = app._ok_spa_hover_help
             assert controller._resolve(detail.title_label) is None
@@ -435,16 +445,19 @@ class TestTaskSettingsPanel(unittest.TestCase):
             assert options.category_combo.toolTip() == ''
             assert controller._resolve(options.category_combo) is None
             training_cues = settings.findChildren(HelpCue)
-            assert len(training_cues) == 9
+            assert len(training_cues) == 12
             training_help = {cue.objectName(): cue.toolTip() for cue in training_cues}
             assert training_help == {
                 'trainingDungeonCategoryHelp': '要挑战的历练副本分类。',
                 'trainingDungeonHelp': '当前分类中要挑战的具体副本。选择「跟随培养目标刷取」时，这里改为选择培养目标页上的材料分类。',
                 'trainingModeHelp': '历练的结束方式：刷到体力不足，或完成固定轮数。',
                 'trainingRunsHelp': '固定轮数模式下要完成的历练轮数。',
-                'trainingMultiplierHelp': '领取历练奖励时的倍率：自动、单倍或双倍。',
+                'trainingMultiplierHelp': '领取历练奖励时的倍率：自动、单倍或双倍。自动和双倍在精力或预算只够单倍时会自动降为单倍；单倍始终按单倍领取。',
                 'trainingReserveHelp': '保留不参与历练的精力（0–240）。大于 0 时每场结算后不点「再来一次」，而是退回世界界面并重新进入历练列表读取实际余额，再决定是否继续；余额等于预留值时不入场。0 表示保持原有行为。',
                 'trainingTimeoutHelp': '单场战斗的超时时间（秒）。',
+                'trainingTotalBudgetHelp': '本次运行最多消耗的历练精力（0–480）。只统计已核验的战斗扣费，自然恢复和稳定剂不会提高上限；0 表示只打一场。',
+                'trainingAllowEnergyUseHelp': '显式允许在精力不足以支付下一场战斗时使用稳定剂。默认关闭；开启后仍需稳定剂上限大于 0。每次使用前先写待核记录并核对药数和精力回执，结果不明会停止且不重试；历练队列永不使用稳定剂。',
+                'trainingStabilizerLimitHelp': '本次运行最多使用的稳定剂瓶数（0–10）；0 表示即使允许也不使用。只有能解锁一场预算内战斗时才会使用。',
                 'trainingQueueEnabledHelp': '按顺序执行多个历练条目。开启后，上方的副本分类、具体副本、模式和目标轮数不参与队列；领奖倍率、预留精力与战斗超时对整队生效。某项未按计划完成、扣费待人工核对、窗口失焦或手动停止时，整队停止。',
                 'trainingQueueListHelp': '按顺序编辑队列条目。每条包含分类、副本与 1–8 场，最多 8 条，可以重复添加。整队共用同一份精力预算与预留；结果不明或余额不够开下一场时停止。无法直达且尚未发出任何输入时，按返回键返回世界并尝试下一条。',
             }
@@ -465,6 +478,9 @@ class TestTaskSettingsPanel(unittest.TestCase):
             assert options.runs_input.value() == 4
             assert options.multiplier_combo.currentData() == '2x'
             assert options.reserve_input.value() == 30
+            assert options.total_budget_input.value() == 480
+            assert options.allow_energy_checkbox.isChecked() is False
+            assert options.stabilizer_limit_input.value() == 0
             changes = []
             record_change = lambda: changes.append(True)
             settings.value_changed.connect(record_change)
@@ -506,9 +522,12 @@ class TestTaskSettingsPanel(unittest.TestCase):
                 'trainingDungeonHelp': 'Dungeon to clear in the selected category. With 跟随培养目标刷取 selected, this row picks the material category shown on the training-goal page instead.',
                 'trainingModeHelp': 'How training ends: until stamina runs out or after a fixed number of runs.',
                 'trainingRunsHelp': 'Number of runs to complete in Fixed number of runs mode.',
-                'trainingMultiplierHelp': 'Reward claim multiplier: Auto, 1×, or 2×.',
+                'trainingMultiplierHelp': 'Reward claim multiplier: Auto, 1×, or 2×. Auto and 2× fall back to a single claim when stamina or budget only affords 30; 1× always claims single.',
                 'trainingReserveHelp': 'Stamina kept out of training (0–240). When above zero, each verified receipt exits through the world HUD and re-reads the actual balance from the training list instead of using Retry. A balance equal to the reserve never enters. 0 keeps the previous behaviour.',
                 'trainingTimeoutHelp': 'Timeout for one battle, in seconds.',
+                'trainingTotalBudgetHelp': 'Maximum stamina this run may spend on battles (0–480). Only verified battle charges count; natural recovery and stabilizers never raise the cap. 0 means only one battle.',
+                'trainingAllowEnergyUseHelp': 'Explicitly allow using stabilizer bottles when stamina cannot pay the next planned battle. Off by default; Training Stabilizer Limit must also be above zero. Every use is written to the pending ledger before confirmation and checked against its bottle/stamina receipt; an uncertain outcome stops without retrying. The training queue never uses stabilizers.',
+                'trainingStabilizerLimitHelp': 'Maximum stabilizer bottles this run may use (0–10); 0 disables use even when allowed. A bottle is only used when it unlocks an affordable planned battle under the same budget and reserve.',
                 'trainingQueueEnabledHelp': 'Run several training entries in order. When enabled, the category, dungeon, mode and run count above do not apply to the queue; the reward multiplier, reserved stamina and combat timeout apply to the whole queue. The queue stops when an entry does not finish as requested, a claim needs manual review, focus is lost or the task is stopped.',
                 'trainingQueueListHelp': 'Edit the ordered queue entries. Each entry is a category, a dungeon and 1–8 runs; up to 8 entries are allowed and duplicates are fine. Every entry shares the same stamina budget and reserve; the queue stops when a result is uncertain or the balance cannot pay for another run. A dungeon that cannot be entered directly is closed with the Back key and skipped only while no input has been sent for it.',
             }

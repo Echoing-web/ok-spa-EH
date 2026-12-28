@@ -255,8 +255,8 @@ class TestTrainingQueueDialog(unittest.TestCase):
             policy=QueuePolicy(multiplier="2x", reserve=0, combat_timeout=180.0))
         self.addCleanup(fixed.deleteLater)
         self.assertEqual([row.estimate_label.text() for row in fixed.rows()],
-                         ["≈ 60 精力", "≈ 180 精力"])
-        self.assertIn("预计精力 240（4 场", fixed.estimate_label.text())
+                         ["≈ 30–60 精力", "≈ 90–180 精力"])
+        self.assertIn("预计精力 120–240（4 场", fixed.estimate_label.text())
 
         empty = TrainingQueueDialog(policy=QueuePolicy())
         self.addCleanup(empty.deleteLater)
