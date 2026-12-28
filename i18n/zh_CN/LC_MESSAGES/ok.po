@@ -3949,3 +3949,220 @@ msgstr "每个卡池最多页数必须是整数。"
 
 msgid "Max Pages per Pool must be a number between {low} and {high}."
 msgstr "每个卡池最多页数必须是 {low} 到 {high} 之间的数字。"
+
+msgid "Auto Follow Tracked Quest"
+msgstr "自动跟随任务"
+
+msgid ""
+"Experimental foreground-only helper that follows the tracked objective on "
+"screen. It reads the objective text and distance, turns toward the marker, "
+"walks closer, and presses the interact key when a matching prompt appears. "
+"Dangerous, completed, choice or unrecognized objectives stop it until it is "
+"turned off and on again. It never buys, consumes, draws, deletes, abandons "
+"or changes accounts, and never clicks story choice options. Story screens "
+"are handled by the existing Auto Advance Story logic unless that task is "
+"enabled separately."
+msgstr ""
+"实验性的前台任务辅助：跟随画面上已追踪的任务目标。读取任务文字与距离，转向目标标记并走近，出现匹配的交互提示时按交互键。遇到危险、已完成、需要选择或无法识别的目标时会停止，直到关闭后重新开启。绝不会购买、消耗、抽卡、删除、放弃或更改账号，也不会点击剧情选项。剧情画面复用现有「自动推进剧情」逻辑；若该任务已单独启用，本任务会避让。"
+
+msgid "Walk to Objective"
+msgstr "向目标移动"
+
+msgid "Interact on Arrival"
+msgstr "到达后交互"
+
+msgid "Interaction Distance (m)"
+msgstr "交互距离（米）"
+
+msgid "Action Cooldown (s)"
+msgstr "动作冷却（秒）"
+
+msgid "Walk Step (s)"
+msgstr "行走步长（秒）"
+
+msgid ""
+"Move toward the tracked objective marker when the objective text and "
+"distance are readable."
+msgstr "任务文字与距离可读时，朝已追踪任务的目标标记移动。"
+
+msgid ""
+"Press the configured interact key at close range when the prompt matches the"
+" objective, or for a talk target with no other prompt."
+msgstr "近距离且提示与当前目标匹配时按配置的交互键；交谈类目标没有其他提示时也会按交互键。"
+
+msgid ""
+"Use story Skip buttons and confirmations while following. Off: only advance "
+"story dialogue with the advance key."
+msgstr "跟随时点击剧情跳过按钮并确认。关闭时只用推进键推进剧情对话。"
+
+msgid ""
+"Maximum objective distance in metres for accepting an interaction prompt "
+"(1-50; default 4)."
+msgstr "接受交互提示时允许的最大目标距离（米，1-50，默认 4）。"
+
+msgid "Minimum seconds between follow actions (0-10; default 0.4)."
+msgstr "两次跟随操作之间的最短间隔秒数（0-10，默认 0.4）。"
+
+msgid ""
+"How long each forward walking step holds the walk key (0.1-2; default 0.45)."
+msgstr "每次向前行走时按住行走键的秒数（0.1-2，默认 0.45）。"
+
+msgid "Auto Prologue Assist"
+msgstr "开荒辅助"
+
+msgid ""
+"Experimental foreground-only opening assistant for a tracked main or story "
+"quest. It can advance or skip story through the existing Auto Advance Story "
+"logic, turn OCR-recognized tutorial pages, reuse Auto Battle for simplified "
+"combat, press the interact key for recognized open-world interaction or "
+"grapple prompts, and pause on branch choices. It never creates or resets "
+"accounts, never buys, consumes, draws or deletes, and stops on unconfirmed "
+"or unsafe pages. Tutorial and prompt recognition are conservative OCR "
+"fallbacks and are not calibrated on live screenshots; English recognition is"
+" uncalibrated."
+msgstr ""
+"实验性的前台开荒辅助，用于已追踪的主线或剧情任务。可通过现有「自动推进剧情」逻辑推进或跳过剧情、翻过 OCR "
+"识别到的教程页、复用「自动战斗」执行简化战斗、在识别到大世界交互或钩索提示时按交互键，并在分支选项处暂停。绝不会创建或重置账号，也不会购买、消耗、抽卡或删除，遇到未确认或不安全页面会停止。教程与提示识别属于保守的"
+" OCR 兜底，尚未在真机截图标定；英文识别未标定。"
+
+msgid "Story Handling"
+msgstr "剧情处理"
+
+msgid "Advance Dialogue"
+msgstr "推进对话"
+
+msgid "Turn Tutorial Pages"
+msgstr "翻过教程页"
+
+msgid "Interact Prompts"
+msgstr "交互提示"
+
+msgid "Auto Grapple"
+msgstr "自动钩索"
+
+msgid ""
+"How story dialogue is handled. Off: no story input. Advance Dialogue: reuse "
+"the advance key on dialogue screens. Skip Story: reuse Skip buttons and "
+"confirmations. Choice menus always pause for manual selection."
+msgstr "剧情对话的处理方式。关闭：不发送剧情输入。推进对话：在对话画面复用推进键。跳过剧情：复用跳过按钮与确认。选项菜单始终暂停并等待手动选择。"
+
+msgid ""
+"Use OCR context and a recognized Next/Finish button to turn page tutorials. "
+"This fallback is not calibrated on live tutorial layouts."
+msgstr "根据 OCR 上下文与识别到的下一页/完成按钮翻过教程页。该兜底尚未在真实教程布局上标定。"
+
+msgid ""
+"Press the interact key when the open-world HUD, keycap and a recognized "
+"interaction label are all visible."
+msgstr "当大世界 HUD、按键帽与识别到的交互文字同时可见时按交互键。"
+
+msgid ""
+"Press the interact key for a recognized grapple prompt in the open world. "
+"Off by default because the prompt fallback is uncalibrated."
+msgstr "在大世界识别到钩索提示时按交互键。提示兜底尚未标定，默认关闭。"
+
+msgid ""
+"Reuse the existing Auto Battle simplified-combat logic while no Auto Battle "
+"task is enabled. Turn off to leave combat fully manual."
+msgstr "未启用「自动战斗」任务时，复用其简化战斗逻辑。关闭后战斗完全手动。"
+
+msgid ""
+"Minimum seconds between tutorial, prompt and reused story actions (0-10; "
+"default 0.8)."
+msgstr "教程、提示与复用剧情操作之间的最短间隔秒数（0-10，默认 0.8）。"
+
+msgid "Story Handling must be Off, Advance Dialogue or Skip Story."
+msgstr "剧情处理必须是 Off、Advance Dialogue 或 Skip Story。"
+
+msgid "Interaction Distance (m) must be between 1 and 50."
+msgstr "交互距离（米）必须在 1 到 50 之间。"
+
+msgid "Action Cooldown (s) must be between 0 and 10 seconds."
+msgstr "动作冷却（秒）必须在 0 到 10 秒之间。"
+
+msgid "Walk Step (s) must be between 0.1 and 2 seconds."
+msgstr "行走步长（秒）必须在 0.1 到 2 秒之间。"
+
+msgid "Quest follow stopped: the game window lost the foreground."
+msgstr "跟随任务已停止：游戏窗口失去前台焦点。"
+
+msgid ""
+"Quest follow stopped: the objective or prompt involves payment or "
+"consumption."
+msgstr "跟随任务已停止：目标或提示涉及支付或消耗。"
+
+msgid "Quest follow stopped: the objective or prompt involves drawing."
+msgstr "跟随任务已停止：目标或提示涉及抽卡。"
+
+msgid "Quest follow stopped: the screen involves an account or login page."
+msgstr "跟随任务已停止：画面涉及账号或登录页面。"
+
+msgid "Quest follow stopped: the screen asks for agreement or consent."
+msgstr "跟随任务已停止：画面要求同意协议或授权。"
+
+msgid ""
+"Quest follow stopped: the objective involves an irreversible or destructive "
+"action."
+msgstr "跟随任务已停止：目标涉及不可逆或破坏性操作。"
+
+msgid "Quest follow stopped: a branch or choice needs a manual decision."
+msgstr "跟随任务已停止：分支或选项需要手动选择。"
+
+msgid "Quest follow stopped: the objective needs manual confirmation."
+msgstr "跟随任务已停止：目标需要手动确认。"
+
+msgid "Quest follow stopped: the tracked objective is complete."
+msgstr "跟随任务已停止：追踪目标已完成。"
+
+msgid "Quest follow stopped: a combat objective needs the combat assist."
+msgstr "跟随任务已停止：战斗类目标需要改用战斗辅助。"
+
+msgid ""
+"Quest follow stopped: the objective wording is not a supported walk or talk "
+"command."
+msgstr "跟随任务已停止：目标措辞不是受支持的行走或交谈指令。"
+
+msgid "Quest follow stopped: the objective distance did not improve."
+msgstr "跟随任务已停止：目标距离没有缩短。"
+
+msgid "Quest follow stopped: the objective marker could not be aligned."
+msgstr "跟随任务已停止：无法对准目标标记。"
+
+msgid "Quest follow stopped: the camera could not be turned safely."
+msgstr "跟随任务已停止：无法安全转动视角。"
+
+msgid "Prologue assist stopped: the game window lost the foreground."
+msgstr "开荒辅助已停止：游戏窗口失去前台焦点。"
+
+msgid "Prologue assist stopped: a branch or choice needs a manual decision."
+msgstr "开荒辅助已停止：分支或选项需要手动选择。"
+
+msgid "Prologue assist stopped: the screen involves payment or consumption."
+msgstr "开荒辅助已停止：画面涉及支付或消耗。"
+
+msgid "Prologue assist stopped: the screen involves drawing."
+msgstr "开荒辅助已停止：画面涉及抽卡。"
+
+msgid "Prologue assist stopped: the screen involves an account or login page."
+msgstr "开荒辅助已停止：画面涉及账号或登录页面。"
+
+msgid "Prologue assist stopped: the screen asks for agreement or consent."
+msgstr "开荒辅助已停止：画面要求同意协议或授权。"
+
+msgid ""
+"Prologue assist stopped: the screen involves an irreversible or destructive "
+"action."
+msgstr "开荒辅助已停止：画面涉及不可逆或破坏性操作。"
+
+msgid ""
+"Prologue assist stopped: the tutorial page did not change after repeated "
+"clicks."
+msgstr "开荒辅助已停止：教程页在多次点击后仍未变化。"
+
+msgid ""
+"Prologue assist stopped: the interaction prompt did not clear after repeated"
+" presses."
+msgstr "开荒辅助已停止：交互提示在多次按键后仍未消失。"
+
+msgid "Prologue assist stopped: more than one tutorial button was visible."
+msgstr "开荒辅助已停止：画面中出现了多个教程按钮。"

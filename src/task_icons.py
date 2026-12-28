@@ -31,6 +31,8 @@ TASK_ICON_KEYS = {
     "AutoBountyTask": "bounty",
     "AutoMapTravelTask": "travel",
     "AutoQteAssistTask": "qte",
+    "AutoFollowQuestTask": "quest",
+    "AutoPrologueAssistTask": "prologue",
     "AutoInspectTask": "inspect",
     "AutoNewspaperTask": "newspaper",
     "AutoTradePortTask": "tradeport",

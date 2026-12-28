@@ -4642,3 +4642,268 @@ msgstr "Max Pages per Pool must be a whole number."
 
 msgid "Max Pages per Pool must be a number between {low} and {high}."
 msgstr "Max Pages per Pool must be a number between {low} and {high}."
+
+msgid "Auto Follow Tracked Quest"
+msgstr "Auto Follow Tracked Quest"
+
+msgid ""
+"Experimental foreground-only helper that follows the tracked objective on "
+"screen. It reads the objective text and distance, turns toward the marker, "
+"walks closer, and presses the interact key when a matching prompt appears. "
+"Dangerous, completed, choice or unrecognized objectives stop it until it is "
+"turned off and on again. It never buys, consumes, draws, deletes, abandons "
+"or changes accounts, and never clicks story choice options. Story screens "
+"are handled by the existing Auto Advance Story logic unless that task is "
+"enabled separately."
+msgstr ""
+"Experimental foreground-only helper that follows the tracked objective on "
+"screen. It reads the objective text and distance, turns toward the marker, "
+"walks closer, and presses the interact key when a matching prompt appears. "
+"Dangerous, completed, choice or unrecognized objectives stop it until it is "
+"turned off and on again. It never buys, consumes, draws, deletes, abandons "
+"or changes accounts, and never clicks story choice options. Story screens "
+"are handled by the existing Auto Advance Story logic unless that task is "
+"enabled separately."
+
+msgid "Walk to Objective"
+msgstr "Walk to Objective"
+
+msgid "Interact on Arrival"
+msgstr "Interact on Arrival"
+
+msgid "Interaction Distance (m)"
+msgstr "Interaction Distance (m)"
+
+msgid "Action Cooldown (s)"
+msgstr "Action Cooldown (s)"
+
+msgid "Walk Step (s)"
+msgstr "Walk Step (s)"
+
+msgid ""
+"Move toward the tracked objective marker when the objective text and "
+"distance are readable."
+msgstr ""
+"Move toward the tracked objective marker when the objective text and "
+"distance are readable."
+
+msgid ""
+"Press the configured interact key at close range when the prompt matches the"
+" objective, or for a talk target with no other prompt."
+msgstr ""
+"Press the configured interact key at close range when the prompt matches the"
+" objective, or for a talk target with no other prompt."
+
+msgid ""
+"Use story Skip buttons and confirmations while following. Off: only advance "
+"story dialogue with the advance key."
+msgstr ""
+"Use story Skip buttons and confirmations while following. Off: only advance "
+"story dialogue with the advance key."
+
+msgid ""
+"Maximum objective distance in metres for accepting an interaction prompt "
+"(1-50; default 4)."
+msgstr ""
+"Maximum objective distance in metres for accepting an interaction prompt "
+"(1-50; default 4)."
+
+msgid "Minimum seconds between follow actions (0-10; default 0.4)."
+msgstr "Minimum seconds between follow actions (0-10; default 0.4)."
+
+msgid ""
+"How long each forward walking step holds the walk key (0.1-2; default 0.45)."
+msgstr ""
+"How long each forward walking step holds the walk key (0.1-2; default 0.45)."
+
+msgid "Auto Prologue Assist"
+msgstr "Auto Prologue Assist"
+
+msgid ""
+"Experimental foreground-only opening assistant for a tracked main or story "
+"quest. It can advance or skip story through the existing Auto Advance Story "
+"logic, turn OCR-recognized tutorial pages, reuse Auto Battle for simplified "
+"combat, press the interact key for recognized open-world interaction or "
+"grapple prompts, and pause on branch choices. It never creates or resets "
+"accounts, never buys, consumes, draws or deletes, and stops on unconfirmed "
+"or unsafe pages. Tutorial and prompt recognition are conservative OCR "
+"fallbacks and are not calibrated on live screenshots; English recognition is"
+" uncalibrated."
+msgstr ""
+"Experimental foreground-only opening assistant for a tracked main or story "
+"quest. It can advance or skip story through the existing Auto Advance Story "
+"logic, turn OCR-recognized tutorial pages, reuse Auto Battle for simplified "
+"combat, press the interact key for recognized open-world interaction or "
+"grapple prompts, and pause on branch choices. It never creates or resets "
+"accounts, never buys, consumes, draws or deletes, and stops on unconfirmed "
+"or unsafe pages. Tutorial and prompt recognition are conservative OCR "
+"fallbacks and are not calibrated on live screenshots; English recognition is"
+" uncalibrated."
+
+msgid "Story Handling"
+msgstr "Story Handling"
+
+msgid "Advance Dialogue"
+msgstr "Advance Dialogue"
+
+msgid "Turn Tutorial Pages"
+msgstr "Turn Tutorial Pages"
+
+msgid "Interact Prompts"
+msgstr "Interact Prompts"
+
+msgid "Auto Grapple"
+msgstr "Auto Grapple"
+
+msgid ""
+"How story dialogue is handled. Off: no story input. Advance Dialogue: reuse "
+"the advance key on dialogue screens. Skip Story: reuse Skip buttons and "
+"confirmations. Choice menus always pause for manual selection."
+msgstr ""
+"How story dialogue is handled. Off: no story input. Advance Dialogue: reuse "
+"the advance key on dialogue screens. Skip Story: reuse Skip buttons and "
+"confirmations. Choice menus always pause for manual selection."
+
+msgid ""
+"Use OCR context and a recognized Next/Finish button to turn page tutorials. "
+"This fallback is not calibrated on live tutorial layouts."
+msgstr ""
+"Use OCR context and a recognized Next/Finish button to turn page tutorials. "
+"This fallback is not calibrated on live tutorial layouts."
+
+msgid ""
+"Press the interact key when the open-world HUD, keycap and a recognized "
+"interaction label are all visible."
+msgstr ""
+"Press the interact key when the open-world HUD, keycap and a recognized "
+"interaction label are all visible."
+
+msgid ""
+"Press the interact key for a recognized grapple prompt in the open world. "
+"Off by default because the prompt fallback is uncalibrated."
+msgstr ""
+"Press the interact key for a recognized grapple prompt in the open world. "
+"Off by default because the prompt fallback is uncalibrated."
+
+msgid ""
+"Reuse the existing Auto Battle simplified-combat logic while no Auto Battle "
+"task is enabled. Turn off to leave combat fully manual."
+msgstr ""
+"Reuse the existing Auto Battle simplified-combat logic while no Auto Battle "
+"task is enabled. Turn off to leave combat fully manual."
+
+msgid ""
+"Minimum seconds between tutorial, prompt and reused story actions (0-10; "
+"default 0.8)."
+msgstr ""
+"Minimum seconds between tutorial, prompt and reused story actions (0-10; "
+"default 0.8)."
+
+msgid "Story Handling must be Off, Advance Dialogue or Skip Story."
+msgstr "Story Handling must be Off, Advance Dialogue or Skip Story."
+
+msgid "Interaction Distance (m) must be between 1 and 50."
+msgstr "Interaction Distance (m) must be between 1 and 50."
+
+msgid "Action Cooldown (s) must be between 0 and 10 seconds."
+msgstr "Action Cooldown (s) must be between 0 and 10 seconds."
+
+msgid "Walk Step (s) must be between 0.1 and 2 seconds."
+msgstr "Walk Step (s) must be between 0.1 and 2 seconds."
+
+msgid "Quest follow stopped: the game window lost the foreground."
+msgstr "Quest follow stopped: the game window lost the foreground."
+
+msgid ""
+"Quest follow stopped: the objective or prompt involves payment or "
+"consumption."
+msgstr ""
+"Quest follow stopped: the objective or prompt involves payment or "
+"consumption."
+
+msgid "Quest follow stopped: the objective or prompt involves drawing."
+msgstr "Quest follow stopped: the objective or prompt involves drawing."
+
+msgid "Quest follow stopped: the screen involves an account or login page."
+msgstr "Quest follow stopped: the screen involves an account or login page."
+
+msgid "Quest follow stopped: the screen asks for agreement or consent."
+msgstr "Quest follow stopped: the screen asks for agreement or consent."
+
+msgid ""
+"Quest follow stopped: the objective involves an irreversible or destructive "
+"action."
+msgstr ""
+"Quest follow stopped: the objective involves an irreversible or destructive "
+"action."
+
+msgid "Quest follow stopped: a branch or choice needs a manual decision."
+msgstr "Quest follow stopped: a branch or choice needs a manual decision."
+
+msgid "Quest follow stopped: the objective needs manual confirmation."
+msgstr "Quest follow stopped: the objective needs manual confirmation."
+
+msgid "Quest follow stopped: the tracked objective is complete."
+msgstr "Quest follow stopped: the tracked objective is complete."
+
+msgid "Quest follow stopped: a combat objective needs the combat assist."
+msgstr "Quest follow stopped: a combat objective needs the combat assist."
+
+msgid ""
+"Quest follow stopped: the objective wording is not a supported walk or talk "
+"command."
+msgstr ""
+"Quest follow stopped: the objective wording is not a supported walk or talk "
+"command."
+
+msgid "Quest follow stopped: the objective distance did not improve."
+msgstr "Quest follow stopped: the objective distance did not improve."
+
+msgid "Quest follow stopped: the objective marker could not be aligned."
+msgstr "Quest follow stopped: the objective marker could not be aligned."
+
+msgid "Quest follow stopped: the camera could not be turned safely."
+msgstr "Quest follow stopped: the camera could not be turned safely."
+
+msgid "Prologue assist stopped: the game window lost the foreground."
+msgstr "Prologue assist stopped: the game window lost the foreground."
+
+msgid "Prologue assist stopped: a branch or choice needs a manual decision."
+msgstr "Prologue assist stopped: a branch or choice needs a manual decision."
+
+msgid "Prologue assist stopped: the screen involves payment or consumption."
+msgstr "Prologue assist stopped: the screen involves payment or consumption."
+
+msgid "Prologue assist stopped: the screen involves drawing."
+msgstr "Prologue assist stopped: the screen involves drawing."
+
+msgid "Prologue assist stopped: the screen involves an account or login page."
+msgstr ""
+"Prologue assist stopped: the screen involves an account or login page."
+
+msgid "Prologue assist stopped: the screen asks for agreement or consent."
+msgstr "Prologue assist stopped: the screen asks for agreement or consent."
+
+msgid ""
+"Prologue assist stopped: the screen involves an irreversible or destructive "
+"action."
+msgstr ""
+"Prologue assist stopped: the screen involves an irreversible or destructive "
+"action."
+
+msgid ""
+"Prologue assist stopped: the tutorial page did not change after repeated "
+"clicks."
+msgstr ""
+"Prologue assist stopped: the tutorial page did not change after repeated "
+"clicks."
+
+msgid ""
+"Prologue assist stopped: the interaction prompt did not clear after repeated"
+" presses."
+msgstr ""
+"Prologue assist stopped: the interaction prompt did not clear after repeated"
+" presses."
+
+msgid "Prologue assist stopped: more than one tutorial button was visible."
+msgstr "Prologue assist stopped: more than one tutorial button was visible."

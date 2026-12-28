@@ -266,6 +266,10 @@ _rule(
     lambda m: f"{_field_zh(m['field'])}必须是 true 或 false。",
 )
 _rule(
+    r"(?P<field>.+?) must be a number\.",
+    lambda m: f"{_field_zh(m['field'])}必须是数字。",
+)
+_rule(
     r"Custom Codes contains an unsupported entry \((?P<sample>[^)]*)\)\. "
     r"Use 4–32 uppercase letters or digits per code\.",
     _format(
@@ -336,6 +340,27 @@ _rule(
 _rule(
     r"Dodge prompt icon detected; pressed (?P<key>.+) to dodge\.",
     _format("检测到闪避提示图标，已按下 {key} 闪避。"),
+)
+_rule(
+    r"Quest follow stopped: (?P<reason>.+)\.",
+    _format("跟随任务已停止：{reason}。"),
+)
+_rule(
+    r"Quest follow: pressed (?P<key>\S+) for objective '(?P<objective>.*)' \((?P<label>.*)\)\.",
+    _format("跟随任务：已为目标「{objective}」按下 {key}（{label}）。"),
+)
+_rule(
+    r"Prologue assist stopped: (?P<reason>.+)\.",
+    _format("开荒辅助已停止：{reason}。"),
+)
+_rule(
+    r"Prologue assist: clicked tutorial button '(?P<label>.*)'\.",
+    _format("开荒辅助：已点击教程按钮「{label}」。"),
+)
+_rule(
+    r"Prologue assist: pressed (?P<key>\S+) for (?P<kind>grapple|interact) prompt '(?P<label>.*)'\.",
+    lambda m: f"开荒辅助：已按 {m['key']} 响应"
+    f"{'钩索' if m['kind'] == 'grapple' else '交互'}提示「{m['label']}」。",
 )
 
 # One-click daily and the City Estate status report.  Lines are translated

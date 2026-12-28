@@ -14,6 +14,8 @@ from src.tasks.AutoCoffeeIdleTask import AutoCoffeeIdleTask
 from src.tasks.AutoCollectCluesTask import AutoCollectCluesTask
 from src.tasks.AutoDailyTask import AutoDailyTask
 from src.tasks.AutoEstateTask import AutoEstateTask
+from src.tasks.AutoFollowQuestTask import AutoFollowQuestTask
+from src.tasks.AutoPrologueAssistTask import AutoPrologueAssistTask
 from src.tasks.AutoLoginTask import AutoLoginTask
 from src.tasks.AutoNewspaperTask import AutoNewspaperTask
 from src.tasks.AutoRedeemCodeTask import AutoRedeemCodeTask
@@ -34,8 +36,9 @@ TASKS = (
     AutoCollectCluesTask,
     AutoDailyTask,
     AutoEstateTask,
+    AutoFollowQuestTask,
     AutoLoginTask,
-    AutoNewspaperTask,
+    AutoPrologueAssistTask,
     AutoRedeemCodeTask,
     AutoSkipStoryTask,
     AutoTradePortTask,
@@ -129,6 +132,17 @@ class TestTaskUiI18n(unittest.TestCase):
                 "检测到剧情对话字幕（置信度 0.87），已发送空格键推进对话。",
             "Story dialogue advance prompt detected (confidence 0.87); sent Space to advance the dialogue.":
                 "检测到剧情对话推进提示（置信度 0.87），已发送 Space 推进对话。",
+            "Quest follow stopped: the objective distance did not improve.":
+                "跟随任务已停止：目标距离没有缩短。",
+            "Quest follow stopped: something_else.": "跟随任务已停止：something_else。",
+            "Quest follow: pressed f for objective '主线 · 前往旅馆' (交谈).":
+                "跟随任务：已为目标「主线 · 前往旅馆」按下 f（交谈）。",
+            "Prologue assist stopped: the interaction prompt did not clear after repeated presses.":
+                "开荒辅助已停止：交互提示在多次按键后仍未消失。",
+            "Prologue assist: clicked tutorial button '下一页'.":
+                "开荒辅助：已点击教程按钮「下一页」。",
+            "Prologue assist: pressed f for grapple prompt '钩索'.":
+                "开荒辅助：已按 f 响应钩索提示「钩索」。",
         }
         for source, expected in cases.items():
             with self.subTest(source=source):
@@ -266,6 +280,12 @@ class TestTaskUiI18n(unittest.TestCase):
             (AutoBattleTask, "Dodge Key", "not a supported key",
              "闪避按键必须是单个字符或受支持的按键名（例如 shift）。"),
             (AutoSkipStoryTask, "Skip Story", 1, "跳过剧情必须是 true 或 false。"),
+            (AutoFollowQuestTask, "Walk to Objective", 1, "向目标移动必须是 true 或 false。"),
+            (AutoFollowQuestTask, "Action Cooldown (s)", "bad", "动作冷却（秒）必须是数字。"),
+            (AutoFollowQuestTask, "Walk Step (s)", 0, "行走步长（秒）必须在 0.1 到 2 秒之间。"),
+            (AutoPrologueAssistTask, "Story Handling", "Manual",
+             "剧情处理必须是 Off、Advance Dialogue 或 Skip Story。"),
+            (AutoPrologueAssistTask, "Auto Grapple", 1, "自动钩索必须是 true 或 false。"),
             (AutoEstateTask, "Step Timeout (s)", 1,
              "每步超时（秒）必须在 2 到 120 秒之间。"),
             (AutoCoffeeTask, "Mode", "Turbo", "模式必须是日常、速刷或峰值。"),

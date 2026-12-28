@@ -84,6 +84,9 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         self._story_vision = StoryVision()
         self._option_stability = StoryOptionStability()
         self._consumed_option_signature = None
+        # Last classification seen by this task; callers such as the prologue
+        # assist use it to yield on story screens or stop on choice menus.
+        self.last_decision_label = ""
         self.default_config.update({
             "_enabled": True,
             "Match Threshold": 0.8,
@@ -561,6 +564,7 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         )
 
     def run(self):
+        self.last_decision_label = ""
         # 点击后按钮可能还在淡出或等待响应，冷却期内不重复点击。
         cooldown = float(self.config.get("Click Cooldown (s)", 1.0))
         now = time.monotonic()
@@ -612,6 +616,7 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
                 decision = self._ocr_story_decision(
                     normalized, skip_enabled=True, pending=True,
                 )
+                self.last_decision_label = decision.label
                 if decision.target is not None:
                     return self._click_target(decision.target, frame_shape)
                 if self._skip_pending_polls > 0:
@@ -648,9 +653,11 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         visual = self._story_vision.scan(gray, skip_enabled=skip_enabled)
         if visual.exploration:
             self._forget_story_options()
+            self.last_decision_label = "exploration_ui"
             record_poll(self, "exploration_ui", scores=visual.scores)
             return False
         if visual.target is not None:
+            self.last_decision_label = visual.target.kind
             return self._click_target(visual.target, frame_shape)
 
         if not pending:
@@ -658,6 +665,7 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         decision = self._ocr_story_decision(
             normalized, skip_enabled=skip_enabled, pending=pending,
         )
+        self.last_decision_label = decision.label
         if decision.target is not None:
             return self._click_target(decision.target, frame_shape)
         handled, acted = self._consider_story_options(decision)

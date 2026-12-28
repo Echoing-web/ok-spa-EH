@@ -173,5 +173,7 @@ config = {
         ['src.tasks.AutoQteAssistTask', 'AutoQteAssistTask'],  # 常驻触发任务：中央圆盘 F 提示自动长按/黄闪连点
         ['src.axis.task', 'AxisReminderTask'],  # 常驻触发任务：只读提示条，按所选轴显示下一步，不发输入
         ['src.axis.auto', 'AxisAutoTask'],  # 常驻触发任务：默认关闭，按所选轴自动发键；开启时关闭自动战斗
+        ['src.tasks.AutoFollowQuestTask', 'AutoFollowQuestTask'],  # 常驻触发任务：默认关闭，实验性跟随已追踪任务
+        ['src.tasks.AutoPrologueAssistTask', 'AutoPrologueAssistTask'],  # 常驻触发任务：默认关闭，实验性开荒辅助
     ],
 }
