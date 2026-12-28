@@ -833,5 +833,130 @@ class TestDailyQueueUi(unittest.TestCase):
         ''')
 
 
+    def test_spending_authorization_confirm_skip_and_daily_profile_links(self):
+        self._run_body(r'''
+            from src.queue_policy import (
+                ALLOW_SPENDING_KEY, SKIP_COFFEE_REWARD_KEY, SKIP_RED_VINE_LOSS_KEY,
+            )
+            from src.task_profiles import ProfileError
+
+            task, executor = make_task()
+            task.queue_unresolved = False
+            task.queue_has_unresolved_item = lambda: task.queue_unresolved
+            skip_calls = []
+            def confirm_and_skip():
+                skip_calls.append('skip')
+                task.queue_unresolved = False
+                return True
+            task.confirm_and_skip_current = confirm_and_skip
+
+            profile_calls = []
+            saved_names = ['日常A']
+            class FakeProfileTask:
+                def __init__(self):
+                    self.config = {'Selected Named Profile': '日常A'}
+                def named_profile_names(self):
+                    return list(saved_names)
+                def save_daily_profile(self, name, daily_task=None, overwrite=False):
+                    profile_calls.append(('save', name, overwrite, daily_task is task))
+                    if name == '已有方案' and not overwrite:
+                        raise ProfileError(f"Profile '{name}' already exists.")
+                    if name not in saved_names:
+                        saved_names.append(name)
+                def apply_daily_profile(self, name, daily_task=None):
+                    profile_calls.append(('apply', name, daily_task is task))
+                    daily_queue.save_rows(daily_task.config, [
+                        daily_queue.task_row('AutoCoffeeTask', True),
+                    ])
+            profile_task = FakeProfileTask()
+            executor.get_task_by_class = (
+                lambda cls: profile_task if cls.__name__ == 'TaskProfileTask' else task
+            )
+            page = open_page(executor)
+            try:
+                # All three queue-level switches default off and persist explicitly.
+                assert page.allow_spending_checkbox.isChecked() is False
+                assert page.skip_coffee_checkbox.isChecked() is False
+                assert page.skip_red_vine_checkbox.isChecked() is False
+                page.allow_spending_checkbox.click()
+                app.processEvents()
+                assert task.config[ALLOW_SPENDING_KEY] is True
+                page.skip_coffee_checkbox.click()
+                app.processEvents()
+                assert task.config[SKIP_COFFEE_REWARD_KEY] is True
+                page.skip_red_vine_checkbox.click()
+                app.processEvents()
+                assert task.config[SKIP_RED_VINE_LOSS_KEY] is True
+                assert page.allow_spending_checkbox.isChecked() is True
+                assert page.skip_coffee_checkbox.isChecked() is True
+                assert page.skip_red_vine_checkbox.isChecked() is True
+
+                # Confirm-and-skip is only enabled while the journal has an unresolved row.
+                assert not page.confirm_skip_button.isEnabled()
+                task.queue_unresolved = True
+                page._refresh()
+                app.processEvents()
+                assert page.confirm_skip_button.isEnabled()
+                with patch.object(page_module, '_confirm_dialog', return_value=False) as dialog:
+                    page.confirm_skip_button.click()
+                    app.processEvents()
+                assert dialog.call_count == 1 and skip_calls == []
+                assert page.confirm_skip_button.isEnabled()
+                task.queue_unresolved = True
+                with patch.object(page_module, '_confirm_dialog', return_value=True):
+                    page.confirm_skip_button.click()
+                    app.processEvents()
+                assert skip_calls == ['skip']
+                assert not page.confirm_skip_button.isEnabled()
+
+                # While running, options and profile actions lock together.
+                task.running = True
+                page._refresh()
+                app.processEvents()
+                for widget in (
+                    page.allow_spending_checkbox, page.skip_coffee_checkbox,
+                    page.skip_red_vine_checkbox, page.confirm_skip_button,
+                    page.profile_combo, page.profile_name_edit,
+                    page.save_profile_button, page.apply_profile_button,
+                ):
+                    assert not widget.isEnabled(), widget
+                task.running = False
+                page._refresh()
+                app.processEvents()
+
+                # Daily page lists saved profiles and saves/overwrites through TaskProfileTask.
+                assert page.profile_combo.currentText() == '日常A'
+                assert page.profile_name_edit.isEnabled()
+                assert page.save_profile_button.isEnabled()
+                assert page.apply_profile_button.isEnabled()
+                page.profile_name_edit.setText('日常B')
+                page.save_profile_button.click()
+                app.processEvents()
+                assert profile_calls[-1] == ('save', '日常B', False, True)
+                assert page.profile_name_edit.text() == ''
+                assert page.profile_combo.findText('日常B') >= 0
+
+                page.profile_name_edit.setText('已有方案')
+                with patch.object(page_module, '_confirm_dialog', return_value=False):
+                    page.save_profile_button.click()
+                    app.processEvents()
+                assert profile_calls[-1] == ('save', '已有方案', False, True)
+                with patch.object(page_module, '_confirm_dialog', return_value=True):
+                    page.save_profile_button.click()
+                    app.processEvents()
+                assert profile_calls[-1] == ('save', '已有方案', True, True)
+
+                # Applying a daily profile reloads the queue from the task config.
+                page.profile_combo.setCurrentIndex(page.profile_combo.findText('日常A'))
+                page.apply_profile_button.click()
+                app.processEvents()
+                assert profile_calls[-1] == ('apply', '日常A', True)
+                assert [row['key'] for row in page._rows] == ['task:AutoCoffeeTask']
+                assert page.queue_error_label.isHidden()
+            finally:
+                page.dispose()
+        ''')
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -35,14 +35,18 @@ class TaskOption:
         return TASK_PREFIX + self.task_id
 
 
-# Only tasks with a verified, reusable run/exit boundary belong here.  Coffee
-# is followed by the dedicated workshop exit in the queue runtime.  Training
-# and estate already verify their own completion and safe-page exit.  Card and
-# hotel currently have no verified contract for leaving their final page, so
-# they are deliberately not offered rather than reported as false failures.
+# Manual tasks with a verified run/exit boundary.  Every one of them is
+# followed by exactly one bounded handoff attempt in the queue runtime; tasks
+# whose final page is not a shared resting page use their own page-verified
+# adapter in ``src.daily_queue_exit`` and never send guessed input.
 TASK_OPTIONS = (
     TaskOption("AutoCoffeeTask", "咖啡工坊", "Coffee Workshop"),
+    TaskOption("AutoCoffeeIdleTask", "速清空闲行程", "Coffee Idle Cleanup"),
     TaskOption("AutoTrainingTask", "自动历练", "Auto Training"),
+    TaskOption("AutoCardGameTask", "红藤卡牌", "Redvine Card Game"),
+    TaskOption("AutoHotelTask", "希尔伯特旅馆", "Hilbert Hotel"),
+    TaskOption("AutoBountyTask", "自动悬赏", "Auto Bounty"),
+    TaskOption("AutoStreetHuntTask", "自动刷狼人", "Auto Street Hunt"),
     TaskOption("AutoEstateTask", "城市地产收益", "City Estate Income"),
 )
 TASK_BY_ID = {option.task_id: option for option in TASK_OPTIONS}

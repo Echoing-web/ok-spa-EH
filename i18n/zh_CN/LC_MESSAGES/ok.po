@@ -4226,3 +4226,64 @@ msgstr "侦探队"
 
 msgid "侦探队四人轮换"
 msgstr "侦探队四人轮换"
+
+msgid "Daily Task Queue"
+msgstr "日常任务队列"
+
+msgid "Daily Task Queue Version"
+msgstr "日常任务队列版本"
+
+msgid "Allow Task Spending"
+msgstr "允许按任务设置消费"
+
+msgid "Skip Coffee Reward on Handoff"
+msgstr "交接时跳过咖啡奖励"
+
+msgid "Abandon Red Vine Loss Reward on Handoff"
+msgstr "交接时放弃红藤失败奖励"
+
+msgid "Internal ordered daily queue rows. Edit them on the Daily Tasks page."
+msgstr "内部日常任务队列行；请在「日常任务」页面编辑。"
+
+msgid "Internal version marker for the daily task queue."
+msgstr "日常任务队列的内部版本标记。"
+
+msgid ""
+"Off by default. When off, queue rows either force their task's spending "
+"switches off for that run or are skipped without input; resuming an "
+"interrupted pass never turns it on. Set it on the Daily Tasks page before "
+"starting a spending pass."
+msgstr ""
+"默认关闭。关闭时队列行要么在该次运行中强制关闭任务的消费开关，要么在不发送任何输入的情况下跳过；恢复中断的一轮也绝不会重新开启。若要执行消耗流程，请先在「日常任务」页面开启。"
+
+msgid ""
+"Off by default. After a cost-free Coffee Workshop row finishes its "
+"configured work and another enabled row follows, click the verified Skip "
+"button once to leave the reward page; otherwise the reward is preserved and "
+"later rows wait for a manual check."
+msgstr ""
+"默认关闭。只有在零消耗的咖啡工坊行完成设定工作且后面还有已启用的队列项时，才点击一次已验证的跳过按钮离开领奖页；否则保留奖励，后续队列等待人工核对。"
+
+msgid ""
+"Off by default. Only after a Red Vine row failed on a verified failure page "
+"without a claimed reward and another enabled row follows, click the left "
+"Exit button once; ambiguous or unchanged pages keep the reward and stop "
+"without retrying."
+msgstr ""
+"默认关闭。只有在红藤卡牌行失败并停在已核实的失败页、未领取奖励且后面还有已启用的队列项时，才点击一次左侧退出按钮；页面不明确或未变化时保留奖励并停止，不重试。"
+
+msgid "Selected Named Profile"
+msgstr "命名方案"
+
+msgid "Optional saved named profile to run instead of Plan A/B."
+msgstr "可选的已保存命名方案；留空时按方案 A/B 运行。"
+
+msgid ""
+"Off by default. When off, a profile only runs steps that can be forced to "
+"consume nothing; Resuming never turns it on."
+msgstr "默认关闭。关闭时方案只运行可强制零消耗的步骤；恢复中断也不会重新开启消费。"
+
+msgid ""
+"Saved named profile snapshots. Edit them through Save/Apply actions or "
+"export/import."
+msgstr "已保存的命名方案快照；通过保存/应用操作或导出导入编辑。"

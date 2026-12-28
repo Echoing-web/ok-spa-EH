@@ -12,6 +12,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
+    QInputDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -730,9 +731,19 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_zh="可填 1–7 表示周一至周日，用英文逗号分隔，留空表示每天。",
                 tip_en="Optional comma-separated weekdays 1–7 (Monday–Sunday); empty runs every day.",
             ),
+            _field(
+                "Selected Named Profile", "命名方案", "Named profile", kind="text",
+                tip_zh="填写要执行的已保存命名方案，留空则按方案 A 或 B 执行。",
+                tip_en="Name of a saved profile to run instead of Plan A or B; empty uses the legacy plan.",
+            ),
+            _field(
+                "Allow Task Spending", "允许消耗资源", "Allow task spending", kind="bool",
+                tip_zh="关闭时方案只运行可强制零消耗的步骤，恢复中断也绝不重新授权消耗。",
+                tip_en="When off, only steps that can be forced to consume nothing run, and resuming never grants spending.",
+            ),
         ),
-        "note_zh": "支持 estate、daily、training，redvine 或 coffee 只能放在最后。",
-        "note_en": "Use estate, daily or training, optionally ending with redvine or coffee.",
+        "note_zh": "支持 estate、daily、training，redvine 或 coffee 只能放在最后；命名方案与日常队列可保存、应用并导出导入。",
+        "note_en": "Use estate, daily or training, optionally ending with redvine or coffee; named profiles and the daily queue can be saved, applied and exported.",
     },
     "AutoSkipStoryTask": {
         "summary_zh": "自动推进剧情对话；开启「跳过剧情」后改为跳过已遇到的剧情。",
@@ -956,8 +967,23 @@ class CompactTaskSettings(QWidget):
             self.import_button.setObjectName("profileImport")
             self.import_button.setText(_tr("导入方案…", "Import profiles…"))
             self.import_button.clicked.connect(self._import_profiles)
+            self.save_profile_button = Button(parent=self)
+            self.save_profile_button.setObjectName("profileSaveNamed")
+            self.save_profile_button.setText(_tr("保存命名方案…", "Save named profile…"))
+            self.save_profile_button.clicked.connect(self._save_named_profile)
+            self.apply_profile_button = Button(parent=self)
+            self.apply_profile_button.setObjectName("profileApplyNamed")
+            self.apply_profile_button.setText(_tr("应用命名方案…", "Apply named profile…"))
+            self.apply_profile_button.clicked.connect(self._apply_named_profile)
+            self.delete_profile_button = Button(parent=self)
+            self.delete_profile_button.setObjectName("profileDeleteNamed")
+            self.delete_profile_button.setText(_tr("删除命名方案…", "Delete named profile…"))
+            self.delete_profile_button.clicked.connect(self._delete_named_profile)
             transfer_layout.addWidget(self.export_button)
             transfer_layout.addWidget(self.import_button)
+            transfer_layout.addWidget(self.save_profile_button)
+            transfer_layout.addWidget(self.apply_profile_button)
+            transfer_layout.addWidget(self.delete_profile_button)
             root.addWidget(transfer)
         root.addStretch(1)
 
@@ -1002,6 +1028,90 @@ class CompactTaskSettings(QWidget):
             self._task.apply_import(text)
         except Exception as exc:
             QMessageBox.warning(self, _tr("导入失败", "Import failed"), str(exc))
+            return
+        self.update_config()
+        self.value_changed.emit()
+
+    def _save_named_profile(self):
+        name, accepted = QInputDialog.getText(
+            self, _tr("保存命名方案", "Save named profile"),
+            _tr("方案名称（1–32 字）：", "Profile name (1-32 characters):"),
+        )
+        if not accepted or not str(name).strip():
+            return
+        from src.task_profiles import ProfileError
+
+        legacy = self._task.config.get("Selected Profile", "A")
+        plan_text = self._task.config.get("Plan " + str(legacy), "estate")
+        try:
+            try:
+                self._task.save_named_profile(name, plan_text=plan_text)
+            except ProfileError as exc:
+                if "already exists" not in str(exc):
+                    raise
+                if QMessageBox.question(
+                    self, _tr("覆盖命名方案", "Overwrite named profile"),
+                    _tr("同名方案已存在，是否覆盖？", "A profile with this name exists. Overwrite it?"),
+                ) != QMessageBox.StandardButton.Yes:
+                    return
+                self._task.save_named_profile(name, plan_text=plan_text, overwrite=True)
+        except Exception as exc:
+            QMessageBox.warning(self, _tr("保存失败", "Save failed"), str(exc))
+            return
+        self.update_config()
+        self.value_changed.emit()
+
+    def _apply_named_profile(self):
+        try:
+            names = self._task.named_profile_names()
+        except Exception as exc:
+            QMessageBox.warning(self, _tr("读取方案失败", "Load profiles failed"), str(exc))
+            return
+        if not names:
+            QMessageBox.information(
+                self, _tr("应用命名方案", "Apply named profile"),
+                _tr("还没有已保存的命名方案。", "No saved named profiles yet."),
+            )
+            return
+        selected = self._task.config.get("Selected Named Profile", "")
+        index = names.index(selected) if selected in names else 0
+        name, accepted = QInputDialog.getItem(
+            self, _tr("应用命名方案", "Apply named profile"),
+            _tr("选择方案：", "Choose a profile:"), names, index, False,
+        )
+        if not accepted or not name:
+            return
+        try:
+            self._task.apply_named_profile(name)
+        except Exception as exc:
+            QMessageBox.warning(self, _tr("应用失败", "Apply failed"), str(exc))
+            return
+        self.update_config()
+        self.value_changed.emit()
+
+    def _delete_named_profile(self):
+        try:
+            names = self._task.named_profile_names()
+        except Exception as exc:
+            QMessageBox.warning(self, _tr("读取方案失败", "Load profiles failed"), str(exc))
+            return
+        if not names:
+            return
+        name, accepted = QInputDialog.getItem(
+            self, _tr("删除命名方案", "Delete named profile"),
+            _tr("选择要删除的方案：", "Choose a profile to delete:"), names, 0, False,
+        )
+        if not accepted or not name:
+            return
+        if QMessageBox.question(
+            self, _tr("删除命名方案", "Delete named profile"),
+            _tr(f"删除方案「{name}」？", f"Delete profile “{name}”?"),
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self._task.delete_named_profile(name)
+        except Exception as exc:
+            QMessageBox.warning(self, _tr("删除失败", "Delete failed"), str(exc))
             return
         self.update_config()
         self.value_changed.emit()

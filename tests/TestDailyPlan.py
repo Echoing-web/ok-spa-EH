@@ -356,6 +356,7 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
             ORDER_KEY: order, VERSION_KEY: 1, "Read Only (No Claim)": False,
             "Claim Mail Rewards": True, "Claim Sign-in Rewards": True,
             "Run Auto Training": True,
+            "Allow Task Spending": True,
         })
         from src.training import TrainingReport
         task._run_training = Mock(return_value=(TrainingReport(
@@ -1010,7 +1011,7 @@ class TestDailyTasksPage(unittest.TestCase):
                 assert 'City Estate' not in page.detail_description.text()
                 assert page.count_label.text() == '5 of 15 on'
                 combo_texts = [page.add_combo.itemText(i) for i in range(page.add_combo.count())]
-                assert combo_texts == ['Choose a step or task to add…', 'Coffee Workshop', 'Auto Training', 'City Estate Income'], combo_texts
+                assert combo_texts == ['Choose a step or task to add…', 'Coffee Workshop', 'Coffee Idle Cleanup', 'Auto Training', 'Redvine Card Game', 'Hilbert Hotel', 'Auto Bounty', 'Auto Street Hunt', 'City Estate Income'], combo_texts
                 page._row_widgets['builtin:training'].switch.click()
                 app.processEvents()
                 assert task.config[DAILY_STEPS[0].config_key] is True

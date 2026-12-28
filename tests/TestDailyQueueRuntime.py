@@ -444,6 +444,7 @@ class TestQueueRuntime(unittest.TestCase):
             returned_home=False, outcome="not_applicable",
             report="No training dungeon selected.", reasons={"training": "No dungeon."},
         )
+        host.config["Allow Task Spending"] = True
         host._run_plan_group = Mock(side_effect=[
             unavailable, good("daily_rewards", ["roam"]),
         ])

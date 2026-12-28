@@ -4982,3 +4982,77 @@ msgstr "Key sent for the resolve prompt (default: space)."
 
 msgid "Key sent for the dodge prompt (default: shift)."
 msgstr "Key sent for the dodge prompt (default: shift)."
+
+msgid "Daily Task Queue"
+msgstr "Daily Task Queue"
+
+msgid "Daily Task Queue Version"
+msgstr "Daily Task Queue Version"
+
+msgid "Allow Task Spending"
+msgstr "Allow Task Spending"
+
+msgid "Skip Coffee Reward on Handoff"
+msgstr "Skip Coffee Reward on Handoff"
+
+msgid "Abandon Red Vine Loss Reward on Handoff"
+msgstr "Abandon Red Vine Loss Reward on Handoff"
+
+msgid "Internal ordered daily queue rows. Edit them on the Daily Tasks page."
+msgstr "Internal ordered daily queue rows. Edit them on the Daily Tasks page."
+
+msgid "Internal version marker for the daily task queue."
+msgstr "Internal version marker for the daily task queue."
+
+msgid ""
+"Off by default. When off, queue rows either force their task's spending "
+"switches off for that run or are skipped without input; resuming an "
+"interrupted pass never turns it on. Set it on the Daily Tasks page before "
+"starting a spending pass."
+msgstr ""
+"Off by default. When off, queue rows either force their task's spending "
+"switches off for that run or are skipped without input; resuming an "
+"interrupted pass never turns it on. Set it on the Daily Tasks page before "
+"starting a spending pass."
+
+msgid ""
+"Off by default. After a cost-free Coffee Workshop row finishes its "
+"configured work and another enabled row follows, click the verified Skip "
+"button once to leave the reward page; otherwise the reward is preserved and "
+"later rows wait for a manual check."
+msgstr ""
+"Off by default. After a cost-free Coffee Workshop row finishes its "
+"configured work and another enabled row follows, click the verified Skip "
+"button once to leave the reward page; otherwise the reward is preserved and "
+"later rows wait for a manual check."
+
+msgid ""
+"Off by default. Only after a Red Vine row failed on a verified failure page "
+"without a claimed reward and another enabled row follows, click the left "
+"Exit button once; ambiguous or unchanged pages keep the reward and stop "
+"without retrying."
+msgstr ""
+"Off by default. Only after a Red Vine row failed on a verified failure page "
+"without a claimed reward and another enabled row follows, click the left "
+"Exit button once; ambiguous or unchanged pages keep the reward and stop "
+"without retrying."
+
+msgid "Selected Named Profile"
+msgstr "Selected Named Profile"
+
+msgid "Optional saved named profile to run instead of Plan A/B."
+msgstr "Optional saved named profile to run instead of Plan A/B."
+
+msgid ""
+"Off by default. When off, a profile only runs steps that can be forced to "
+"consume nothing; Resuming never turns it on."
+msgstr ""
+"Off by default. When off, a profile only runs steps that can be forced to "
+"consume nothing; Resuming never turns it on."
+
+msgid ""
+"Saved named profile snapshots. Edit them through Save/Apply actions or "
+"export/import."
+msgstr ""
+"Saved named profile snapshots. Edit them through Save/Apply actions or "
+"export/import."

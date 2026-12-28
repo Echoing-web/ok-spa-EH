@@ -58,6 +58,14 @@ class AutoBountyTask(ForegroundGuard, MyBaseTask):
         self.last_result = None
         self.last_error = None
 
+    def _publish_result(self, message):
+        setter = getattr(self, "info_set", None)
+        if callable(setter):
+            try:
+                setter("Task Result", message)
+            except Exception:
+                pass
+
     def run(self):
         self.last_result = None
         self.last_error = None
@@ -67,18 +75,24 @@ class AutoBountyTask(ForegroundGuard, MyBaseTask):
             runner = BountyRunner(navigator)
             result = runner.run()
             self.last_result = result
-            self.log_info(
-                f"Auto Bounty: {result.reason}; completed {len(result.completed)}."
-            )
+            message = f"Auto Bounty: {result.reason}; completed {len(result.completed)}."
+            self.log_info(message)
             for title in result.completed:
                 self.log_info(f"Completed bounty: {title}")
+            self._publish_result(message)
+            return True
         except Exception as error:
             self.last_error = str(error)
             if "停止" in str(error):
-                self.log_info(f"Auto Bounty stopped: {error}")
+                message = f"Auto Bounty stopped: {error}"
+                self.log_info(message)
+                self._publish_result(message)
             else:
-                logger.warning(f"Auto Bounty failed: {error}")
-                self.log_error(f"Auto Bounty failed: {error}")
+                message = f"Auto Bounty failed: {error}"
+                logger.warning(message)
+                self.log_error(message)
+                self._publish_result(message)
+            return False
 
 
 __all__ = ["AutoBountyTask"]

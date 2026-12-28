@@ -28,8 +28,13 @@ from src.daily_plan import (
     migrate_plan, step_reason_key, step_state_key, upgrade_order, validate_order,
 )
 from src.daily_rewards import DailyRewardsRunner, TaskRewardsSession, confirm_world, report_text
-from src.daily_queue import load_rows, state_key
+from src.daily_queue import QUEUE_KEY, QUEUE_VERSION_KEY, load_rows, state_key
 from src.daily_queue_runtime import ConfigOverrides, DISABLED_REASON, QueueRuntime
+from src.queue_journal import QueueJournal, QueueJournalError
+from src.queue_policy import (
+    ALLOW_SPENDING_KEY, QUEUE_OPTION_DEFAULTS, SKIP_COFFEE_REWARD_KEY,
+    SKIP_RED_VINE_LOSS_KEY, option_enabled,
+)
 from src.diagnostic_log import record_diagnostic
 from src.event_log import record_event
 from src.game_close import (
@@ -129,6 +134,9 @@ class AutoDailyTask(AutoEstateTask):
         self.default_config.update({
             CLOSE_AFTER_DAILY_KEY: False,
             FORCE_CLOSE_AFTER_TIMEOUT_KEY: False,
+            QUEUE_KEY: [],
+            QUEUE_VERSION_KEY: 0,
+            **QUEUE_OPTION_DEFAULTS,
         })
         training_options.configure(self)
         training_queue.configure(self)
@@ -227,6 +235,20 @@ class AutoDailyTask(AutoEstateTask):
                                            "open, terminate only that single leased game "
                                            "process. Never acts while a dialog is present. "
                                            "Off by default.",
+            QUEUE_KEY: "Internal ordered daily queue rows. Edit them on the Daily Tasks page.",
+            QUEUE_VERSION_KEY: "Internal version marker for the daily task queue.",
+            ALLOW_SPENDING_KEY: "Off by default. When off, queue rows either force their task's "
+                                "spending switches off for that run or are skipped without input; "
+                                "resuming an interrupted pass never turns it on. Set it on the "
+                                "Daily Tasks page before starting a spending pass.",
+            SKIP_COFFEE_REWARD_KEY: "Off by default. After a cost-free Coffee Workshop row finishes "
+                                    "its configured work and another enabled row follows, click the "
+                                    "verified Skip button once to leave the reward page; otherwise "
+                                    "the reward is preserved and later rows wait for a manual check.",
+            SKIP_RED_VINE_LOSS_KEY: "Off by default. Only after a Red Vine row failed on a verified "
+                                    "failure page without a claimed reward and another enabled row "
+                                    "follows, click the left Exit button once; ambiguous or "
+                                    "unchanged pages keep the reward and stop without retrying.",
         })
         # Plan-internal fields stay hidden in task settings. The task itself is
         # kept in the executor for scheduling but is not shown as a manual card.
@@ -238,7 +260,7 @@ class AutoDailyTask(AutoEstateTask):
             key: {"hidden": True}
             for key in (
                 LEGACY_MASTER_KEY, "Run City Estate Income", ORDER_KEY, VERSION_KEY,
-                ACTIVITY_CONFIG_KEY,
+                ACTIVITY_CONFIG_KEY, QUEUE_KEY, QUEUE_VERSION_KEY,
             )
         })
         self.config_type.update({
@@ -329,9 +351,16 @@ class AutoDailyTask(AutoEstateTask):
             if gift_rules.normalize_config(probe) is None:
                 return f"{key} is invalid."
             return None
-        if key in {*STEP_CONFIG_KEYS, LEGACY_MASTER_KEY, ACTIVITY_CONFIG_KEY}:
+        if key in {*STEP_CONFIG_KEYS, LEGACY_MASTER_KEY, ACTIVITY_CONFIG_KEY,
+                   ALLOW_SPENDING_KEY, SKIP_COFFEE_REWARD_KEY, SKIP_RED_VINE_LOSS_KEY}:
             if not isinstance(value, bool):
                 return f"{key} must be true or false."
+            return None
+        if key == QUEUE_KEY:
+            return None if isinstance(value, list) else "Daily Task Queue must be a list."
+        if key == QUEUE_VERSION_KEY:
+            if isinstance(value, bool) or not isinstance(value, int):
+                return "Daily Task Queue Version must be an integer."
             return None
         if key == VERSION_KEY:
             if isinstance(value, bool) or not isinstance(value, int):
@@ -628,10 +657,12 @@ class AutoDailyTask(AutoEstateTask):
             # An enabled queue row is authoritative for this run.  The old
             # runner still checks legacy switches; present a read-only view
             # rather than mutating (and possibly persisting) user settings.
-            effective = ConfigOverrides(self.config, {
+            overrides = {
                 "Read Only (No Claim)": False,
                 "Enable Partner Gifts": True,
-            })
+            }
+            overrides.update(getattr(self, "_queue_row_overrides", {}) or {})
+            effective = ConfigOverrides(self.config, overrides)
             return GiftRunner(TaskRewardsSession(self)).run(effective)
         if kind == "training":
             report, result = self._run_training()
@@ -678,19 +709,49 @@ class AutoDailyTask(AutoEstateTask):
     # ------------------------------------------------------------------
     # Queue-driven run: ordered rows with fail-closed recovery between them.
     # ------------------------------------------------------------------
-    def _queue_leave_page(self, target):
-        """One recovery attempt after a borrowed manual task has run.
+    def _queue_journal(self):
+        injected = getattr(self, "_queue_journal_override", None)
+        if injected is not None:
+            return injected
+        config_file = getattr(self.config, "config_file", None)
+        if config_file:
+            return QueueJournal(Path(config_file).parent / "recovery" / "daily_queue_state.json")
+        return QueueJournal(None)
 
-        This is the single seam tests replace with an offline result.  The
-        production implementations use only verified, fail-closed navigation:
-        coffee gets its own receipt/menu exit; the other allow-listed tasks
-        return through the shared world/menu navigation.
+    def queue_recovery_state(self):
+        """Return ``(state, error)`` of the durable daily-queue progress journal."""
+        return self._queue_journal().load()
+
+    def queue_has_unresolved_item(self) -> bool:
+        state, error = self.queue_recovery_state()
+        return bool(error or QueueJournal.active_unresolved(state))
+
+    def has_pending_queue_progress(self) -> bool:
+        state, error = self.queue_recovery_state()
+        return bool(state or error)
+
+    def confirm_and_skip_current(self) -> bool:
+        """Archive the row awaiting a human check and resume from the next row."""
+        from src.pending_charges import default_ledger
+
+        if default_ledger().snapshot().blocked:
+            raise QueueJournalError(
+                "Resolve pending charge records before skipping the current queue item."
+            )
+        _, skipped = self._queue_journal().confirm_and_skip_current()
+        return bool(skipped)
+
+    def _queue_leave_page(self, target):
+        """One bounded recovery attempt after a borrowed manual task has run.
+
+        This is the single seam tests replace with an offline result.  Handoff
+        facts (spending/handoff authorization, confirmed child outcome, later
+        rows) travel in ``_queue_handoff_context`` while the runtime calls it.
         """
-        if target == "AutoCoffeeTask":
-            from src.coffee.navigation import leave_workshop
-            return leave_workshop(self)
-        from src.daily_navigation import return_home
-        return return_home(task=self)
+        from src.daily_queue_exit import leave_after_row
+
+        context = getattr(self, "_queue_handoff_context", None)
+        return leave_after_row(self, target, context)
 
     @staticmethod
     def _queue_label(record):
@@ -707,10 +768,89 @@ class AutoDailyTask(AutoEstateTask):
         # queue version; load_rows only reads queue state from here on.
         migrate_plan(self.config)
         rows, queue_error = load_rows(self.config)
-        outcome = QueueRuntime(self).run(rows) if not queue_error else None
+        journal = self._queue_journal()
+        journal_state, journal_error = journal.load()
+        resume = False
+        resumed_from = ""
+        effective_allow = option_enabled(self.config, ALLOW_SPENDING_KEY)
+        effective_skip_coffee = option_enabled(self.config, SKIP_COFFEE_REWARD_KEY)
+        effective_skip_vine = option_enabled(self.config, SKIP_RED_VINE_LOSS_KEY)
+        if not queue_error and journal_error:
+            queue_error = journal_error
+        elif not queue_error and journal_state is not None:
+            if QueueJournal.active_unresolved(journal_state):
+                active = journal_state.get("active") or (journal_state.get("pending") or [""])[0]
+                reason = journal_state.get("reason", "")
+                detail = f" at {active}" if active else ""
+                if reason:
+                    detail += f" ({reason})"
+                queue_error = (
+                    "The previous daily queue pass stopped with an unresolved item"
+                    f"{detail}. Confirm the game screen and pending charge ledger, then use "
+                    "Confirm and Skip Current in the Daily Tasks page before running again."
+                )
+            else:
+                from src.pending_charges import default_ledger
+
+                if default_ledger().snapshot().blocked:
+                    queue_error = (
+                        "Resolve pending charge records before resuming the unfinished daily queue."
+                    )
+                else:
+                    resume_rows = journal.resume_rows(journal_state)
+                    if not resume_rows:
+                        journal.clear()
+                        journal_state = None
+                    else:
+                        rows = resume_rows
+                        resume = True
+                        resumed_from = str(journal_state.get("active") or "")
+                        effective_allow = False
+                        effective_skip_coffee = False
+                        effective_skip_vine = False
+        elif not queue_error and effective_allow:
+            from src.pending_charges import default_ledger
+
+            if default_ledger().snapshot().blocked:
+                queue_error = (
+                    "Resolve pending charge records before starting a queue pass with spending allowed."
+                )
+        if not queue_error and not resume:
+            try:
+                journal_state = journal.begin(
+                    rows,
+                    allow_spending=effective_allow,
+                    skip_coffee_reward=effective_skip_coffee,
+                    skip_red_vine_loss=effective_skip_vine,
+                )
+            except QueueJournalError as exc:
+                queue_error = str(exc)
+        outcome = None
+        if not queue_error:
+            outcome = QueueRuntime(
+                self,
+                allow_spending=effective_allow,
+                skip_coffee_reward=effective_skip_coffee,
+                skip_red_vine_loss=effective_skip_vine,
+            ).run(rows)
+            if journal_state is not None:
+                try:
+                    journal.record_run(
+                        journal_state,
+                        outcome.records,
+                        cancelled=outcome.cancelled,
+                        cleanup_failed=outcome.cleanup_failed,
+                        cleanup_reason=outcome.cleanup_reason,
+                    )
+                except QueueJournalError as exc:
+                    queue_error = str(exc)
         results = list(outcome.results) if outcome is not None else []
         records = list(outcome.records) if outcome is not None else []
         notices = list(outcome.notices) if outcome is not None else []
+        if resume:
+            notices.append("Resumed the unfinished daily queue from the next pending row with spending and reward skipping off.")
+            if resumed_from:
+                notices.append(f"Resumed after interrupted row: {resumed_from}.")
         cancelled = bool(outcome.cancelled) if outcome is not None else False
         if not cancelled and task_is_disabled(self):
             cancelled = True
