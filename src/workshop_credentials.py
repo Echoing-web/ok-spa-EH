@@ -15,7 +15,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from src.workshop_client import normalize_origin
+from src.workshop_origin import normalize_origin
 
 
 class TokenStoreError(ValueError):
