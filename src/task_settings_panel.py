@@ -242,7 +242,7 @@ _HOTEL_MAX_ROOMS_OPTIONS = (
 
 
 TASK_SETTINGS: dict[str, dict] = {
-    # Auto Battle exposes only its five sub-feature switches on the Tasks page.
+    # Auto Battle exposes only its on/off switches on the Tasks page.
     # Tuning options stay in default_config for compatibility and internal use,
     # without surfacing every raw setting through the generic ConfigForm fallback.
     "AutoBattleTask": {
@@ -273,6 +273,11 @@ TASK_SETTINGS: dict[str, dict] = {
                 "Auto Ultimate", "自动释放 Q 终结技", "Auto Q-ultimate", kind="bool", widget="switch",
                 tip_zh="连续两帧确认 Q 终结技就绪后自动按终结技键。",
                 tip_en="Presses the ultimate key after the Q icon is ready on two consecutive frames.",
+            ),
+            _field(
+                "Prompt Notifications", "提示响应通知", "Prompt notifications", kind="bool", widget="switch",
+                tip_zh="自动化解或自动闪避响应提示时发送系统通知；关闭后仅写入日志。",
+                tip_en="Sends a system notification when Auto Resolve or Auto Dodge answers a prompt; off only writes the response to the log.",
             ),
         ),
         "note_zh": "",

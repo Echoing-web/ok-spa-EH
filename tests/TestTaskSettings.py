@@ -25,15 +25,16 @@ class TestTaskSettingsPanel(unittest.TestCase):
             public_keys = {key for key in task.default_config if not key.startswith('_')}
             panel_keys = {field['key'] for field in schema['fields']}
             if name == 'AutoBattleTask':
-                # Auto Battle exposes its five on/off switches; tuning options
+                # Auto Battle exposes its six on/off switches; tuning options
                 # stay internal and configurable.
                 self.assertEqual(
                     panel_keys, {'Auto Lock', 'Auto Resolve', 'Auto Dodge',
-                                 'Auto Skill', 'Auto Ultimate'})
+                                 'Auto Skill', 'Auto Ultimate',
+                                 'Prompt Notifications'})
                 self.assertEqual(
                     [field['key'] for field in schema['fields']],
                     ['Auto Lock', 'Auto Resolve', 'Auto Dodge',
-                     'Auto Skill', 'Auto Ultimate'])
+                     'Auto Skill', 'Auto Ultimate', 'Prompt Notifications'])
                 self.assertTrue(
                     all(field['kind'] == 'bool' and field.get('widget') == 'switch'
                         for field in schema['fields']))
@@ -285,12 +286,13 @@ class TestTaskSettingsPanel(unittest.TestCase):
                     panel.update_config()
                     task.config.reset_to_default()
 
-            # Auto Battle's settings tab exposes its five feature switches,
+            # Auto Battle's settings tab exposes its six feature switches,
             # drawn with the same kit Switch as the standard trigger enable
             # control in the task header. Tuning rows stay hidden.
             battle = make_task('AutoBattleTask', {
                 'Auto Lock': True, 'Auto Resolve': True, 'Auto Dodge': True,
                 'Auto Skill': True, 'Auto Ultimate': True,
+                'Prompt Notifications': True,
                 'Dodge Key': 'shift',
             })
             enable_calls = []
@@ -316,8 +318,10 @@ class TestTaskSettingsPanel(unittest.TestCase):
             assert detail.form is None
             from ok.ui.qt.kit.switch import Switch
             assert list(panel.controls) == [
-                'Auto Lock', 'Auto Resolve', 'Auto Dodge', 'Auto Skill', 'Auto Ultimate']
-            for key in ('Auto Lock', 'Auto Resolve', 'Auto Dodge', 'Auto Skill', 'Auto Ultimate'):
+                'Auto Lock', 'Auto Resolve', 'Auto Dodge', 'Auto Skill', 'Auto Ultimate',
+                'Prompt Notifications']
+            for key in ('Auto Lock', 'Auto Resolve', 'Auto Dodge', 'Auto Skill',
+                        'Auto Ultimate', 'Prompt Notifications'):
                 assert type(panel.controls[key]) is Switch, (key, type(panel.controls[key]))
                 assert panel.controls[key].isChecked() is True
                 assert panel.controls[key].parent() is panel
@@ -326,14 +330,17 @@ class TestTaskSettingsPanel(unittest.TestCase):
             assert panel.findChild(QLabel, 'taskSetting_auto_dodgeLabel').text() == '自动闪避'
             assert panel.findChild(QLabel, 'taskSetting_auto_skillLabel').text() == '自动释放 E 技能'
             assert panel.findChild(QLabel, 'taskSetting_auto_ultimateLabel').text() == '自动释放 Q 终结技'
+            assert panel.findChild(QLabel, 'taskSetting_prompt_notificationsLabel').text() == '提示响应通知'
             cues = panel.findChildren(HelpCue)
-            assert len(cues) == 5
+            assert len(cues) == 6
             assert {cue.objectName(): cue.toolTip() for cue in cues} == {
                 'taskSetting_auto_lockHelp': '进入新战斗时自动锁定敌人。',
                 'taskSetting_auto_resolveHelp': '出现化解提示时自动按空格。',
                 'taskSetting_auto_dodgeHelp': '出现闪避提示时自动按闪避键。',
                 'taskSetting_auto_skillHelp': '连续两帧确认 E 技能就绪后自动按技能键。',
                 'taskSetting_auto_ultimateHelp': '连续两帧确认 Q 终结技就绪后自动按终结技键。',
+                'taskSetting_prompt_notificationsHelp':
+                    '自动化解或自动闪避响应提示时发送系统通知；关闭后仅写入日志。',
             }
             assert panel.note_label.isHidden()
             assert detail.description_label.text() == TASK_SETTINGS['AutoBattleTask']['summary_zh']
@@ -350,6 +357,7 @@ class TestTaskSettingsPanel(unittest.TestCase):
                 panel.controls['Auto Dodge'],
                 panel.controls['Auto Skill'],
                 panel.controls['Auto Ultimate'],
+                panel.controls['Prompt Notifications'],
             ], visible_switches
             controller = app._ok_spa_hover_help
             assert controller._resolve(detail.title_label) is None
@@ -366,14 +374,19 @@ class TestTaskSettingsPanel(unittest.TestCase):
             assert battle.config['Auto Dodge'] is False
             assert len(value_changes) == 3
             assert battle.config['Dodge Key'] == 'shift'
+            panel.controls['Prompt Notifications'].setChecked(False)
+            assert battle.config['Prompt Notifications'] is False
+            assert len(value_changes) == 4
             panel.update_config()
             assert panel.controls['Auto Lock'].isChecked() is False
             panel.controls['Auto Lock'].setChecked(True)
             assert battle.config['Auto Lock'] is True
             panel.controls['Auto Resolve'].setChecked(True)
             panel.controls['Auto Dodge'].setChecked(True)
+            panel.controls['Prompt Notifications'].setChecked(True)
             assert battle.config['Auto Resolve'] is True
             assert battle.config['Auto Dodge'] is True
+            assert battle.config['Prompt Notifications'] is True
             panel.value_changed.disconnect()
             detail.trigger_switch.setChecked(True)
             import time

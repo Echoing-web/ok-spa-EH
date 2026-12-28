@@ -2908,6 +2908,14 @@ msgstr "终结技按键时长（秒）"
 msgid "Ultimate Cooldown (s)"
 msgstr "终结技冷却（秒）"
 
+msgid "Prompt Notifications"
+msgstr "提示响应通知"
+
+msgid ""
+"Send a notification when Auto Resolve or Auto Dodge answers a prompt. Off: "
+"only write the response to the log."
+msgstr "自动化解或自动闪避响应提示时发送系统通知；关闭后仅写入日志。"
+
 msgid ""
 "Press Skill Key when the E skill icon is confirmed ready for two fresh "
 "combat frames and has been dark again since the last press. Off: use the "
@@ -5244,3 +5252,37 @@ msgstr "{name}：{reason}"
 
 msgid "已自动更新 {names}，重启后生效。"
 msgstr "已自动更新 {names}，重启后生效。"
+
+msgid "Axis"
+msgstr "打轴"
+
+msgid "提醒打轴"
+msgstr "提醒打轴"
+
+msgid "自动打轴"
+msgstr "自动打轴"
+
+msgid ""
+"Uses the axis selected on the Axis page in one of two modes. 提醒打轴 (Reminder,"
+" default) shows the next step and following steps in combat and advances "
+"only when you press the shown keys; it never sends input. 自动打轴 (Auto) drives"
+" the axis with foreground input after the team and skill state are "
+"confirmed, turns off conflicting Auto Battle, and releases every held "
+"control whenever state is unknown or unsafe. Off by default."
+msgstr ""
+"按「打轴」页当前选中的轴，用两种模式之一运行。提醒打轴（默认）在战斗中以提示条显示下一步和后续步骤，只在你按下对应按键时前进，从不发送输入。自动打轴在确认队伍与技能状态后由程序以前台输入发键，开启时关闭同时抢占输入的自动战斗；状态看不清、队伍不符、失去前台、暂停或你占用输入时立即停手并松开按住的键。默认关闭。"
+
+msgid ""
+"First pick or create an axis on the left Axis page, then choose Mode in the "
+"task settings: 提醒打轴 is the read-only manual strip, 自动打轴 sends the keys for "
+"you. In reminder mode just press the keys shown on the strip. In auto mode "
+"automatic combat is turned off on enable; pausing, stopping, losing focus or"
+" touching the keyboard/mouse stops input and releases held buttons."
+msgstr ""
+"先在左侧「打轴」页选择或创建一套轴，再到任务设置里选择「模式」：提醒打轴是只读提示条，按提示按键即可推进进度；自动打轴会替你发键。自动打轴开启时会关闭冲突的自动战斗；暂停、停止、失去焦点或你动键鼠时都会停止发键并松开按住的键。"
+
+msgid "提醒打轴：只读提示条，只跟随你按下的键推进，不发送输入；自动打轴：确认队伍和技能状态后由程序发键，开启时关闭冲突的自动战斗。"
+msgstr "提醒打轴：只读提示条，只跟随你按下的键推进，不发送输入；自动打轴：确认队伍和技能状态后由程序发键，开启时关闭冲突的自动战斗。"
+
+msgid "Mode must be 提醒打轴 or 自动打轴."
+msgstr "模式必须是 提醒打轴 或 自动打轴。"

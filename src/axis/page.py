@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QCompleter, QDoubleSpinBox, QGridLayout, QHBoxLayout,
@@ -29,6 +29,37 @@ from .overlay import avatar
 SECTIONS = (('opening', '启动', 'Opening'), ('loop', '循环', 'Loop'))
 SAMPLE = advice.SAMPLE
 BLANK = '新的轴'
+
+
+class TeamNameEdit(QLineEdit):
+    """队伍输入框：单击或空框获得焦点时展开整份角色预设，输入后按关键词筛选。"""
+
+    def _show_all_roles(self):
+        completer = self.completer()
+        if completer is None:
+            return
+        completer.setCompletionPrefix('')
+        completer.complete()
+
+    def _deferred_show_all(self):
+        # 等这次鼠标/焦点事件处理完再弹，否则弹窗会被随后的点击动作关掉。
+        QTimer.singleShot(0, self._show_all_roles)
+
+    def mousePressEvent(self, event):  # noqa: N802 - Qt override
+        super().mousePressEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._deferred_show_all()
+
+    def focusInEvent(self, event):  # noqa: N802 - Qt override
+        super().focusInEvent(event)
+        if event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason):
+            self._deferred_show_all()
+
+    def keyPressEvent(self, event):  # noqa: N802 - Qt override
+        if event.key() == Qt.Key.Key_Down and not self.completer().popup().isVisible():
+            self._show_all_roles()
+            return
+        super().keyPressEvent(event)
 
 
 class AxisPage(CustomTab):
@@ -146,7 +177,7 @@ class AxisPage(CustomTab):
         self.team_avatars = []
         known_names = [info['name'] for info in roster.ROLES.values()]
         for i in range(model.TEAM_LIMIT):
-            edit = QLineEdit(self.editor)
+            edit = TeamNameEdit(self.editor)
             edit.setMaxLength(model.TEAM_NAME_LIMIT)
             edit.setPlaceholderText(_tr(f'{i + 1} 号位（空）', f'Slot {i + 1} (empty)'))
             completer = QCompleter(known_names, edit)

@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 
-from src.axis import overlay, resources, roster
+from src.axis import overlay, resources, roster, team_wheel
 from src.axis.profiles import crop_portrait
 
 IMAGES = Path(__file__).resolve().parent / 'images'
@@ -147,6 +148,16 @@ class TestAxisRoster(unittest.TestCase):
         reading = roster.read_enhanced_team(dodge)
         self.assertIsNone(reading.members[0])
         self.assertEqual(reading.members[1:], ('阿芙', '汀思黎', '法索'))
+        # Even when none of the four wheel templates matched, the portrait
+        # fallback still recognizes the roster characters and clears the
+        # all-unrecognized wheel problem.
+        none_matched = team_wheel.TeamReading(
+            members=(None, None, None, None), active=1,
+            problem='战斗画面里认出了队伍轮盘，但认不出上面的角色，确认不了游戏里当前的队伍，先别照着按')
+        with patch.object(team_wheel, 'read_team', return_value=none_matched):
+            enhanced = roster.read_enhanced_team(compact)
+        self.assertEqual(enhanced.problem, '')
+        self.assertEqual(enhanced.members, ('库拉蒂', '馨西亚二世', '汀思黎', '灰姑娘'))
         # Blank/noisy crops and invalid input fail closed.
         self.assertIsNone(roster.portrait_hint(np.zeros((43, 42, 3), np.uint8)))
         self.assertIsNone(roster.portrait_hint(np.full((43, 42, 3), 255, np.uint8)))

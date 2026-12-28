@@ -8,8 +8,8 @@ from src.manual_flow import ManualFlowRunner
 from src.newspaper_rules import (
     BOARD_STATES, CANDIDATE_CARD, CLOSE_X, DRAG_DURATION, DRAG_SETTLE,
     MENU_NEXT_PAGE, MODAL_STATES, OVERLAY_DISMISS, STRATEGY_AUTO,
-    NewspaperReading, classify_rows, normalize_strategy, parse_candidates,
-    plan_drag, slot_sequence,
+    NewspaperReading, classify_rows, normalize_strategy, normalize_text,
+    parse_candidates, plan_drag, slot_sequence,
 )
 
 NEWSPAPER_TASK_NAME = "AutoNewspaperTask"
@@ -212,6 +212,18 @@ class NewspaperRunner(ManualFlowRunner):
             ],
         }
 
+    @staticmethod
+    def _candidate_texts(reading):
+        return tuple(normalize_text(card.text) for card in reading.candidates)
+
+    @classmethod
+    def _drag_unconfirmed(cls, before, after):
+        """The whole candidate list is unchanged, so the drag did not take effect."""
+        if after.state != "ready":
+            return False
+        before_texts = cls._candidate_texts(before)
+        return bool(before_texts) and before_texts == cls._candidate_texts(after)
+
     def _fill_slots(self, strategy):
         for index, slot in enumerate(slot_sequence(strategy)):
             self._check()
@@ -240,7 +252,19 @@ class NewspaperRunner(ManualFlowRunner):
             self._drag(*plan.origin, *slot,
                        duration=DRAG_DURATION, settle_time=DRAG_SETTLE)
             self._wait(0.15)
-            reading = self._observe_drag_result(2.5)
+            after = self._observe_drag_result(2.5)
+            if self._drag_unconfirmed(reading, after):
+                self._note("发报 · 拖放后候选区未变化，判定本次拖拽未生效，重试一次。")
+                self._check()
+                self._drag(*plan.origin, *slot,
+                           duration=DRAG_DURATION, settle_time=DRAG_SETTLE)
+                self._wait(0.15)
+                after = self._observe_drag_result(2.5)
+                if self._drag_unconfirmed(reading, after):
+                    raise RewardsError(
+                        "拖放后候选区未变化，判定拖拽未生效；停止后续拖放，未发行。",
+                        code="drag_refused")
+            reading = after
             if reading.state in ("no_messages", "publish_ready",
                                  "complete_work", "published"):
                 return reading
@@ -450,7 +474,7 @@ class NewspaperRunner(ManualFlowRunner):
             elif code in ("pending_review", "pending_store", "capture",
                           "input_guard", "foreground", "config", "navigation",
                           "menu_entry", "publish_button", "unexpected_state",
-                          "layout_uncalibrated"):
+                          "layout_uncalibrated", "drag_refused"):
                 result["outcome"] = "blocked"
             else:
                 result["outcome"] = "failed"

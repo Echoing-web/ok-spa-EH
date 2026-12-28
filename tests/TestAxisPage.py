@@ -11,9 +11,11 @@ import unittest
 SCRIPT = r'''
 import tempfile
 from pathlib import Path
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 from ok.ui.qt.common.config import Language, cfg
-from src.axis import model
+from src.axis import model, roster
 from src.axis.page import AxisPage
 from src.axis.model import Store
 
@@ -48,6 +50,31 @@ assert page.problems == [], page.problems
 assert page.team_avatars[0].pixmap() is not None
 assert not page.team_avatars[0].pixmap().isNull()
 assert not page.lists['loop'].item(0).icon().isNull()
+
+# A single left click on a team slot opens the full preset role list without typing.
+team_edit = page.team_edits[0]
+completer = team_edit.completer()
+assert completer is not None and not completer.popup().isVisible()
+local = QPointF(5, 5)
+glob = QPointF(team_edit.mapToGlobal(QPoint(5, 5)))
+QApplication.sendEvent(team_edit, QMouseEvent(
+    QEvent.Type.MouseButtonPress, local, glob,
+    Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+    Qt.KeyboardModifier.NoModifier))
+QApplication.sendEvent(team_edit, QMouseEvent(
+    QEvent.Type.MouseButtonRelease, local, glob,
+    Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+    Qt.KeyboardModifier.NoModifier))
+for _ in range(5):
+    settle()
+assert completer.popup().isVisible()
+assert completer.completionPrefix() == ''
+names = {completer.completionModel().index(i, 0).data()
+         for i in range(completer.completionCount())}
+assert names == {info['name'] for info in roster.ROLES.values()}, names
+completer.popup().hide()
+settle()
+
 assert page.suggest(ask=False) is True
 assert page.axis.opening == () and page.axis.loop
 assert '参考轴' in page.message

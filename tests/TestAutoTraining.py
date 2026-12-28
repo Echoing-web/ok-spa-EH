@@ -1471,6 +1471,31 @@ class TestTrainingFlowExit(unittest.TestCase):
         self.assertIn("training_mark", requested)
         self.assertIn("training_mark_close", requested)
 
+    def test_reward_marker_records_side_only_steering_provenance(self):
+        frame = reward_distance_frame((324, 366))
+
+        def side_only(name, *args, **kwargs):
+            if name in {"hud_h", "hud_alt"}:
+                return 960, 540
+            if name == "training_reward_side":
+                return 324, 366
+            return None
+
+        marker = _reward_marker(frame, side_only)
+        self.assertEqual(marker.page, "reward_left")
+        self.assertTrue(marker.reward_side)
+
+        def forward_and_side(name, *args, **kwargs):
+            if name in {"hud_h", "hud_alt"}:
+                return 960, 540
+            if name in {"training_mark_close", "training_reward_side"}:
+                return 1046, 196
+            return None
+
+        marker = _reward_marker(reward_distance_frame((1046, 196)), forward_and_side)
+        self.assertEqual(marker.page, "reward_right_small")
+        self.assertFalse(marker.reward_side)
+
     def test_reward_marker_admits_the_close_marker_measured_on_real_frames(self):
         frame = reward_distance_frame((1046, 196))
         thresholds = {}
@@ -1687,6 +1712,84 @@ class TestTrainingFlowExit(unittest.TestCase):
         self.assertEqual(result.page, "reward_prompt")
         self.assertEqual(pressed, [])
         self.assertEqual(turns, ["left", "right"])
+        self.assertEqual(session.keys, [])
+        self.assertEqual(session.clicks, [])
+
+    def test_side_only_left_marker_never_reverses_the_rightward_search_sweep(self):
+        # Regression for the logged 资金筹集 head-shaking loop: a side-only
+        # crest at the left edge flips between "has a readout" (reward_left,
+        # dx -632) and "behind form" (reward_scan) on consecutive camera
+        # steps.  Steering left and scanning right used to cancel each other
+        # and bounce between the same two frames forever.
+        flow, session, _ = self.make_flow([])
+        state = {"stage": "left_side", "turns": [], "right_turns": 0, "walks": 0}
+        infos = []
+        flow.task = SimpleNamespace(
+            info_set=lambda title, message: infos.append((title, message))
+        )
+
+        def sample(reward=False, in_run=False):
+            if state["stage"] == "left_side":
+                return Scene("reward_left", reward_dx=-632, reward_side=True)
+            if state["stage"] == "scan_back":
+                return Scene("reward_scan", reward_crest=True)
+            if state["stage"] == "walk":
+                return Scene("reward_walk", reward_dx=0)
+            return Scene("reward_prompt")
+
+        def turn(command):
+            state["turns"].append(command)
+            if command == "left":
+                state["stage"] = "scan_back"
+            elif state["stage"] == "scan_back":
+                # The first right scan turn lands back on the same side-only
+                # left frame that triggered the left turn.
+                state["stage"] = "left_side"
+            else:
+                state["right_turns"] += 1
+                if state["right_turns"] >= 2:
+                    state["stage"] = "walk"
+
+        def walk(key, seconds):
+            state["walks"] += 1
+            if state["walks"] >= 2:
+                state["stage"] = "prompt"
+
+        flow.sample = sample
+        flow._turn = turn
+        flow._hold_key = walk
+        result = flow._approach(
+            Scene("reward_left", reward_dx=-632, reward_side=True),
+            "reward_walk", "reward_prompt", reward=True,
+        )
+
+        self.assertEqual(result.page, "reward_prompt")
+        self.assertEqual(state["turns"], ["left", "right", "right", "right"])
+        self.assertEqual(state["walks"], 2)
+        self.assertTrue(any("仅见未确认的侧向标记" in message for _, message in infos))
+        self.assertEqual(session.keys, [])
+        self.assertEqual(session.clicks, [])
+
+    def test_forward_left_crest_after_scan_still_steers_toward_it(self):
+        flow, session, _ = self.make_flow([])
+        state = {"stage": "reward_scan", "turns": []}
+
+        def sample(reward=False, in_run=False):
+            return Scene(state["stage"])
+
+        def turn(command):
+            state["turns"].append(command)
+            state["stage"] = "reward_left" if command == "right" else "reward_prompt"
+
+        flow.sample = sample
+        flow._turn = turn
+        flow._hold_key = lambda key, seconds: self.fail("must not walk")
+        result = flow._approach(
+            Scene("reward_scan"), "reward_walk", "reward_prompt", reward=True
+        )
+
+        self.assertEqual(result.page, "reward_prompt")
+        self.assertEqual(state["turns"], ["right", "left"])
         self.assertEqual(session.keys, [])
         self.assertEqual(session.clicks, [])
 

@@ -12,5 +12,6 @@
 | `tinsley.png` | `7142F72E779F3104F7AFF8ADA18BC1235B6A787E50622530631C355105791026` |
 | `sp_auto_wheel_tags_1920x1080_0_0.png` | `B26FE199EAC1942B13B7DBBE89543342EC710EB21FD7A724C1A7309FD6D7E725` |
 
-当前只有这 4 个角色的轮盘头像，因此只能确认这 4 人；其余角色按无法确认处理，提示条
-会停下并说明，不会盲提示。坐标、尺寸与阈值见 `src/axis/team_wheel.py` 顶部常量。
+本目录只有这 4 个角色的轮盘头像模板；其余角色由 `src/axis/roster.py` 的 21 角色
+头像特征（`assets/axis/silver_heads.npz`）补认。两路都认不出的槽位按无法确认处理，
+提示条会停下并说明，不会盲提示。坐标、尺寸与阈值见 `src/axis/team_wheel.py` 顶部常量。

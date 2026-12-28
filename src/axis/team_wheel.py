@@ -312,38 +312,10 @@ def charged(img):
     return bool(red - blue >= 35 and .6 <= green / max(red, 1.) <= .93)
 
 
-def lineup_problem(axis, reading):
-    """Explain why the observed lineup does not match; empty when it does.
-
-    Only the four characters with real wheel templates can be confirmed.  Any
-    declared slot that is unrecognized, or whose axis name is outside those
-    four, stops guidance instead of being ignored.
-    """
-    if reading.problem:
-        return reading.problem
-    members = tuple(reading.members or ())
-    declared = [(index, name) for index, name in enumerate(axis.team, 1) if name != EMPTY]
-    if not declared:
-        return ''
-    for slot, name in declared:
-        observed = members[slot - 1] if 0 < slot <= len(members) else None
-        if not observed:
-            return (f'认不出游戏里 {slot} 号位当前是谁（轴里写的是「{name}」），'
-                    '确认不了队伍，先别照着按')
-        wanted = resolve_identified(name)
-        if wanted is None:
-            return (f'{slot} 号位是{observed}，轴里写的是「{name}」，'
-                    f'对不上（目前轮盘头像只能确认{IDENTIFIED_TEXT}），先核对队伍，别照着按')
-        if wanted != observed:
-            return (f'{slot} 号位是{observed}，轴里写的是「{name}」，'
-                    '和这套轴不一样，先核对队伍，别照着按')
-    return ''
-
-
 __all__ = [
     'TeamReading', 'WHEEL_DIR', 'WHEEL_SLOTS', 'TAGS', 'TAG_SIZE', 'TAG_DRIFT',
     'TAG_SEEN', 'TAG_GONE', 'TEMPLATE_SIZES', 'MIN_SCORE', 'MIN_MARGIN',
     'CIRCLE_RADIUS', 'REFERENCE_SIZE', 'MIN_SIZE', 'MAX_SIZE', 'ZH_BY_SLUG',
     'IDENTIFIED_TEXT', 'DISC', 'resolve_identified', 'read_team',
-    'read_normalized', 'normalize_frame', 'charged', 'lineup_problem', 'wheel_active',
+    'read_normalized', 'normalize_frame', 'charged', 'wheel_active',
 ]

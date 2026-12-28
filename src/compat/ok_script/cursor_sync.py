@@ -727,25 +727,28 @@ class CursorSyncBackground(PostMessageInteraction):
                 self._restore_cursor(old, goal)
 
     def swipe(self, x1, y1, x2, y2, duration=500, settle_time=0):
-        """前台拖动走真实按住并移动光标；后台才沿用框架的消息投递。
+        """前台拖动走真实按住并移动光标；后台在伪造应用激活后投递消息。
 
         游戏只认真实光标拖动。``PostMessage`` 的按住移动只会让地图动一帧，
         随后的点击就会落在空处。导航任务在调用前已把游戏切回真实前台；这里
         逐点检查前景、遮挡与用户接管，并由 ``perform_drag`` 保证释放。
+        返回 True 表示拖动已完整发送；False 表示被守卫拒绝或发送失败。
         """
         if not self._game_is_foreground():
-            return super().swipe(x1, y1, x2, y2, duration, settle_time)
+            return self._background_swipe(x1, y1, x2, y2, duration, settle_time)
         try:
             _long, start, base = self._client_screen_point(x1, y1, activate=False)
             _long, end, end_base = self._client_screen_point(x2, y2, activate=False)
         except Exception as exc:
             logger.warning(f"foreground swipe skipped: cannot resolve screen point ({exc})")
-            return
+            return False
         if base != end_base or not self._window_accepts_input(base):
-            return
+            logger.warning("foreground swipe skipped: window is not shown or target changed")
+            return False
         with self._cursor_lock:
             if _user_input_held():
-                return
+                logger.warning("foreground swipe skipped: user input is held")
+                return False
             try:
                 old = _cursor_pos()
             except Exception:
@@ -777,7 +780,8 @@ class CursorSyncBackground(PostMessageInteraction):
                 _set_cursor_pos(start)
                 time.sleep(self.SETTLE_SECONDS)
                 if not self._foreground_ready(start, base):
-                    return
+                    logger.warning("foreground swipe skipped: start point is not ready")
+                    return False
                 perform_drag(
                     start[0], start[1], end[0], end[1],
                     max(0.0, float(duration) / 1000.0),
@@ -787,11 +791,75 @@ class CursorSyncBackground(PostMessageInteraction):
                 return True
             except Exception as exc:
                 logger.warning(f"foreground swipe ended early ({type(exc).__name__}: {exc})")
-                return None
+                return False
             finally:
                 if "left" in self._held_real_keys:
                     self._release_owned_real("left")
                 self._restore_cursor(old, held["last"])
+
+    def _background_swipe(self, x1, y1, x2, y2, duration=500, settle_time=0):
+        """后台拖动：投递前伪装应用激活，并在 finally 释放左键与激活状态。
+
+        与 ``click``/``mouse_down`` 相同，游戏只接受处于应用激活状态的后台鼠标
+        消息；继承的 ``PostMessageInteraction.swipe`` 不伪装 ``WM_ACTIVATEAPP``，
+        游戏失活时整段拖动会被丢弃。逐条检查投递结果，窗口不可用时不发送并
+        返回 False。
+        """
+        if not self._window_accepts_input():
+            logger.warning("background swipe skipped: window is not shown")
+            return False
+        long_position = self.update_mouse_pos(x1, y1, activate=False)
+        if long_position is None:
+            return False
+        with self._cursor_lock:
+            held = {"down": False, "last": long_position}
+
+            def move(x, y, down_btn=0):
+                pos = self.update_mouse_pos(x, y, activate=False)
+                if pos is None or not self.post(win32con.WM_MOUSEMOVE, down_btn, pos):
+                    raise RuntimeError("background swipe move was not posted")
+                held["last"] = pos
+
+            def move_held(x, y):
+                move(x, y, win32con.MK_LBUTTON)
+
+            def down(x, y):
+                pos = self.update_mouse_pos(x, y, activate=False)
+                if pos is None or not self.post(win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, pos):
+                    raise RuntimeError("background swipe press was not posted")
+                held["last"] = pos
+                with self._state_lock:
+                    self._note_pressed("left", real=False)
+                held["down"] = True
+
+            def up(_x, _y):
+                if not held["down"]:
+                    return
+                with self._state_lock:
+                    self._lift_posted_button("left", held["last"])
+                held["down"] = False
+
+            with self._state_lock:
+                if "left" in self._held_mouse_keys:
+                    logger.warning("background swipe skipped: left button is already held")
+                    return False
+                self._app_state_enter()
+            try:
+                perform_drag(
+                    x1, y1, x2, y2,
+                    max(0.0, float(duration) / 1000.0),
+                    down=down, up=up, move=move, move_held=move_held,
+                    settle_time=max(0.0, float(settle_time)), sleep=time.sleep,
+                )
+                return True
+            except Exception as exc:
+                logger.warning(f"background swipe ended early ({type(exc).__name__}: {exc})")
+                return False
+            finally:
+                if held["down"]:
+                    with self._state_lock:
+                        self._lift_posted_button("left", held["last"])
+                self._app_state_exit()
 
     def mouse_down(self, x=-1, y=-1, name=None, key="left"):
         if key not in _BUTTONS:

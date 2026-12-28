@@ -114,8 +114,7 @@ class TestOkSpaTasks(TaskTestCase):
                 ('src.tasks.AutoQteAssistTask', 'AutoQteAssistTask'),
                 ('src.tasks.AutoFollowQuestTask', 'AutoFollowQuestTask'),
                 ('src.tasks.AutoPrologueAssistTask', 'AutoPrologueAssistTask'),
-                ('src.axis.task', 'AxisReminderTask'),
-                ('src.axis.auto', 'AxisAutoTask'),
+                ('src.axis.task', 'AxisTask'),
                 ('src.axis.loop', 'AxisLoopTask'),
             },
         )

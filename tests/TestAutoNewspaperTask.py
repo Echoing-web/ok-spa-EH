@@ -78,7 +78,8 @@ class NewspaperDriver:
     """A deterministic page-state machine and OCR reader for runner tests."""
 
     def __init__(self, initial="world", *, fail_after_slots=None,
-                 no_publish_receipt=False, candidates=()):
+                 no_publish_receipt=False, candidates=(), consume=None,
+                 stuck=False, refuse_swipe=False):
         self.state = initial
         self.frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         self.clock = FakeClock()
@@ -90,6 +91,9 @@ class NewspaperDriver:
         self.fail_after_slots = fail_after_slots
         self.no_publish_receipt = no_publish_receipt
         self.candidates = tuple(candidates)
+        self.consume = consume
+        self.stuck = stuck
+        self.refuse_swipe = refuse_swipe
 
     def _point(self):
         return {
@@ -114,6 +118,19 @@ class NewspaperDriver:
         self.events.append(
             ("swipe", from_x, from_y, to_x, to_y, duration, settle_time))
         self.swipes.append((from_x, from_y, to_x, to_y, duration, settle_time))
+        if self.refuse_swipe:
+            return False
+        if self.stuck:
+            return None
+        if self.candidates and self.consume:
+            cards = list(self.candidates)
+            if self.consume == "max_score":
+                best = max(range(len(cards)),
+                           key=lambda i: cards[i].score if cards[i].score is not None else -1)
+                cards.pop(best)
+            else:
+                cards.pop(0)
+            self.candidates = tuple(cards)
         self.slot += 1
         if self.fail_after_slots == self.slot:
             self.state = "no_messages"
@@ -459,6 +476,37 @@ class TestAutoNewspaperTask(unittest.TestCase):
         self.assertAlmostEqual(args[3], 222 / 720)
         self.assertEqual(kwargs, {"duration": 0.45, "settle_time": 0.4})
 
+    def test_drag_refused_by_backend_stops_without_further_drags(self):
+        cards = (CandidateCard("只有一条", point=CANDIDATE_CARD),)
+        driver = NewspaperDriver("world", candidates=cards, refuse_swipe=True)
+        session = FakeSession(driver)
+        runner = NewspaperRunner(
+            session, reader=driver, ledger=PendingChargeLedger(),
+            clock=driver.clock, navigation_timeout=4.0,
+            transition_timeout=2.0, publish_timeout=2.0, poll=0.1,
+        )
+        result = runner.run()
+        self.assertEqual(result["outcome"], "blocked")
+        self.assertEqual(len(driver.swipes), 1)
+        self.assertNotIn((1080, 668), driver.clicks)
+        self.assertTrue(result["returned_home"])
+
+    def test_unchanged_candidate_panel_retries_once_then_stops(self):
+        cards = (CandidateCard("拖不动的讯息", point=CANDIDATE_CARD),)
+        driver = NewspaperDriver("world", candidates=cards, stuck=True)
+        session = FakeSession(driver)
+        runner = NewspaperRunner(
+            session, reader=driver, ledger=PendingChargeLedger(),
+            clock=driver.clock, navigation_timeout=4.0,
+            transition_timeout=2.0, publish_timeout=2.0, poll=0.1,
+        )
+        result = runner.run()
+        self.assertEqual(result["outcome"], "blocked")
+        self.assertEqual(len(driver.swipes), 2)
+        self.assertNotIn((1080, 668), driver.clicks)
+        self.assertTrue(any("重试一次" in note for note in result["notes"]))
+        self.assertTrue(result["returned_home"])
+
     def test_happy_path_drags_four_slots_publishes_and_returns_home(self):
         driver = NewspaperDriver("world")
         session = FakeSession(driver)
@@ -507,7 +555,7 @@ class TestAutoNewspaperTask(unittest.TestCase):
             CandidateCard("普通讯息", point=CANDIDATE_CARD, score=1),
             CandidateCard("高协同讯息", point=None, score=9),
         )
-        driver = NewspaperDriver("world", candidates=cards)
+        driver = NewspaperDriver("world", candidates=cards, consume="top")
         session = FakeSession(driver)
         runner = NewspaperRunner(
             session, reader=driver, ledger=PendingChargeLedger(),
@@ -526,11 +574,12 @@ class TestAutoNewspaperTask(unittest.TestCase):
                             for note in result["notes"]))
 
     def test_auto_synergy_uses_explicit_highest_score_when_calibrated(self):
-        cards = (
-            CandidateCard("高协同讯息", point=CANDIDATE_CARD, score=8),
-            CandidateCard("普通讯息", point=None, score=2),
-        )
-        driver = NewspaperDriver("world", candidates=cards)
+        card_pairs = (
+            (CandidateCard("高协同讯息", point=CANDIDATE_CARD, score=8),
+             CandidateCard("普通讯息", point=None, score=2)),
+        ) * 4
+        cards = tuple(card for pair in card_pairs for card in pair)
+        driver = NewspaperDriver("world", candidates=cards, consume="max_score")
         session = FakeSession(driver)
         ledger = PendingChargeLedger()
         runner = NewspaperRunner(

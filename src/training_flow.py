@@ -256,6 +256,11 @@ class Scene:
     # Diagnostic only: the wide side crest was visible, but neither the forward
     # crest templates nor the distance readout confirmed a reachable reward.
     reward_crest: bool = field(default=False, compare=False)
+    # Steering provenance: the marker came only from the wide side template
+    # (no forward crest).  At the screen edge this hit can flip between the
+    # readout and behind forms from one camera step to the next, so it must not
+    # reverse an in-progress rightward search sweep.
+    reward_side: bool = field(default=False, compare=False)
     # Secondary action on the result page.  Its template position can jitter,
     # and the exit button remains the primary point for leaving the dungeon.
     retry: tuple | None = field(default=None, compare=False)
@@ -842,11 +847,13 @@ def _reward_marker(frame, hit):
         return Scene("reward_scan", reward_crest=True)
     dx = marker[0] - 960
     label_less = not readout
+    side_only = not forward_crest
     if abs(dx) <= _REWARD_ALIGN_PX:
-        return Scene("reward_walk", reward_dx=dx, reward_crest=label_less)
+        return Scene("reward_walk", reward_dx=dx, reward_crest=label_less,
+                     reward_side=side_only)
     turn = "right" if dx > 0 else "left"
     return Scene("reward_" + turn + ("_small" if abs(dx) < 340 else ""),
-                 reward_dx=dx, reward_crest=label_less)
+                 reward_dx=dx, reward_crest=label_less, reward_side=side_only)
 
 
 def _energy_not_lower(before, after):
@@ -1941,7 +1948,22 @@ class TrainingFlow:
                 if finished:
                     return view
             elif reward and view.page in _TURNS:
-                self._approach_turn(view, state)
+                side = view.page.split("_", 1)[1].split("_", 1)[0]
+                if (state.last_action == "scan"
+                        and bool(getattr(view, "reward_side", False))
+                        and side == "left"):
+                    # A side-only crest on the left keeps flipping between
+                    # "has a readout" and "behind form" as the camera turns.
+                    # Steering left here would undo the previous rightward
+                    # search turn and bounce between the same two frames
+                    # forever; keep sweeping right until a forward crest is
+                    # confirmed.
+                    view, finished = self._approach_scan(
+                        view, state, prompt, side_only=True)
+                    if finished:
+                        return view
+                else:
+                    self._approach_turn(view, state)
             else:
                 break
             self._sleep(.06)
@@ -1981,7 +2003,7 @@ class TrainingFlow:
                 f"领奖标记可见，跟随标记向前移动（第 {state.walk_moves}/{_REWARD_WALK_STEPS} 步）"
             )
 
-    def _approach_scan(self, view, state, prompt):
+    def _approach_scan(self, view, state, prompt, *, side_only=False):
         """Handle a post-battle reward scan; return ``(view, reached_prompt)``."""
         state.walk_streak = 0
         crest_only = bool(getattr(view, "reward_crest", False))
@@ -2021,7 +2043,12 @@ class TrainingFlow:
         state.turns_made += 1
         self._turn("right")
         state.last_action = "scan"
-        note = "，仅见无距离读数的背向标记" if crest_only else ""
+        if side_only:
+            note = "，仅见未确认的侧向标记"
+        elif crest_only:
+            note = "，仅见无距离读数的背向标记"
+        else:
+            note = ""
         self._report_navigation(
             f"未看到可交互的领奖标记{note}，向右转动视角寻找"
             f"（第 {state.scan_turns}/{_REWARD_SEARCH_TURNS} 步，"

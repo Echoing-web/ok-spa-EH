@@ -128,7 +128,7 @@ class TestDefaultVisionReading(unittest.TestCase):
         state = combat_vision.read_state(compact)
         self.assertEqual(state.problem, '')
         self.assertEqual(state.team.problem, '')
-        self.assertEqual(state.team.members, (None, '馨西亚二世', '汀思黎', None))
+        self.assertEqual(state.team.members, ('库拉蒂', '馨西亚二世', '汀思黎', '灰姑娘'))
         self.assertEqual(state.active, 1)
         self.assertTrue(state.skill_lit and not state.skill_dark)
         # Q is genuinely unreadable on this captured simplified HUD: the
@@ -139,7 +139,7 @@ class TestDefaultVisionReading(unittest.TestCase):
 
         state = combat_vision.read_state(read_fixture(DODGE))
         self.assertEqual(state.problem, '')
-        self.assertEqual(state.team.members, (None, None, '汀思黎', '法索'))
+        self.assertEqual(state.team.members, (None, '阿芙', '汀思黎', '法索'))
         self.assertEqual(state.active, 1)
         self.assertTrue(state.skill_lit and state.ultimate_lit)
         self.assertEqual(state.warning, '')
@@ -147,7 +147,7 @@ class TestDefaultVisionReading(unittest.TestCase):
 
         state = combat_vision.read_state(read_fixture(PRIMARY))
         self.assertEqual(state.problem, '')
-        self.assertEqual(state.team.members, (None, None, None, '汀思黎'))
+        self.assertEqual(state.team.members, ('侦探', None, '阿芙', '汀思黎'))
         self.assertEqual(state.active, 3)
         self.assertTrue(state.skill_lit and state.ultimate_dark)
         self.assertFalse(state.ultimate_lit)
@@ -156,7 +156,7 @@ class TestDefaultVisionReading(unittest.TestCase):
 
         state = combat_vision.read_state(read_fixture(SHIFTED))
         self.assertEqual(state.problem, '')
-        self.assertEqual(state.team.members, (None, None, None, '法索'))
+        self.assertEqual(state.team.members, (None, '阿芙', '考狄莱', '法索'))
         self.assertEqual(state.active, 1)
         self.assertTrue(state.skill_dark and state.ultimate_dark)
         self.assertFalse(state.skill_lit or state.ultimate_lit)
@@ -173,7 +173,7 @@ class TestDefaultVisionReading(unittest.TestCase):
                     frame = cv2.resize(base, size, interpolation=interpolation)
                 state = combat_vision.read_state(frame)
                 self.assertEqual(state.problem, '')
-                self.assertEqual(state.team.members, (None, None, '汀思黎', '法索'))
+                self.assertEqual(state.team.members, (None, '阿芙', '汀思黎', '法索'))
                 self.assertEqual(state.active, 1)
                 self.assertTrue(state.skill_lit and state.ultimate_lit and state.charged)
                 self.assertEqual(state.warning, '')
@@ -230,7 +230,7 @@ class TestDefaultTaskVisionRoute(unittest.TestCase):
         reading = task._read_team(frame)
         self.assertEqual(reading.problem, '')
         self.assertEqual(reading.active, 1)
-        self.assertEqual(reading.members, (None, '馨西亚二世', '汀思黎', None))
+        self.assertEqual(reading.members, ('库拉蒂', '馨西亚二世', '汀思黎', '灰姑娘'))
         seen = task._read_seen(frame, axis)
         self.assertEqual(seen.slot, 1)
         self.assertTrue(seen.skill and seen.skill_dark is False)

@@ -50,6 +50,7 @@ _FIELD_ZH = {
     "Dodge Bottom": "闪避识别区域下边界",
     "Dodge Match Threshold": "闪避提示识别阈值",
     "Dodge Cooldown": "闪避响应冷却",
+    "Prompt Notifications": "提示响应通知",
     "Navigation Timeout (s)": "导航超时（秒）",
     "Page Timeout (s)": "每页超时（秒）",
     "Page Interval (s)": "翻页间隔（秒）",

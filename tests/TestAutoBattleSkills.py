@@ -237,14 +237,18 @@ class SkillBattleTest(unittest.TestCase):
         task = AutoBattleTask(Mock(), None)
         self.assertIs(task.default_config["Auto Skill"], True)
         self.assertIs(task.default_config["Auto Ultimate"], True)
+        self.assertIs(task.default_config["Prompt Notifications"], True)
         self.assertEqual(task.default_config["Skill Key"], "e")
         self.assertEqual(task.default_config["Ultimate Key"], "q")
         for key in ("Auto Skill", "Auto Ultimate", "Skill Key", "Ultimate Key",
                     "Skill Hold (s)", "Skill Cooldown (s)",
-                    "Ultimate Hold (s)", "Ultimate Cooldown (s)"):
+                    "Ultimate Hold (s)", "Ultimate Cooldown (s)",
+                    "Prompt Notifications"):
             self.assertIn(key, task.config_description)
         self.assertIsNone(task.validate_config("Auto Skill", False))
         self.assertIsNotNone(task.validate_config("Auto Skill", 1))
+        self.assertIsNone(task.validate_config("Prompt Notifications", False))
+        self.assertIsNotNone(task.validate_config("Prompt Notifications", 1))
         self.assertIsNone(task.validate_config("Skill Key", "r"))
         self.assertIsNotNone(task.validate_config("Skill Key", ""))
         self.assertIsNone(task.validate_config("Ultimate Cooldown (s)", 0))
@@ -252,6 +256,24 @@ class SkillBattleTest(unittest.TestCase):
         self.assertIsNotNone(task.validate_config("Ultimate Cooldown (s)", 11))
         self.assertIsNone(task.validate_config("Skill Hold (s)", 0.5))
         self.assertIsNotNone(task.validate_config("Skill Hold (s)", True))
+
+    def test_prompt_notifications_switch_controls_resolve_and_dodge_alerts(self):
+        match = SimpleNamespace(x=100, y=100, width=10, height=10, confidence=0.95)
+        resolve_message = "Resolve prompt icon detected; pressed Space to counter."
+        dodge_message = "Dodge prompt icon detected; pressed shift to dodge."
+        self.task._answer_prompt("resolve", match)
+        self.task.log_info.assert_called_once_with(resolve_message, notify=True)
+        self.task.log_info.reset_mock()
+        self.task.config["Prompt Notifications"] = False
+        self.task._answer_prompt("resolve", match)
+        self.task.log_info.assert_called_once_with(resolve_message, notify=False)
+        self.task.log_info.reset_mock()
+        self.task._answer_prompt("dodge", match)
+        self.task.log_info.assert_called_once_with(dodge_message, notify=False)
+        self.task.log_info.reset_mock()
+        self.task.config["Prompt Notifications"] = True
+        self.task._answer_prompt("dodge", match)
+        self.task.log_info.assert_called_once_with(dodge_message, notify=True)
 
     def test_real_fixture_skill_reader_needs_no_team_wheel(self):
         import cv2

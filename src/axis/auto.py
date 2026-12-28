@@ -33,13 +33,13 @@ from src.tasks.GameTriggerTask import GameTriggerTask
 from src.tasks.foreground import ForegroundGuard
 from src.tasks.fresh_frame import FreshFrameMixin
 
-from . import keys, resources
+from . import keys, resources, roster
 from .combat_vision import read_state
 from .program import FrameView, ProgramPlay
 from .model import describe
 from .play import Play, Seen
 from .reminder import active, team_mismatch
-from .team_wheel import TeamReading, lineup_problem
+from .team_wheel import TeamReading
 
 logger = logging.getLogger(__name__)
 
@@ -341,7 +341,7 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
 
     def _lineup_problem(self, axis, team):
         if isinstance(team, TeamReading):
-            return lineup_problem(axis, team)
+            return roster.lineup_problem(axis, team)
         return team_mismatch(axis, team)
 
     def _detect_combat(self, frame):

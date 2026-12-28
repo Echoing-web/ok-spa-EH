@@ -1,12 +1,12 @@
 # Axis (manual reminder / automatic driving)
 
-An **axis** is a prepared sequence of key presses. In manual mode the reminder strip at the top of the game shows the step to perform now and the next few steps and **never sends any input**. A separate trigger task, **Axis Auto**, is off by default; when enabled it sends the selected axis' keys only after the team and skill state can be confirmed, and releases every held control on any unsafe or unknown condition. Use only one of the two modes at a time.
+An **axis** is a prepared sequence of key presses. A single trigger task, **Axis** (`AxisTask`, off by default), picks between two modes in its **Mode** setting: **Reminder** (提醒打轴, default) shows the step to perform in combat and advances only as you press the shown keys, and **never sends any input**; **Auto** (自动打轴) sends the selected axis' keys only after the team and skill state can be confirmed, and releases every held control on any unsafe or unknown condition. Only the selected mode runs at a time.
 
 ## Scope and limits
 
 - It uses the simplified-combat HUD anchors already available locally. It stays silent when no combat HUD is recognised; leaving combat, the game leaving the foreground, or pausing hides the strip immediately. A non-combat gap longer than 2 seconds ends the session, so the next fight starts again from the first step.
-- Four character wheel avatars and the lit combat-wheel badge are bundled (bundled assets, see `src/axis/wheel/README.md` for licensing), so only 侦探, 汀思黎, 馨西亚二世 and 法索 (with common aliases) can be confirmed; other characters are never guessed. Switch tiles display the character's bundled avatar (`assets/axis/avatars/`), falling back to the first character of the typed name when unknown or missing; avatars are display-only and do not widen the four-character wheel recognition above. Manual advice only follows your own presses and does not read skill/ultimate brightness or the "attack until the disc is full" gauge; 「Skip if dark」 relies on your own judgement and `普攻到充满` advances on its configured timer in manual mode. Automatic mode (below) reads those icons and the gauge separately.
-- On entering combat the task checks both the lit wheel badge (hidden, absent or switching wheels stop the reminder) and the four avatar slots, normalized from 16:9 resolutions between 1280×720 and 3840×2160 (thresholds: avatar score ≥0.85 with a ≥0.08 margin; badge lit ≥0.75, gone <0.60). Every filled axis slot must read as the same character; unreadable, outside the four templates, or a different character hides the steps and names the slot, the axis name and what was seen, without advancing or giving blind advice. Blank/undeclared axis slots are ignored (see `AxisReminderTask._read_team`, `src/axis/team_wheel.py`).
+- Four character wheel avatar templates (侦探, 汀思黎, 馨西亚二世 and 法索) and the lit combat-wheel badge are bundled (bundled assets, see `src/axis/wheel/README.md` for licensing); other characters are filled in by the 21-character portrait features in `assets/axis/silver_heads.npz` (common aliases supported, thresholds and calibration in `src/axis/roster.py`), and slots neither path recognizes stay unknown instead of being guessed. Switch tiles display the character's bundled avatar (`assets/axis/avatars/`), falling back to the first character of the typed name when unknown or missing. Manual advice only follows your own presses and does not read skill/ultimate brightness or the "attack until the disc is full" gauge; 「Skip if dark」 relies on your own judgement and `普攻到充满` advances on its configured timer in manual mode. Automatic mode (below) reads those icons and the gauge separately.
+- On entering combat the task checks both the lit wheel badge (hidden, absent or switching wheels stop the reminder) and the four avatar slots, normalized from 16:9 resolutions between 1280×720 and 3840×2160: wheel-template avatars need a score ≥0.85 with a ≥0.08 margin (badge lit ≥0.75, gone <0.60), and slots without a template match fall back to the portrait features (thresholds in `src/axis/roster.py`). Every filled axis slot must read as the same character; a readable but different character stops guidance at once and names the slot, the axis name and what was seen. When the wheel or avatars are temporarily unreadable (for example hidden or covered by an ultimate animation or an unreadable frame), the current steps and progress are kept for up to 6 seconds (`TEAM_LOST_AFTER` in `src/axis/reminder.py`); confirming the lineup again resumes from the same step, and only after that timeout does the axis hide with the reason. Confirmed non-combat (combat HUD gone) also hides the axis. Blank/undeclared axis slots are ignored (see `AxisTask._read_team`, `src/axis/team_wheel.py`).
 
 ## The Axis page
 
@@ -52,7 +52,7 @@ Axes are UTF-8 text files at `configs/axes/<name>.axis`, written atomically; the
 
 Switch steps expect `1`–`4`; 技能/长按技能 expect `E`; 绝技 expects `Q`; 普攻/长按普攻/普攻到充满 expect left mouse; 闪避 expects `Shift`. Switch tiles show the character's avatar (or the first character of the name when unknown or missing) together with the slot colour and number badge; other tiles show the key icon or mouse glyph. The strip advances on the keys you actually press:
 
-- Correct press: the arrow moves on. Timed steps complete when held for their duration; releasing a hold after about 60% of the required time also counts.
+- Correct press: the arrow moves on. Timed steps complete when held for their duration; releasing a hold after about 60% of the required time also counts. A background `KeyMonitor` samples key state read-only every 5 ms and keeps press events, so `AxisTask` receives quick taps that happened between ticks and a normal key press is not lost while frame/team recognition takes longer than the tick interval.
 - Wrong skill/switch: the current tile turns red and shakes with 「按错了，该…」 while the arrow stays put; the note fades after 1.8 seconds. Dodge and attack are always allowed and never count as wrong.
 - Pressing a later step early (switching to someone or using the next skill): the arrow catches up to where you are and reports 「漏了 N 步」 or the specific missed step, crossing out the skipped tiles.
 - Pressing before it is ready (or a skip-if-dark action that is still dark): explains 「技能还没好」 or asks you to wait; nothing advances.
@@ -62,7 +62,7 @@ Switch steps expect `1`–`4`; 技能/长按技能 expect `E`; 绝技 expects `Q
 
 ## Automatic driving (N2b)
 
-**Axis Auto** is a trigger task (`AxisAutoTask`) that is off by default. It reads the axis selected on the Axis page, requires confirmed simplified-combat HUD evidence, and turns `src/axis/play.py` decisions into input: attacks/charge hold the left mouse button, hold-skill holds `E`, and switches/skills/ultimates/dodge tap through the task's public `send_key`. Every press and release uses the task's public input helpers and the shared `held_inputs` ledger. Any failed guard, unreadable frame/state, judgement error or unconfirmed release releases held controls first and stops; it never keeps driving blind.
+**Axis** (`AxisTask`) is a trigger task that is off by default; when its **Mode** setting is **Auto** (自动打轴) it drives the selected axis (reusing the `AxisAutoTask` engine; the experimental `AxisLoopTask` is also built on it). It requires confirmed simplified-combat HUD evidence, and turns `src/axis/play.py` decisions into input: attacks/charge hold the left mouse button, hold-skill holds `E`, and switches/skills/ultimates/dodge tap through the task's public `send_key`. Every press and release uses the task's public input helpers and the shared `held_inputs` ledger. Any failed guard, unreadable frame/state, judgement error or unconfirmed release releases held controls first and stops; it never keeps driving blind.
 
 - Enabling it disables conflicting automatic combat (Auto Battle already includes Auto Resolve/Auto Dodge locally). While another task exclusively owns training/daily combat input (`combat_input.can_drive`), Axis Auto does not compete and stops.
 - Pause, stop, losing the foreground, keyboard/mouse activity by the user, focus loss or an exception in a guard check releases held controls; `executor_paused` and the held-inputs release event also clear the session. On foreground loss it releases before touching the frame source, so a stalled capture cannot keep a button held.
@@ -90,12 +90,12 @@ Besides the step editor, an axis can be written as a script in the Script box on
 
 ## Integration still owned by I1
 
-This branch does not touch shared registration files. I1 completes:
+Done:
 
-- registering `['src.axis.task', 'AxisReminderTask']` and `['src.axis.auto', 'AxisAutoTask']` in `src/config.py` `trigger_tasks` (both off by default; reminder only observes, auto drives the selected axis and stops when state cannot be confirmed);
-- adding `src.axis.page.AxisPage` to the left side of the main window;
-- calling `src.axis.overlay.install()` once on the Qt main thread after the main window is shown; the trigger task drives `overlay.show(reminder)` / `overlay.hide()`;
-- the Chinese task name/description entries (e.g. `Axis Reminder`, `Axis Auto`) and the mkdocs navigation entry for this page.
+- registered the single `['src.axis.task', 'AxisTask']` in `src/config.py` `trigger_tasks` (off by default; **Mode** selects 提醒打轴 read-only reminder or 自动打轴 automatic driving that stops when state cannot be confirmed); `src.axis.auto.AxisAutoTask` is no longer registered separately and only serves as the Auto engine and base for the experimental `AxisLoopTask`;
+- added `src.axis.page.AxisPage` to the left side of the main window;
+- `src.axis.overlay.install()` is called once on the Qt main thread after the main window is shown; the trigger task drives `overlay.show(reminder)` / `overlay.hide()`;
+- localized the task name, mode options and description (e.g. `Axis`, `提醒打轴`, `自动打轴`) and added the mkdocs navigation entry for this page.
 
 ## Verification scope
 

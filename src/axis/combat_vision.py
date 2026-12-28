@@ -16,7 +16,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .team_wheel import TeamReading, charged, normalize_frame, read_normalized
+from . import roster
+from .team_wheel import TeamReading, charged, normalize_frame
 
 logger = logging.getLogger(__name__)
 
@@ -298,7 +299,7 @@ def read_state(frame):
         message = str(error) or '看不清战斗画面（尺寸或比例不支持），先别自动打轴'
         return CombatObservation(team=TeamReading(problem=message), problem=message)
 
-    team = read_normalized(image)
+    team = roster.read_enhanced_team(image)
     team_problem = team.problem
     # Even when the wheel is hidden/unreadable the skill icons may be clear.
     # Keep reading them so a single-character axis does not depend on the wheel;

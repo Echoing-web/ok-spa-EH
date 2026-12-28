@@ -398,7 +398,7 @@ class TestAxisLoopTask(unittest.TestCase, LoopTaskMixin):
         entries = [tuple(item) for item in config.get('trigger_tasks', [])]
         self.assertIn(('src.axis.loop', 'AxisLoopTask'), entries)
         index = entries.index(('src.axis.loop', 'AxisLoopTask'))
-        self.assertGreater(index, entries.index(('src.axis.auto', 'AxisAutoTask')))
+        self.assertGreater(index, entries.index(('src.axis.task', 'AxisTask')))
 
 
 if __name__ == '__main__':

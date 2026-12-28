@@ -12,6 +12,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .model import EMPTY
+
 ASSET_DIR = Path(__file__).resolve().parents[2] / 'assets' / 'axis'
 HEADS_FILE = 'silver_heads.npz'
 ICONS_FILE = 'silver_skill_icons.npz'
@@ -207,18 +209,52 @@ def read_enhanced_team(frame):
     """
     from . import team_wheel
     reading = team_wheel.read_team(frame)
-    if reading.problem:
-        return reading
     members = list(reading.members or ())
-    if any(name is None for name in members) and len(members) == 4:
+    if len(members) != 4:
+        return reading
+    if any(name is None for name in members):
         hints = read_portraits(frame)
         for index, hit in enumerate(hints):
-            if members[index] is None and hit:
-                info = ROLES.get(hit[0])
-                if info:
-                    members[index] = info['name']
+            if members[index] is None and hit and hit[0] in ROLES:
+                members[index] = ROLES[hit[0]]['name']
     members = tuple(canonical(name) if name else None for name in members)
-    return team_wheel.TeamReading(members=members, active=reading.active, problem='')
+    problem = reading.problem
+    if problem and any(members):
+        problem = ''
+    return team_wheel.TeamReading(members=members, active=reading.active, problem=problem)
+
+
+def lineup_check(axis, reading):
+    """Return ``(status, message)`` for an observed lineup.
+
+    ``status`` is ``'ok'``, ``'unconfirmed'`` (wheel hidden/unreadable or a
+    slot could not be recognized — often temporary during ultimate
+    animations) or ``'mismatch'`` (a readable character differs).
+    """
+    if reading.problem:
+        return 'unconfirmed', reading.problem
+    members = tuple(reading.members or ())
+    declared = [(index, name) for index, name in enumerate(axis.team, 1) if name != EMPTY]
+    if not declared:
+        return 'ok', ''
+    for slot, name in declared:
+        observed = members[slot - 1] if 0 < slot <= len(members) else None
+        if not observed:
+            return 'unconfirmed', (
+                f'认不出游戏里 {slot} 号位当前是谁（轴里写的是「{name}」），'
+                '确认不了队伍，先别照着按')
+        wanted = canonical(name)
+        seen = canonical(observed)
+        if wanted != seen:
+            return 'mismatch', (
+                f'{slot} 号位是{seen}，轴里写的是「{name}」，'
+                '和这套轴不一样，先核对队伍，别照着按')
+    return 'ok', ''
+
+
+def lineup_problem(axis, reading):
+    """Explain why the observed lineup does not match; empty when it does."""
+    return lineup_check(axis, reading)[1]
 
 
 # --------------------------------------------------------------------------
@@ -275,6 +311,7 @@ def skill_icon_lit(frame, role, key, *, use_ring=False, asset_dir=None):
 
 __all__ = [
     'ASSET_DIR', 'BUILTINS', 'CENTRES', 'ICONS_FILE', 'HEADS_FILE', 'ROLES', 'SKINS',
-    'builtin_titles', 'canonical', 'portrait_hint', 'read_enhanced_team',
-    'read_portraits', 'role_id', 'role_info', 'skin_title', 'skill_icon_lit',
+    'builtin_titles', 'canonical', 'lineup_check', 'lineup_problem', 'portrait_hint',
+    'read_enhanced_team', 'read_portraits', 'role_id', 'role_info', 'skin_title',
+    'skill_icon_lit',
 ]

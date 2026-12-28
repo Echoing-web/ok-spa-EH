@@ -64,13 +64,17 @@ class ManualFlowRunner(DailyRewardsRunner):
             raise RewardsError(
                 "The task cannot send a drag gesture through ok-script.", code="send_error")
         try:
-            swipe(sx, sy, ex, ey, duration=float(duration), settle_time=float(settle_time))
+            result = swipe(sx, sy, ex, ey, duration=float(duration), settle_time=float(settle_time))
         except Exception as exc:
             if _is_stopped_error(exc, self.session):
                 raise RewardsError(STOPPED_MESSAGE, code="stopped") from exc
             raise RewardsError(
                 f"The drag gesture raised {type(exc).__name__}; stopped without retrying.",
                 code="send_error") from exc
+        if result is False:
+            raise RewardsError(
+                "拖拽未能发送（窗口不可用、失焦或输入守卫拒绝）；停止后续拖放，未重试。",
+                code="drag_refused")
         self._check()
         self._wait(CLICK_AFTER_SLEEP)
 

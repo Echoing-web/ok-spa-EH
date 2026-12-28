@@ -165,6 +165,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             "Ultimate Key": _DEFAULT_ULTIMATE_KEY,
             "Ultimate Hold (s)": _DEFAULT_SKILL_HOLD_SECONDS,
             "Ultimate Cooldown (s)": _DEFAULT_SKILL_COOLDOWN_SECONDS,
+            "Prompt Notifications": True,
         })
         self.config_description.update({
             "Auto Lock": "Automatically click Lock Button when combat starts. Off: hold left "
@@ -217,6 +218,8 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                                  "(0-1; default 0.05).",
             "Ultimate Cooldown (s)": "Minimum seconds between two automatic Q ultimate presses "
                                      "(0-10; default 0.45).",
+            "Prompt Notifications": "Send a notification when Auto Resolve or Auto Dodge "
+                                    "answers a prompt. Off: only write the response to the log.",
         })
         self.config_type.update({
             "Lock Button": {
@@ -330,7 +333,8 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             self._record_state("paused_inputs_released", interval=2.0)
 
     def validate_config(self, key, value):
-        if key in ("Auto Lock", "Auto Resolve", "Auto Dodge", "Auto Skill", "Auto Ultimate"):
+        if key in ("Auto Lock", "Auto Resolve", "Auto Dodge", "Auto Skill", "Auto Ultimate",
+                   "Prompt Notifications"):
             if not isinstance(value, bool):
                 return f"{key} must be true or false."
             return None
@@ -994,6 +998,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         ``resume_attack_after_prompt()`` press it again from a fresh frame.
         """
         box = describe_box(match)
+        notify = bool(self.config.get("Prompt Notifications", True))
         if kind == "resolve":
             with combat_input.prompt_response():
                 # Space resolves without moving the cursor away from the held
@@ -1001,7 +1006,10 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                 self.send_key(RESOLVE_KEY, down_time=0.045, after_sleep=0.05)
                 self._last_click_at = time.monotonic()
                 self.info_set("Last Prompt", "化解")
-                self.log_info("Resolve prompt icon detected; pressed Space to counter.", notify=True)
+                self.log_info(
+                    "Resolve prompt icon detected; pressed Space to counter.",
+                    notify=notify,
+                )
             record_diagnostic(
                 self, "acted", prompt="resolve", action="send_key", key=RESOLVE_KEY,
                 box=box, down_time=0.045, after_sleep=0.05,
@@ -1013,7 +1021,10 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             self.send_key(key, down_time=hold, after_sleep=0.05)
             self._last_press_at = time.monotonic()
             self.info_set("Last Prompt", "闪避")
-            self.log_info(f"Dodge prompt icon detected; pressed {key} to dodge.", notify=True)
+            self.log_info(
+                f"Dodge prompt icon detected; pressed {key} to dodge.",
+                notify=notify,
+            )
         record_diagnostic(
             self, "acted", prompt="dodge", action="send_key",
             key=key, hold=hold, box=box, after_sleep=0.05,

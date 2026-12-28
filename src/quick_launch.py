@@ -130,11 +130,16 @@ _LAUNCHER_CHANNEL_NOT_FOUND = (
     '请检查区服设置与 Game Path。'
 )
 
-# The installed CN and Global launchers are signed by the publisher's EV
-# certificate (subject CN below) and carry this product name.  Pin the identity
-# rather than a certificate thumbprint: renewing the certificate must not break
-# an official install, while a renamed or unsigned lookalike must be rejected.
-LAUNCHER_SIGNER_COMMON_NAMES = frozenset({'上海乐元素世界科技有限公司'})
+# The installed launchers are signed by the publisher's EV certificates
+# (subject CN below): the CN launcher by the Shanghai entity, the Global
+# launcher (SilverPalaceLauncherGlobal) by the Singapore entity.  Pin the
+# identity rather than a certificate thumbprint: renewing the certificate must
+# not break an official install, while a renamed or unsigned lookalike must be
+# rejected.
+LAUNCHER_SIGNER_COMMON_NAMES = frozenset({
+    '上海乐元素世界科技有限公司',
+    'ELEMENTA GAMES PTE. LTD.',
+})
 LAUNCHER_PRODUCT_NAMES = frozenset({'silverpalace launcher'})
 
 _LAUNCHER_TRUST_SCRIPT = (
