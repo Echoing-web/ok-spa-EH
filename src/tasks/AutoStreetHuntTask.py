@@ -44,9 +44,9 @@ class AutoStreetHuntTask(ForegroundGuard, MyBaseTask):
             "rewards only when explicitly enabled, within a bounded count, and only for "
             "a recognised cost of 10 or 20 idle-stamina that the remaining balance can "
             "pay; the default is to hunt without claiming. Never buys idle-stamina "
-            "refills. Release builds enable a 16:9 resolution profile only after "
-            "real calibration samples; source dev builds may trial that profile "
-            "unverified for real-device testing."
+            "refills. Registered 16:9 resolution profiles that have no real native "
+            "calibration samples yet stay unverified but may be trialled; unknown "
+            "frames and unreadable state still stop the task."
         )
         self.default_config.update({
             "Hunts Per Run": 3,
@@ -155,13 +155,13 @@ class AutoStreetHuntTask(ForegroundGuard, MyBaseTask):
             if shape is None or len(shape) < 2:
                 raise HuntExit("未取得有效的游戏画面，未发送任何输入，已停止。")
             height, width = int(shape[0]), int(shape[1])
-            dev_trial = unverified_attempts_allowed()
+            unverified_trial = unverified_attempts_allowed()
             profile = resolve_profile(
-                width, height, load_calibration(), allow_unverified=dev_trial,
+                width, height, load_calibration(), allow_unverified=unverified_trial,
             )
-            if dev_trial and not profile.verified:
+            if unverified_trial and not profile.verified:
                 logger.warning(
-                    f"自动刷狼人正在开发版中尝试未验证的分辨率档 {profile.name}；"
+                    f"自动刷狼人正在尝试未验证的分辨率档 {profile.name}；"
                     "模板与流程可能不适配，遇到未知画面仍会停止，不代表已完成真机适配。"
                 )
             vision = StreetVision(profile, task=self)

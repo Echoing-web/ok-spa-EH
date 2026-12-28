@@ -176,12 +176,12 @@ class TestStreetHuntCalibration(unittest.TestCase):
         with self.assertRaises(HuntExit):
             resolve_profile(1920, 1200, cal, allow_unverified=True)
 
-    def test_only_source_dev_version_turns_on_the_unverified_trial(self):
+    def test_unverified_trial_is_allowed_in_release_and_dev_builds(self):
         with mock.patch("src.config.version", "dev"):
             self.assertTrue(unverified_attempts_allowed())
         for release_version in ("1.0.30", "packaged", ""):
             with mock.patch("src.config.version", release_version):
-                self.assertFalse(unverified_attempts_allowed())
+                self.assertTrue(unverified_attempts_allowed())
 
     def test_malformed_calibration_files_are_rejected(self):
         base = {"aspect": "16:9", "profiles": [{"width": 1920, "height": 1080, "verified": True}]}
