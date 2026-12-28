@@ -3053,3 +3053,278 @@ msgid ""
 msgstr ""
 "本次运行最多可消耗的稳定剂瓶数（0-10）；设为 0 "
 "时即使开启「允许使用体力道具」也不会使用。只有能解锁一场符合相同预算与预留的战斗时才会规划使用，历练队列永不使用。"
+
+msgid ""
+"Automatically plays the Redvine card campaign: recognises your own hand, "
+"chooses plays and discards, shops, retries losses and advances characters "
+"and difficulties until all are cleared. Foreground only; Simplified Chinese "
+"UI with a 16:9 game client. Automatic claiming is enabled by default; each "
+"claim costs 5 travel passes. Stamina or travel-pass refill/supplement "
+"prompts are always cancelled and stop the task; End of Redvine is only "
+"entered when Finale Mode explicitly enables it. Advice Only never clicks, "
+"buys or closes popups."
+msgstr ""
+"自动进行红藤卡牌战役：识别自身手牌并选择出牌与弃牌，完成商店购买，失败重试并推进角色与难度直到全部通关。仅支持前台与简体中文界面（16:9，1920×1080"
+" 参考分辨率）。默认自动领奖，每次消耗 5 "
+"行程；遇到体力或行程补充/购买提示一律取消并停止任务；仅在终局模式明确允许时进入红藤之末。只看建议模式绝不点击、购买或关闭弹窗。"
+
+msgid "Card Strategy"
+msgstr "出牌策略"
+
+msgid "Advice Only"
+msgstr "只看建议"
+
+msgid "Character"
+msgstr "出战角色"
+
+msgid "Progression Mode"
+msgstr "推进模式"
+
+msgid "Skip Cleared"
+msgstr "跳过已通关"
+
+msgid "Reorder Informants"
+msgstr "知者重排"
+
+msgid "Runs"
+msgstr "单局模式局数"
+
+msgid "Retry On Defeat"
+msgstr "失败自动重试次数"
+
+msgid "Shop Enabled"
+msgstr "启用商店"
+
+msgid "Refresh Shop"
+msgstr "允许刷新商店"
+
+msgid "Auto Switch Role"
+msgstr "自动换角色"
+
+msgid "Continue After Claim"
+msgstr "领奖后继续下一关"
+
+msgid "Speed Up"
+msgstr "启用倍速按钮"
+
+msgid "Finale Mode"
+msgstr "终局模式"
+
+msgid "Total Timeout (s)"
+msgstr "总超时（秒）"
+
+msgid "Classic"
+msgstr "经典策略"
+
+msgid "E_s"
+msgstr "E_s 策略"
+
+msgid "Flush Priority"
+msgstr "同色优先"
+
+msgid "Smart Speedrun"
+msgstr "综合速通"
+
+msgid "Classic Value"
+msgstr "原版估分"
+
+msgid "Orphan Growth"
+msgstr "孤行成长流（试验）"
+
+msgid "High Score"
+msgstr "高分稳过（试验）"
+
+msgid "Auto Max"
+msgstr "自动最高已解锁"
+
+msgid "I"
+msgstr "I 门外人大厅"
+
+msgid "II"
+msgstr "II 公共休息室"
+
+msgid "III"
+msgstr "III 静默廊道"
+
+msgid "IV"
+msgstr "IV 竞秘者沙龙"
+
+msgid "V"
+msgstr "V 圆桌小厅"
+
+msgid "VI"
+msgstr "VI 丝绒耳室"
+
+msgid "VII"
+msgstr "VII 烛照之台"
+
+msgid "VIII"
+msgstr "VIII 红藤深处"
+
+msgid "Red Rose"
+msgstr "红蔷薇"
+
+msgid "Alf"
+msgstr "阿芙"
+
+msgid "Lorin"
+msgstr "劳伦"
+
+msgid "Bentham"
+msgstr "边沁"
+
+msgid "Argos"
+msgstr "尔阁"
+
+msgid "Gratia"
+msgstr "库拉蒂"
+
+msgid "Climb All Characters"
+msgstr "全角色推进"
+
+msgid "Climb Difficulties"
+msgstr "单角色升难度"
+
+msgid "Single"
+msgstr "单局重复"
+
+msgid "Tally"
+msgstr "点击结算"
+
+msgid "Finale"
+msgstr "进入红藤之末"
+
+msgid ""
+"Play and shop policy: Classic (default), E_s, Flush Priority, Smart "
+"Speedrun, Classic Value, Orphan Growth (experimental) or High Score "
+"(experimental). Use E_s Strategy still selects E_s when Card Strategy is "
+"Classic."
+msgstr ""
+"出牌与商店策略：经典（默认）、E_s、同色优先、综合速通、原版估分、孤行成长流（试验）或高分稳过（试验）。当出牌策略为经典时，使用 E_s "
+"策略开关仍会启用 E_s。"
+
+msgid ""
+"Read-only coaching mode. Reads the current hand and shop and logs the "
+"selected strategy's suggestions without clicking, buying, selling or closing"
+" any popup. Disabled by default."
+msgstr "只读建议模式。读取当前手牌与商店并记录所选策略的建议，不点击、不购买、不出售也不关闭任何弹窗。默认关闭。"
+
+msgid ""
+"Redvine difficulty for newly started runs: Auto Max picks the next unlocked "
+"difficulty from the character page progress; I through VIII selects that "
+"row. Default Auto Max."
+msgstr "新开局使用的红藤难度：自动最高已解锁会按角色页进度选择下一个已解锁难度；I 到 VIII 选择对应行。默认自动最高已解锁。"
+
+msgid ""
+"Character deck to play: Auto keeps the current lobby character; Red Rose, "
+"Alf, Lorin, Bentham, Argos or Gratia switches to that character. Default "
+"Auto."
+msgstr "要出战的角色牌组：自动沿用大厅当前角色；红蔷薇、阿芙、劳伦、边沁、尔阁或库拉蒂会切换到指定角色。默认自动。"
+
+msgid ""
+"Progression Mode: Climb All Characters (default) advances across unlocked "
+"characters; Climb Difficulties stays on one character; Single repeats the "
+"selected difficulty for Runs games."
+msgstr "全角色推进（默认）会在已解锁角色间依次推进；单角色升难度停留在一个角色；单局重复按局数重复当前难度。"
+
+msgid ""
+"When enabled (default), a character shown as fully cleared is skipped to the"
+" next character in Climb All Characters mode. Disable to replay cleared "
+"stages."
+msgstr "启用时（默认），全角色推进模式下会跳过显示为已通关的角色并切换下一个角色。关闭后可重打已通关关卡。"
+
+msgid ""
+"Before playing, drag held Knowers into the score-maximizing slot order using"
+" the foreground pointer gesture. Disabled by default; requires a session "
+"that supports dragging."
+msgstr "出牌前使用前台指针拖拽将持有的知者按最高分槽位顺序排列。默认关闭；需要会话支持拖拽。"
+
+msgid ""
+"Number of completed games in Single progression mode (1–99, default 1). "
+"Ignored while climbing difficulties or characters."
+msgstr "单局重复模式下要完成的局数（1–99，默认 1）。在升难度或全角色推进模式下忽略此项。"
+
+msgid ""
+"Automatic free retries after a lost round before stopping (0–99, default 4)."
+" Zero stops on the first defeat. Wins reset the consecutive-loss counter."
+msgstr "失败后自动免费重试的次数，超过后停止（0–99，默认 4）。设为 0 时首次失败即停止。胜利会清零连续失败计数。"
+
+msgid ""
+"Allow in-game shop purchases, sales and upgrades. When disabled the task "
+"only leaves the shop via Next and never buys, sells or refreshes. Enabled by"
+" default."
+msgstr "允许在游戏商店中购买、出售与升级。关闭后任务只通过下一回合离开商店，绝不购买、出售或刷新。默认启用。"
+
+msgid ""
+"Allow spending the run's secret clues to refresh shop offers. Disabled skips"
+" the refresh button in both classic and E_s shops. Enabled by default."
+msgstr "允许花费本局秘闻刷新商店商品。关闭后在经典与 E_s 商店中都会跳过刷新按钮。默认启用。"
+
+msgid ""
+"When a character is cleared in Climb All Characters mode, switch to the next"
+" unlocked character. Disabled stops after the current character. Enabled by "
+"default."
+msgstr "全角色推进模式下角色通关后自动切换到下一个未锁定角色。关闭后当前角色完成后停止。默认启用。"
+
+msgid ""
+"After a won game reaches settlement and rewards are claimed or skipped, "
+"continue to the next stage instead of stopping. Enabled by default."
+msgstr "胜利结算并完成领奖或跳过后，继续下一关而不是停止任务。默认启用。"
+
+msgid ""
+"Click the table's 2x speed control when the current speed is readable as 1.0"
+" and verify it changes to 2.0; unreadable speed is left unchanged. Disabled "
+"by default."
+msgstr "当前速度可读为 1.0 时点击桌面的两倍速按钮并核对是否变为 2.0；无法读取速度时保持原样。默认关闭。"
+
+msgid ""
+"Finale Mode: settlement choice at 红藤尽头: Tally (default) clicks 结算; Finale "
+"enters 红藤之末; Auto enters it only when rewards are enabled."
+msgstr "红藤尽头的结算选择：点击结算（默认）会点结算；进入红藤之末会进入终局；自动则仅在启用领奖时进入红藤之末。"
+
+msgid ""
+"Overall time limit in seconds for the whole run, including retries and "
+"shopping; default 7200, valid 30–7200. The task stops when the limit is "
+"reached."
+msgstr "整次任务的总时间上限（秒），包含重试与购物；默认 7200，有效范围 30–7200。达到上限后任务停止。"
+
+msgid "Card Strategy must be a supported strategy option."
+msgstr "出牌策略必须是受支持的策略选项。"
+
+msgid "Difficulty must be Auto Max or I through VIII."
+msgstr "红藤难度必须是自动最高已解锁或 I 到 VIII。"
+
+msgid "Character must be Auto or a supported character."
+msgstr "出战角色必须是自动或受支持的角色。"
+
+msgid ""
+"Progression Mode must be Climb All Characters, Climb Difficulties or Single."
+msgstr "推进模式必须是全角色推进、单角色升难度或单局重复。"
+
+msgid "Finale Mode must be Tally, Finale or Auto."
+msgstr "终局模式必须是点击结算、进入红藤之末或自动。"
+
+msgid "Runs must be an integer from 1 to 99."
+msgstr "单局模式局数必须是 1 到 99 之间的整数。"
+
+msgid "Retry On Defeat must be an integer from 0 to 99."
+msgstr "失败自动重试次数必须是 0 到 99 之间的整数。"
+
+msgid "Total Timeout (s) must be an integer from 30 to 7200."
+msgstr "总超时（秒）必须是 30 到 7200 之间的整数。"
+
+msgid ""
+"When the current character is cleared, report success and stop instead of "
+"advancing to the next character. Disabled by default."
+msgstr "当前角色通关后报告成功并停止，不再推进到下一角色。默认关闭。"
+
+msgid ""
+"Climb All Characters (default) advances across unlocked characters; Climb "
+"Difficulties stays on one character; Single repeats the selected difficulty "
+"for Runs games."
+msgstr "全角色推进（默认）会在已解锁角色间依次推进；单角色升难度停留在一个角色；单局重复按局数重复当前难度。"
+
+msgid ""
+"Settlement choice at 红藤尽头: Tally (default) clicks 结算; Finale enters 红藤之末; "
+"Auto enters it only when rewards are enabled."
+msgstr "红藤尽头的结算选择：点击结算（默认）会点结算；进入红藤之末会进入终局；自动则仅在启用领奖时进入红藤之末。"

@@ -119,6 +119,50 @@ _CLAIM_LIMIT = _field(
     tip_en="Maximum reward claims per run, with zero disabling claims.",
 )
 
+_CARD_STRATEGY_OPTIONS = (
+    ("Classic", "经典策略", "Classic"),
+    ("E_s", "E_s 策略", "E_s"),
+    ("Flush Priority", "同色优先（库拉蒂）", "Flush Priority"),
+    ("Smart Speedrun", "综合速通", "Smart Speedrun"),
+    ("Classic Value", "原版估分", "Classic Value"),
+    ("Orphan Growth", "孤行成长流（试验）", "Orphan Growth (experimental)"),
+    ("High Score", "高分稳过（试验）", "High Score (experimental)"),
+)
+
+_CARD_DIFFICULTY_OPTIONS = (
+    ("Auto Max", "自动最高已解锁", "Auto Max"),
+    ("I", "I 门外人大厅", "I"),
+    ("II", "II 公共休息室", "II"),
+    ("III", "III 静默廊道", "III"),
+    ("IV", "IV 竞秘者沙龙", "IV"),
+    ("V", "V 圆桌小厅", "V"),
+    ("VI", "VI 丝绒耳室", "VI"),
+    ("VII", "VII 烛照之台", "VII"),
+    ("VIII", "VIII 红藤深处", "VIII"),
+)
+
+_CARD_CHARACTER_OPTIONS = (
+    ("Auto", "自动（当前角色）", "Auto"),
+    ("Red Rose", "红蔷薇", "Red Rose"),
+    ("Alf", "阿芙", "Alf"),
+    ("Lorin", "劳伦", "Lorin"),
+    ("Bentham", "边沁", "Bentham"),
+    ("Argos", "尔阁", "Argos"),
+    ("Gratia", "库拉蒂", "Gratia"),
+)
+
+_CARD_PROGRESSION_OPTIONS = (
+    ("Climb All Characters", "全角色推进", "Climb All Characters"),
+    ("Climb Difficulties", "单角色升难度", "Climb Difficulties"),
+    ("Single", "单局重复", "Single"),
+)
+
+_CARD_FINALE_OPTIONS = (
+    ("Tally", "点击结算", "Tally"),
+    ("Finale", "进入红藤之末", "Finale"),
+    ("Auto", "领奖时自动进入", "Auto"),
+)
+
 _COFFEE_MODE_OPTIONS = (
     ("Daily", "日常模式", "Daily"),
     ("Fast", "快速模式", "Fast"),
@@ -204,8 +248,8 @@ TASK_SETTINGS: dict[str, dict] = {
         "note_en": "",
     },
     "AutoCardGameTask": {
-        "summary_zh": "自动进行红藤卡牌战役：按当前手牌选择出牌与弃牌，通关并继续推进。",
-        "summary_en": "Plays the Redvine card campaign automatically: choose plays and discards from your hand and advance through cleared stages.",
+        "summary_zh": "自动进行红藤卡牌战役：按所选策略出牌与购买，按难度、角色与推进模式循环，并遵守局数、重试、商店与终局设置。",
+        "summary_en": "Plays the Redvine card campaign automatically with the chosen strategy, difficulty, character and progression mode while honouring run, retry, shop and finale settings.",
         "fields": (
             _field(
                 "Claim Rewards", "领取红藤卡牌奖励", "Claim Redvine card rewards", kind="bool",
@@ -215,7 +259,7 @@ TASK_SETTINGS: dict[str, dict] = {
             _field(
                 "Use E_s Strategy", "使用 E_s 策略（实验性）", "Use E_s strategy (experimental)", kind="bool",
                 tip_zh="启用上游 v1.0.21 的 E_s 配对推演、较高商店购买目标和可选知者出售；默认仍使用经典策略。",
-                tip_en="Enables upstream's E_s paired rollouts, higher shop targets, and optional Knower selling; the classic strategy stays the default.",
+                tip_en="Enables upstream E_s paired rollouts, higher shop targets, and optional Knower selling while Classic remains default.",
             ),
             _field(
                 "Allow Selling Knowers", "允许出售知者", "Allow selling Knowers", kind="bool",
@@ -224,6 +268,94 @@ TASK_SETTINGS: dict[str, dict] = {
                 requires=("Use E_s Strategy", True),
                 disabled_zh="未生效：需先开启「使用 E_s 策略」",
                 disabled_en="Inactive: turn on “Use E_s strategy” first.",
+            ),
+            _field(
+                "Card Strategy", "出牌策略", "Card strategy", kind="enum",
+                options=_CARD_STRATEGY_OPTIONS,
+                tip_zh="选择红藤出牌与商店策略，默认经典；选经典时仍可由 E_s 开关启用 E_s。",
+                tip_en="Selects the Redvine play and shop strategy, defaulting to Classic while the E_s switch still enables E_s.",
+            ),
+            _field(
+                "Advice Only", "只看建议", "Advice only", kind="bool",
+                tip_zh="只读取手牌与商店并记录策略建议，不点击、不购买、不出售也不关闭任何弹窗。",
+                tip_en="Reads hands and shops and logs strategy advice without clicking, buying, selling or closing popups.",
+            ),
+            _field(
+                "Difficulty", "红藤难度", "Redvine difficulty", kind="enum",
+                options=_CARD_DIFFICULTY_OPTIONS,
+                tip_zh="指定新开局使用的难度 I 到 VIII，自动则按角色页进度选择已解锁的最高难度。",
+                tip_en="Sets difficulty I through VIII for new runs, while Auto Max follows unlocked progress on the character page.",
+            ),
+            _field(
+                "Character", "出战角色", "Character deck", kind="enum",
+                options=_CARD_CHARACTER_OPTIONS,
+                tip_zh="指定要出战的角色牌组，自动则沿用大厅当前角色，指定时会循环切换直到匹配。",
+                tip_en="Chooses the character deck, with Auto keeping the lobby character and named values cycling until matched.",
+            ),
+            _field(
+                "Progression Mode", "推进模式", "Progression mode", kind="enum",
+                options=_CARD_PROGRESSION_OPTIONS,
+                tip_zh="选择全角色推进、单角色升难度或单局重复，默认全角色推进。",
+                tip_en="Selects climbing all characters, climbing difficulties on one character, or repeating single runs, defaulting to all characters.",
+            ),
+            _field(
+                "Skip Cleared", "跳过已通关", "Skip cleared", kind="bool",
+                tip_zh="角色显示已通关时在全角色推进模式下跳过并切换，关闭后允许重打已通关角色。",
+                tip_en="Skips fully cleared characters in all-character mode and, when off, allows replaying cleared stages.",
+            ),
+            _field(
+                "Reorder Informants", "知者重排", "Reorder informants", kind="bool",
+                tip_zh="出牌前用前台拖拽把手牌中的知者按离线测算的最高分槽位顺序排列。",
+                tip_en="Drags held Knowers into the highest-scoring slot order using a foreground gesture before playing.",
+            ),
+            _field(
+                "Runs", "单局模式局数", "Runs in single mode", kind="int",
+                minimum=1, maximum=99, step=1, decimals=0,
+                tip_zh="单局重复模式下要完成的局数，其他推进模式忽略该值。",
+                tip_en="Number of completed games in Single progression mode, ignored by the other progression modes.",
+            ),
+            _field(
+                "Retry On Defeat", "失败自动重试次数", "Retries on defeat", kind="int",
+                minimum=0, maximum=99, step=1, decimals=0,
+                tip_zh="失败后自动重试的次数，设为 0 时首次失败即停止，胜利会清零计数。",
+                tip_en="Automatic free retries after defeat, with zero stopping on the first loss and wins resetting the count.",
+            ),
+            _field(
+                "Shop Enabled", "启用商店", "Shop enabled", kind="bool",
+                tip_zh="允许在商店购买、出售与升级，关闭后只点下一回合离开而不买卖或刷新。",
+                tip_en="Allows shop purchases, sales and upgrades and, when off, only leaves via Next without buying or refreshing.",
+            ),
+            _field(
+                "Refresh Shop", "允许刷新商店", "Refresh shop", kind="bool",
+                tip_zh="允许花费秘闻刷新商店商品，关闭后会跳过经典与 E_s 商店的刷新按钮。",
+                tip_en="Allows spending secret clues to refresh offers and, when off, skips refresh in both classic and E_s shops.",
+            ),
+            _field(
+                "Auto Switch Role", "自动换角色", "Auto switch role", kind="bool",
+                tip_zh="全角色推进时通关后自动切到下一个未锁定角色，关闭则停在当前角色。",
+                tip_en="Switches to the next unlocked character after clearing in all-character mode and stops when disabled.",
+            ),
+            _field(
+                "Continue After Claim", "领奖后继续下一关", "Continue after claim", kind="bool",
+                tip_zh="胜利结算并领奖或跳过后继续下一关，关闭则每次胜利后停止任务。",
+                tip_en="Continues to the next stage after a win settles and rewards are claimed or skipped, stopping when off.",
+            ),
+            _field(
+                "Speed Up", "启用倍速按钮", "Speed up", kind="bool",
+                tip_zh="桌面速度可读为一倍时点击两倍速并核对变化，读不到速度时保持原样。",
+                tip_en="Clicks the two-times table speed control when one-times is readable and verifies the change, leaving unreadable speeds untouched.",
+            ),
+            _field(
+                "Finale Mode", "终局模式", "Finale mode", kind="enum",
+                options=_CARD_FINALE_OPTIONS,
+                tip_zh="红藤尽头结算时默认点结算，选择终局会进入红藤之末，自动则在开启领奖时进入。",
+                tip_en="At the Redvine end settlement, Tally clicks settlement, Finale enters the finale, and Auto enters it when claiming rewards.",
+            ),
+            _field(
+                "Total Timeout (s)", "总超时（秒）", "Total timeout (s)", kind="int",
+                minimum=30, maximum=7200, step=1, decimals=0,
+                tip_zh="整次任务的总时间上限（秒），包含购物与重试，到达上限后停止。",
+                tip_en="Overall time limit in seconds for the whole run including shopping and retries, stopping when reached.",
             ),
             _field(
                 "Kurati Flush Strategy", "库拉蒂同花策略", "Kurati flush strategy", kind="bool",
@@ -237,8 +369,8 @@ TASK_SETTINGS: dict[str, dict] = {
             ),
             _CLAIM_LIMIT,
         ),
-        "note_zh": "开启领奖且上限大于零时，每次消耗 5 行程。高级策略选项默认全部关闭，仅经离线测试。",
-        "note_en": "Enable claiming and set a positive limit to spend 5 travel passes per claim. All advanced strategy options are off by default and tested offline only.",
+        "note_zh": "开启领奖且上限大于零时，每次消耗 5 行程；任务不会购买体力或补充行程。只看建议模式只读不点击。部分新选项与坐标仅经离线测试，未真机校准。",
+        "note_en": "Enable claiming and set a positive limit to spend 5 travel passes per claim; the task never buys stamina or refills passes. Advice Only is read-only. Some new options and coordinates are tested offline only and not yet calibrated on a live client.",
     },
     "AutoCoffeeTask": {
         "summary_zh": "自动经营咖啡工坊，按所选模式完成营业、结算并领取奖励。",

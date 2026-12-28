@@ -3543,3 +3543,330 @@ msgstr ""
 "when Allow Stamina Item Use is on. Each bottle is planned only when it "
 "unlocks an affordable battle under the same budget and reserve, and the "
 "queue never uses them."
+
+msgid ""
+"Automatically plays the Redvine card campaign: recognises your own hand, "
+"chooses plays and discards, shops, retries losses and advances characters "
+"and difficulties until all are cleared. Foreground only; Simplified Chinese "
+"UI with a 16:9 game client. Automatic claiming is enabled by default; each "
+"claim costs 5 travel passes. Stamina or travel-pass refill/supplement "
+"prompts are always cancelled and stop the task; End of Redvine is only "
+"entered when Finale Mode explicitly enables it. Advice Only never clicks, "
+"buys or closes popups."
+msgstr ""
+"Automatically plays the Redvine card campaign: recognises your own hand, "
+"chooses plays and discards, shops, retries losses and advances characters "
+"and difficulties until all are cleared. Foreground only; Simplified Chinese "
+"UI with a 16:9 game client. Automatic claiming is enabled by default; each "
+"claim costs 5 travel passes. Stamina or travel-pass refill/supplement "
+"prompts are always cancelled and stop the task; End of Redvine is only "
+"entered when Finale Mode explicitly enables it. Advice Only never clicks, "
+"buys or closes popups."
+
+msgid "Card Strategy"
+msgstr "Card Strategy"
+
+msgid "Advice Only"
+msgstr "Advice Only"
+
+msgid "Character"
+msgstr "Character"
+
+msgid "Progression Mode"
+msgstr "Progression Mode"
+
+msgid "Skip Cleared"
+msgstr "Skip Cleared"
+
+msgid "Reorder Informants"
+msgstr "Reorder Informants"
+
+msgid "Retry On Defeat"
+msgstr "Retry On Defeat"
+
+msgid "Shop Enabled"
+msgstr "Shop Enabled"
+
+msgid "Refresh Shop"
+msgstr "Refresh Shop"
+
+msgid "Auto Switch Role"
+msgstr "Auto Switch Role"
+
+msgid "Continue After Claim"
+msgstr "Continue After Claim"
+
+msgid "Speed Up"
+msgstr "Speed Up"
+
+msgid "Finale Mode"
+msgstr "Finale Mode"
+
+msgid "Total Timeout (s)"
+msgstr "Total Timeout (s)"
+
+msgid "Classic"
+msgstr "Classic"
+
+msgid "E_s"
+msgstr "E_s"
+
+msgid "Flush Priority"
+msgstr "Flush Priority"
+
+msgid "Smart Speedrun"
+msgstr "Smart Speedrun"
+
+msgid "Classic Value"
+msgstr "Classic Value"
+
+msgid "Orphan Growth"
+msgstr "Orphan Growth"
+
+msgid "High Score"
+msgstr "High Score"
+
+msgid "Auto Max"
+msgstr "Auto Max"
+
+msgid "I"
+msgstr "I"
+
+msgid "II"
+msgstr "II"
+
+msgid "III"
+msgstr "III"
+
+msgid "IV"
+msgstr "IV"
+
+msgid "V"
+msgstr "V"
+
+msgid "VI"
+msgstr "VI"
+
+msgid "VII"
+msgstr "VII"
+
+msgid "VIII"
+msgstr "VIII"
+
+msgid "Red Rose"
+msgstr "Red Rose"
+
+msgid "Alf"
+msgstr "Alf"
+
+msgid "Lorin"
+msgstr "Lorin"
+
+msgid "Bentham"
+msgstr "Bentham"
+
+msgid "Argos"
+msgstr "Argos"
+
+msgid "Gratia"
+msgstr "Gratia"
+
+msgid "Climb All Characters"
+msgstr "Climb All Characters"
+
+msgid "Climb Difficulties"
+msgstr "Climb Difficulties"
+
+msgid "Single"
+msgstr "Single"
+
+msgid "Tally"
+msgstr "Tally"
+
+msgid "Finale"
+msgstr "Finale"
+
+msgid ""
+"Play and shop policy: Classic (default), E_s, Flush Priority, Smart "
+"Speedrun, Classic Value, Orphan Growth (experimental) or High Score "
+"(experimental). Use E_s Strategy still selects E_s when Card Strategy is "
+"Classic."
+msgstr ""
+"Play and shop policy: Classic (default), E_s, Flush Priority, Smart "
+"Speedrun, Classic Value, Orphan Growth (experimental) or High Score "
+"(experimental). Use E_s Strategy still selects E_s when Card Strategy is "
+"Classic."
+
+msgid ""
+"Read-only coaching mode. Reads the current hand and shop and logs the "
+"selected strategy's suggestions without clicking, buying, selling or closing"
+" any popup. Disabled by default."
+msgstr ""
+"Read-only coaching mode. Reads the current hand and shop and logs the "
+"selected strategy's suggestions without clicking, buying, selling or closing"
+" any popup. Disabled by default."
+
+msgid ""
+"Redvine difficulty for newly started runs: Auto Max picks the next unlocked "
+"difficulty from the character page progress; I through VIII selects that "
+"row. Default Auto Max."
+msgstr ""
+"Redvine difficulty for newly started runs: Auto Max picks the next unlocked "
+"difficulty from the character page progress; I through VIII selects that "
+"row. Default Auto Max."
+
+msgid ""
+"Character deck to play: Auto keeps the current lobby character; Red Rose, "
+"Alf, Lorin, Bentham, Argos or Gratia switches to that character. Default "
+"Auto."
+msgstr ""
+"Character deck to play: Auto keeps the current lobby character; Red Rose, "
+"Alf, Lorin, Bentham, Argos or Gratia switches to that character. Default "
+"Auto."
+
+msgid ""
+"Progression Mode: Climb All Characters (default) advances across unlocked "
+"characters; Climb Difficulties stays on one character; Single repeats the "
+"selected difficulty for Runs games."
+msgstr ""
+"Progression Mode: Climb All Characters (default) advances across unlocked "
+"characters; Climb Difficulties stays on one character; Single repeats the "
+"selected difficulty for Runs games."
+
+msgid ""
+"When enabled (default), a character shown as fully cleared is skipped to the"
+" next character in Climb All Characters mode. Disable to replay cleared "
+"stages."
+msgstr ""
+"When enabled (default), a character shown as fully cleared is skipped to the"
+" next character in Climb All Characters mode. Disable to replay cleared "
+"stages."
+
+msgid ""
+"Before playing, drag held Knowers into the score-maximizing slot order using"
+" the foreground pointer gesture. Disabled by default; requires a session "
+"that supports dragging."
+msgstr ""
+"Before playing, drag held Knowers into the score-maximizing slot order using"
+" the foreground pointer gesture. Disabled by default; requires a session "
+"that supports dragging."
+
+msgid ""
+"Number of completed games in Single progression mode (1–99, default 1). "
+"Ignored while climbing difficulties or characters."
+msgstr ""
+"Number of completed games in Single progression mode (1–99, default 1). "
+"Ignored while climbing difficulties or characters."
+
+msgid ""
+"Automatic free retries after a lost round before stopping (0–99, default 4)."
+" Zero stops on the first defeat. Wins reset the consecutive-loss counter."
+msgstr ""
+"Automatic free retries after a lost round before stopping (0–99, default 4)."
+" Zero stops on the first defeat. Wins reset the consecutive-loss counter."
+
+msgid ""
+"Allow in-game shop purchases, sales and upgrades. When disabled the task "
+"only leaves the shop via Next and never buys, sells or refreshes. Enabled by"
+" default."
+msgstr ""
+"Allow in-game shop purchases, sales and upgrades. When disabled the task "
+"only leaves the shop via Next and never buys, sells or refreshes. Enabled by"
+" default."
+
+msgid ""
+"Allow spending the run's secret clues to refresh shop offers. Disabled skips"
+" the refresh button in both classic and E_s shops. Enabled by default."
+msgstr ""
+"Allow spending the run's secret clues to refresh shop offers. Disabled skips"
+" the refresh button in both classic and E_s shops. Enabled by default."
+
+msgid ""
+"When a character is cleared in Climb All Characters mode, switch to the next"
+" unlocked character. Disabled stops after the current character. Enabled by "
+"default."
+msgstr ""
+"When a character is cleared in Climb All Characters mode, switch to the next"
+" unlocked character. Disabled stops after the current character. Enabled by "
+"default."
+
+msgid ""
+"After a won game reaches settlement and rewards are claimed or skipped, "
+"continue to the next stage instead of stopping. Enabled by default."
+msgstr ""
+"After a won game reaches settlement and rewards are claimed or skipped, "
+"continue to the next stage instead of stopping. Enabled by default."
+
+msgid ""
+"Click the table's 2x speed control when the current speed is readable as 1.0"
+" and verify it changes to 2.0; unreadable speed is left unchanged. Disabled "
+"by default."
+msgstr ""
+"Click the table's 2x speed control when the current speed is readable as 1.0"
+" and verify it changes to 2.0; unreadable speed is left unchanged. Disabled "
+"by default."
+
+msgid ""
+"Finale Mode: settlement choice at 红藤尽头: Tally (default) clicks 结算; Finale "
+"enters 红藤之末; Auto enters it only when rewards are enabled."
+msgstr ""
+"Finale Mode: settlement choice at 红藤尽头: Tally (default) clicks 结算; Finale "
+"enters 红藤之末; Auto enters it only when rewards are enabled."
+
+msgid ""
+"Overall time limit in seconds for the whole run, including retries and "
+"shopping; default 7200, valid 30–7200. The task stops when the limit is "
+"reached."
+msgstr ""
+"Overall time limit in seconds for the whole run, including retries and "
+"shopping; default 7200, valid 30–7200. The task stops when the limit is "
+"reached."
+
+msgid "Card Strategy must be a supported strategy option."
+msgstr "Card Strategy must be a supported strategy option."
+
+msgid "Difficulty must be Auto Max or I through VIII."
+msgstr "Difficulty must be Auto Max or I through VIII."
+
+msgid "Character must be Auto or a supported character."
+msgstr "Character must be Auto or a supported character."
+
+msgid ""
+"Progression Mode must be Climb All Characters, Climb Difficulties or Single."
+msgstr ""
+"Progression Mode must be Climb All Characters, Climb Difficulties or Single."
+
+msgid "Finale Mode must be Tally, Finale or Auto."
+msgstr "Finale Mode must be Tally, Finale or Auto."
+
+msgid "Runs must be an integer from 1 to 99."
+msgstr "Runs must be an integer from 1 to 99."
+
+msgid "Retry On Defeat must be an integer from 0 to 99."
+msgstr "Retry On Defeat must be an integer from 0 to 99."
+
+msgid "Total Timeout (s) must be an integer from 30 to 7200."
+msgstr "Total Timeout (s) must be an integer from 30 to 7200."
+
+msgid ""
+"When the current character is cleared, report success and stop instead of "
+"advancing to the next character. Disabled by default."
+msgstr ""
+"When the current character is cleared, report success and stop instead of "
+"advancing to the next character. Disabled by default."
+
+msgid ""
+"Climb All Characters (default) advances across unlocked characters; Climb "
+"Difficulties stays on one character; Single repeats the selected difficulty "
+"for Runs games."
+msgstr ""
+"Climb All Characters (default) advances across unlocked characters; Climb "
+"Difficulties stays on one character; Single repeats the selected difficulty "
+"for Runs games."
+
+msgid ""
+"Settlement choice at 红藤尽头: Tally (default) clicks 结算; Finale enters 红藤之末; "
+"Auto enters it only when rewards are enabled."
+msgstr ""
+"Settlement choice at 红藤尽头: Tally (default) clicks 结算; Finale enters 红藤之末; "
+"Auto enters it only when rewards are enabled."

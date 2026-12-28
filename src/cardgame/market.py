@@ -11,11 +11,46 @@ except ImportError:  # pragma: no cover - direct script-style import
 
 
 WEIGHTS = {
-    '二进之冠': 13, '双射之冠': 16, '同盟': 12, '苦修': 13, '节俭': 14, '加冕': 13, '饱和集': 10, '穷途之冠': 12,
+    '弃子之冠': 11, '二进之冠': 13, '双射之冠': 16, '同盟': 12, '苦修': 13, '节俭': 14, '加冕': 13,
+    '饱和集': 10, '穷途之冠': 12, '公信之冠': 15, '孤行之冠': 15, '稳定结构': 13, '镜中之冠': 10,
+    '同乐之冠': 10, '众者之冠': 9, '流淌之冠': 9, '奇巧之冠': 8, '白银生长': 10, '群像': 6,
     '辐射': 9, '同谋': 10, '上流阶层': 9, '孪生之冠': 11, '双子之冠': 8, '最后一战': 10,
     '安可': 7, '亲与爱': 9, '顺与从': 8, '跳跃': 7, '偶数至上': 6, '奇数至上': 6, '储君之冠': 8,
-    '特权': 9, '首秀': 7, '默契之冠': 8, '血亲之冠': 7, '偶合之冠': 7, '金月之冠': 7, '霜雪之冠': 7, '长风之冠': 7, '血蔷之冠': 7,
+    '特权': 9, '首秀': 7, '默契之冠': 8, '血亲之冠': 7, '偶合之冠': 7, '金月之冠': 7, '霜雪之冠': 7,
+    '长风之冠': 7, '血蔷之冠': 7,
 }
+GROWTH_WEIGHTS = {**WEIGHTS, '孤行之冠': 40, '稳定结构': 12, '弃子之冠': 16, '二进之冠': 8,
+                  '双射之冠': 12, '饱和集': 8}
+EFFECTS = {
+    '公信之冠': '将当前传闻类型等级总和x2增加至可信度当前可信度+0',
+    '孤行之冠': '每打出1张未被计分的传闻,这名知情者获得+4可信度当前可信度+5',
+    '稳定结构': '计分时,若恰好仅有2张传闻不参与计分,这名知情者获得+10可信度当前可信度+0',
+    '群像': '所有传闻均视为人物传闻',
+    '奇巧之冠': '奇数传闻(A、9、7、5、3)计分时+31传闻',
+    '众者之冠': '打出的传闻包含三方类型+12可信度',
+    '镜中之冠': '打出的传闻包含双发类型+10可信度',
+    '同乐之冠': '打出的传闻包含同族类型+10可信度',
+    '流淌之冠': '打出的传闻包含连环类型+12可信度',
+    '白银生长': '回合结束时获得4则秘密线索',
+}
+RADIATE_CONFLICTS = {'二进之冠', '孤行之冠', '稳定结构', '弃子之冠'}
+
+
+def matches_effect(name, desc):
+    if name not in EFFECTS:
+        return True
+    from unicodedata import normalize
+    text = ''.join(normalize('NFKC', desc).split()).replace('×', 'x')
+    return re.search(re.escape(EFFECTS[name]) + r'(?!\d)', text) is not None
+
+
+def compatible(name, held):
+    if name == '辐射':
+        return not held & RADIATE_CONFLICTS
+    if name in RADIATE_CONFLICTS:
+        return '辐射' not in held
+    return name != '群像' or bool(held & {'上流阶层', '首秀', '安可'})
+
 # 库拉蒂's classic shop. No additional item types or sale actions.
 KURATI_WEIGHTS = {**WEIGHTS,
     '同盟': 0, '霜雪之冠': 0, '血蔷之冠': 0, '饱和集': 19, '亲与爱': 19,
@@ -107,6 +142,8 @@ def offers(st, ls, *, weights=None):
                 w += 5
             rec = None
         elif n in weights and n not in held and slots > 0 and not (st.get('no_face') and n in ('加冕', '上流阶层', '首秀', '安可')):  # these need J/Q/K in the deck
+            if not compatible(n, held) or not matches_effect(n, desc):
+                continue
             if n == '二进之冠' and '辐射' in held:
                 continue
             w = weights[n]
@@ -128,6 +165,20 @@ def offers(st, ls, *, weights=None):
                 w += 5
             if n == '亲与爱' and '同盟' in held:
                 w += 5
+            if n == '白银生长' and rnd > 6:
+                w -= 5
+            if n == '群像':
+                w += 8
+            if n == '奇巧之冠' and '奇数至上' in held:
+                w += 4
+            if st.get('no_face') and n in ('偶合之冠', '偶数至上', '奇数至上', '奇巧之冠'):
+                w += 3
+            if n == '同乐之冠' and '同盟' in held:
+                w += 3
+            if n == '流淌之冠' and '跳跃' in held:
+                w += 3
+            if n == '最后一战' and rnd >= 7 and not (held & {'苦修', '加冕', '亲与爱', '顺与从'}):
+                w += 2
             if n in ('特权', '跳跃', '首秀', '同盟', '金月之冠', '长风之冠', '血蔷之冠', '霜雪之冠', '偶合之冠') and '双射之冠' in held:
                 w -= 3
             if slots <= 2 and w < 11:
@@ -147,6 +198,12 @@ def offers(st, ls, *, weights=None):
         if w >= 8:
             rows.append((w, n, x, y, rec))
     return sorted(rows, key=lambda item: -item[0])
+
+
+def weights_for(strategy_name):
+    if strategy_name in ('growth', 'orphan_growth', 'Orphan Growth'):
+        return GROWTH_WEIGHTS
+    return None
 
 
 def select_lagers(st, rows):

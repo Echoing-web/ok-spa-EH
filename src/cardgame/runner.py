@@ -35,7 +35,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from src.task_control import is_task_cancel
 
 try:  # imported as ``cardgame.runner`` / ``src.cardgame.runner``
-    from . import advise, market, planner, recog, strategy, target_guard
+    from . import advise, decision, market, planner, policies, recog, strategy, target_guard
     from .errors import CardGameExit, _Stop
     from .shared import (
         DISC_BTN,
@@ -67,8 +67,10 @@ try:  # imported as ``cardgame.runner`` / ``src.cardgame.runner``
     from .store import CardGameStore
 except ImportError:  # pragma: no cover - direct script-style import
     import advise  # type: ignore
+    import decision  # type: ignore
     import market  # type: ignore
     import planner  # type: ignore
+    import policies  # type: ignore
     import recog  # type: ignore
     import strategy  # type: ignore
     import target_guard  # type: ignore
@@ -114,6 +116,8 @@ FIX = {
     "跳过": (706, 989),
     "取消": (788, 763),
     "继续": (960, 900),
+    "红藤尽头": (1219, 970),
+    "倍速": (206, 57),
 }
 MONEY_BOX = (330, 38, 430, 92)
 
@@ -121,6 +125,22 @@ MONEY_BOX = (330, 38, 430, 92)
 # cleared count and the total difficulty count to be equal and greater than 0.
 _DONE_RE = re.compile(r"已通[^\d|]{0,3}?(\d{1,3})\s*[/／]\s*(\d{1,3})(?!\d)")
 _LOCKED_RE = re.compile(r"未解锁|解锁条件")
+_DIFFICULTY_ROMANS = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII")
+_DIFFICULTY_NAMES = (
+    "门外人大厅", "公共休息室", "静默廊道", "竞秘者沙龙",
+    "圆桌小厅", "丝绒耳室", "烛照之台", "红藤深处",
+)
+_DIFFICULTY_RE = re.compile(r"难度\s*[:：]?\s*(VIII|VII|III|VI|IV|II|V|I)(?![A-Z])")
+_CHARACTER_NAMES = {
+    "red rose": "红蔷薇", "red_rose": "红蔷薇", "01_red_rose": "红蔷薇", "红蔷薇": "红蔷薇",
+    "alf": "阿芙", "02_alf": "阿芙", "阿芙": "阿芙",
+    "lorin": "劳伦", "03_lorin": "劳伦", "劳伦": "劳伦",
+    "bentham": "边沁", "04_bentham": "边沁", "边沁": "边沁",
+    "argos": "尔阁", "argo": "尔阁", "05_argos": "尔阁", "尔阁": "尔阁",
+    "gratia": "库拉蒂", "06_gratia": "库拉蒂", "库拉蒂": "库拉蒂",
+}
+INFORMANT_X = 339
+INFORMANT_SLOT_Y = (188, 242, 296, 351, 405, 459)
 
 
 def _cleared(text):
@@ -128,6 +148,96 @@ def _cleared(text):
         int(match[1]) == int(match[2]) > 0
         for match in _DONE_RE.finditer(str(text))
     )
+
+
+def _progress(text):
+    """Return the first (cleared, total) progress pair shown on a character page."""
+    for match in _DONE_RE.finditer(str(text)):
+        cleared, total = int(match[1]), int(match[2])
+        if total > 0 and 0 <= cleared <= total:
+            return cleared, total
+    return None
+
+
+def _selected_difficulty(text):
+    text = str(text)
+    match = _DIFFICULTY_RE.search(text)
+    if match:
+        return _DIFFICULTY_ROMANS.index(match.group(1)) + 1
+    compact = re.sub(r"[\s:：|｜]", "", text)
+    for index, name in enumerate(_DIFFICULTY_NAMES, 1):
+        if name in compact:
+            return index
+    return None
+
+
+def _normalize_difficulty(value):
+    if value is None or isinstance(value, bool):
+        if value is None:
+            return 0
+        raise ValueError("difficulty must be Auto Max or I through VIII")
+    if isinstance(value, int):
+        if value == 0:
+            return 0
+        if 1 <= value <= 8:
+            return value
+        raise ValueError("difficulty must be Auto Max or I through VIII")
+    key = str(value).strip().upper().replace("难度", "")
+    if key in ("", "AUTO", "AUTO MAX", "AUTO_MAX", "自动", "自动最高", "自动最高已解锁"):
+        return 0
+    if key in ("1", "2", "3", "4", "5", "6", "7", "8"):
+        return int(key)
+    if key in _DIFFICULTY_ROMANS:
+        return _DIFFICULTY_ROMANS.index(key) + 1
+    raw = str(value).strip()
+    for index, name in enumerate(_DIFFICULTY_NAMES, 1):
+        if name in raw or raw.endswith(" " + _DIFFICULTY_ROMANS[index - 1]) or raw.startswith(_DIFFICULTY_ROMANS[index - 1] + " "):
+            return index
+    raise ValueError("difficulty must be Auto Max or I through VIII")
+
+
+def _normalize_character(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError("character must be Auto or a supported character name")
+    text = str(value).strip()
+    if text.lower() in ("auto", "none", "自动", "沿用当前角色"):
+        return None
+    target = _CHARACTER_NAMES.get(text) or _CHARACTER_NAMES.get(text.lower())
+    if target is None:
+        raise ValueError("character must be Auto or a supported character name")
+    return target
+
+
+def _normalize_progression(value):
+    if value is None or value == "":
+        return "climb_all_characters"
+    key = str(value).strip().lower().replace(" ", "_").replace("-", "_")
+    aliases = {
+        "single": "single", "单关重复": "single", "单局重复": "single",
+        "climb_difficulties": "climb_difficulties", "climb_difficulty": "climb_difficulties",
+        "单角色推图": "climb_difficulties", "单角色升难度": "climb_difficulties",
+        "climb_all_characters": "climb_all_characters", "climb_characters": "climb_all_characters",
+        "全角色推图": "climb_all_characters", "全角色推进": "climb_all_characters",
+    }
+    if key not in aliases:
+        raise ValueError("progression_mode must be single, climb_difficulties or climb_all_characters")
+    return aliases[key]
+
+
+def _normalize_finale(value):
+    if value is None or value == "":
+        return "tally"
+    key = str(value).strip().lower().replace(" ", "_")
+    aliases = {
+        "tally": "tally", "settle": "tally", "直接结算": "tally", "结算": "tally", "点击结算": "tally",
+        "finale": "finale", "red_vine_end": "finale", "进入红藤之末": "finale", "红藤之末": "finale",
+        "auto": "auto", "自动": "auto", "领奖时自动进入": "auto", "自动进入": "auto",
+    }
+    if key not in aliases:
+        raise ValueError("finale_mode must be Tally, Finale or Auto")
+    return aliases[key]
 
 
 _STOP_WORDS = (
@@ -237,6 +347,22 @@ class CardGameRunner:
         allow_sell=False,
         prefer_flush=False,
         stop_after_one=False,
+        strategy="classic",
+        card_strategy=None,
+        advice_only=False,
+        difficulty="auto",
+        character="auto",
+        progression_mode="climb_all_characters",
+        skip_cleared=True,
+        reorder_informants=False,
+        runs=1,
+        shop_enabled=True,
+        refresh_shop=True,
+        auto_switch_role=True,
+        continue_after_claim=True,
+        speed_up=False,
+        finale_mode="tally",
+        total_timeout=7200.0,
     ):
         if mode not in ("campaign", "single", "pilot"):
             raise ValueError("mode must be 'campaign', 'single' or 'pilot'")
@@ -250,9 +376,22 @@ class CardGameRunner:
             ("max_errors", max_errors, 1),
             ("max_transient", max_transient, 0),
             ("max_character_hops", max_character_hops, 1),
+            ("total_timeout", total_timeout, 0.0),
         ):
             if not isinstance(value, (int, float)) or isinstance(value, bool) or value < minimum or not math.isfinite(value):
                 raise ValueError(f"{name} must be a finite number >= {minimum}")
+        if card_strategy is not None:
+            if strategy not in ("classic", None) and decision.normalize_strategy(strategy) != decision.normalize_strategy(card_strategy):
+                raise ValueError("strategy and card_strategy disagree")
+            strategy = card_strategy
+        try:
+            resolved_strategy = decision.normalize_strategy(strategy, bool(experimental_strategy))
+        except ValueError:
+            raise
+        if not isinstance(runs, int) or isinstance(runs, bool) or not 1 <= runs <= 99:
+            raise ValueError("runs must be an integer from 1 to 99")
+        if not isinstance(advice_only, bool):
+            raise ValueError("advice_only must be true or false")
 
         self.session = session
         self.claim_budget = None
@@ -264,12 +403,35 @@ class CardGameRunner:
         self.max_errors = int(max_errors)
         self.max_transient = int(max_transient)
         self.max_character_hops = int(max_character_hops)
-        self.experimental_strategy = bool(experimental_strategy)
-        # Selling is part of the E_s shop only; a stray switch must never
-        # change the classic mode's transactions.
-        self.allow_sell = bool(allow_sell and self.experimental_strategy)
+        self.experimental_strategy = bool(experimental_strategy) or resolved_strategy == decision.ES
+        self.strategy_name = resolved_strategy
+        self.strategy = resolved_strategy
+        self.card_strategy = resolved_strategy
+        # Selling is supported by the E_s and High Score shops only.
+        self.allow_sell = bool(allow_sell and resolved_strategy in (decision.ES, decision.HIGH_SCORE))
         self.prefer_flush = bool(prefer_flush)
         self.stop_after_one = bool(stop_after_one)
+        self.advice_only = advice_only
+        self.difficulty = _normalize_difficulty(difficulty)
+        self.character = _normalize_character(character)
+        self.progression_mode = _normalize_progression(progression_mode)
+        self.skip_cleared = bool(skip_cleared)
+        self.reorder_informants = bool(reorder_informants)
+        self.runs = runs
+        self.shop_enabled = bool(shop_enabled)
+        self.refresh_shop = bool(refresh_shop)
+        self.auto_switch_role = bool(auto_switch_role)
+        self.continue_after_claim = bool(continue_after_claim)
+        self.speed_up = bool(speed_up)
+        self.finale_mode = _normalize_finale(finale_mode)
+        self.total_timeout = float(total_timeout)
+        self._started = None
+        self._deadline = None
+        self._cleared_progress = None
+        self._reordered_round = None
+        self._speed_round = None
+        self._speed_attempts = 0
+        self._speed_done = False
 
         if state_path is None and state_dir is None:
             state_dir = getattr(session, "state_dir", None)
@@ -864,6 +1026,253 @@ class CardGameRunner:
         self._save_debug(self._last_frame, "char_done")
         raise _Stop("切换下一个角色失败（看 char_done）")
 
+    # ------------------------------------------------------- extended options
+    def _difficulty_point(self, level):
+        return (158, 177 + 111 * (level - 1))
+
+    def _choose_finale(self):
+        if self.finale_mode == "finale":
+            return True
+        if self.finale_mode == "auto":
+            return bool(self.rewards)
+        return False
+
+    def _select_difficulty(self, ls, text):
+        selected = _selected_difficulty(text)
+        target = self.difficulty
+        if target == 0:
+            if self._cleared_progress:
+                cleared, total = self._cleared_progress
+                target = min(cleared + 1, total)
+            else:
+                return ls
+        if not 1 <= target <= 8:
+            raise _Stop("目标难度无效，已停止")
+        label = _DIFFICULTY_ROMANS[target - 1]
+        if selected == target:
+            self._log("难度已选中", label)
+            return ls
+        if self.difficulty == 0 and selected is None:
+            self._log("难度自动：当前难度未识别，沿用当前选择")
+            return ls
+        x, y = self._difficulty_point(target)
+        ok, lines = self._click_verified(
+            x,
+            y,
+            lambda fresh: _selected_difficulty(_text(fresh)) == target,
+            name=f"选择难度{label}",
+            timeout=2.0,
+            delay=0.2,
+            poll=0.12,
+            before=ls,
+        )
+        if not ok:
+            if _LOCKED_RE.search(_text(lines)):
+                raise _Stop(f"难度 {label} 未解锁，已停止")
+            raise _Stop(f"难度 {label} 选择未确认，已停止")
+        self._log("选择难度", label)
+        return lines
+
+    @staticmethod
+    def _page_character(text):
+        for name in dict.fromkeys(_CHARACTER_NAMES.values()):
+            if name in text:
+                return name
+        return None
+
+    def _select_target_character(self, ls, text):
+        if self.character is None:
+            return text, ls
+        if self._page_character(text) == self.character:
+            return text, ls
+        for _hop in range(self.max_character_hops):
+            before = self._look()
+            ok, ls2 = self._click_verified(
+                *FIX["右箭头"],
+                lambda lines: bool(_btn(lines, "挑战") or _LOCKED_RE.search(_text(lines))),
+                name="查找指定角色",
+                timeout=4.5,
+                delay=1.65,
+                poll=1.5,
+                before=before,
+            )
+            if not ok:
+                raise _Stop("切换角色点击未生效（查找指定角色）")
+            t2 = _text(ls2)
+            if _LOCKED_RE.search(t2):
+                raise _Stop(f"未找到指定角色 {self.character}（已到未解锁角色）")
+            if self._page_character(t2) == self.character:
+                self._log("已切换到指定角色", self.character)
+                return t2, ls2
+            text, ls = t2, ls2
+        raise _Stop(f"未找到指定角色 {self.character}")
+
+    def _maybe_reorder_knowers(self, rnd):
+        if not self.reorder_informants or self._reordered_round == rnd:
+            return
+        self._reordered_round = rnd
+        knowers = self.st.get("knowers") or []
+        if len(knowers) < 2 or len(knowers) > len(INFORMANT_SLOT_Y):
+            return
+        order = policies.reorder_order(knowers, self.st)
+        if list(order) == list(range(len(knowers))):
+            return
+        drag = getattr(self.session, "drag", None)
+        if not callable(drag):
+            self._log("当前会话不支持拖动，跳过知者重排")
+            return
+        current = list(range(len(knowers)))
+        for target, wanted in enumerate(order):
+            at = current.index(wanted)
+            if at == target:
+                continue
+            drag(float(INFORMANT_X), float(INFORMANT_SLOT_Y[at]),
+                 float(INFORMANT_X), float(INFORMANT_SLOT_Y[target]))
+            self._sleep(0.15)
+            current.insert(target, current.pop(at))
+        self.st["knowers"] = [knowers[i] for i in order]
+        self._save_state()
+        self._log("知者重排完成", [k.get("name") for k in self.st["knowers"]])
+
+    @staticmethod
+    def _speed_value(lines):
+        for line in lines:
+            if abs(float(line.get("cx", 1e9)) - FIX["倍速"][0]) > 55:
+                continue
+            if abs(float(line.get("cy", 1e9)) - FIX["倍速"][1]) > 35:
+                continue
+            text = str(line.get("t", "")).strip().replace(" ", "").lower()
+            match = re.fullmatch(r"([12])(?:\.0)?[xX倍]?", text)
+            if match:
+                return int(match[1])
+        return None
+
+    def _ensure_speed(self, ls, rnd):
+        if not self.speed_up:
+            return ls
+        if self._speed_round != rnd:
+            self._speed_round = rnd
+            self._speed_attempts = 0
+            self._speed_done = False
+        if self._speed_done:
+            return ls
+        value = self._speed_value(ls)
+        if value == 2:
+            self._speed_done = True
+            self._log("倍速已开启")
+            return ls
+        if value is None:
+            self._speed_done = True
+            self._log("倍速未识别，按当前速度继续")
+            return ls
+        if self._speed_attempts >= 2:
+            self._speed_done = True
+            return ls
+        self._speed_attempts += 1
+        ok, lines = self._click_verified(
+            *FIX["倍速"],
+            lambda fresh: self._speed_value(fresh) == 2,
+            name="切换倍速",
+            timeout=1.5,
+            delay=0.2,
+            poll=0.12,
+            before=ls,
+            attempts=1,
+        )
+        if ok:
+            self._speed_done = True
+            self._log("已切换到两倍速")
+            return lines
+        if self._speed_attempts >= 2 or self._speed_value(lines) is None:
+            self._speed_done = True
+            self._log("倍速切换未确认，继续当前速度")
+        return lines
+
+    def _advice_run(self):
+        """Read-only suggestion mode: never clicks, buys, or dismisses popups."""
+        self._log("只看建议模式：只读取画面与手牌给出建议，不点击或购买")
+        started = self.session.now()
+        deadline = self._deadline
+        if deadline is None and self.total_timeout:
+            deadline = started + self.total_timeout
+        last_sig = None
+        while True:
+            if deadline is not None and self.session.now() >= deadline:
+                self._log("只看建议模式达到总时限，结束")
+                return "advice"
+            ls = self._look()
+            t = _text(ls)
+            sig = tuple(sorted(str(line.get("t", "")) for line in ls))
+            if sig == last_sig:
+                self._sleep(_UNKNOWN_PAGE_POLL)
+                continue
+            last_sig = sig
+            if ("出牌" in t or "弃牌" in t) and ("对方" in t or "火漆" in t) and "回合" in t:
+                status, _ = self._status(ls)
+                rnd = status.get("round") or self.st.get("banner")
+                if not rnd:
+                    self._log("只看建议：回合未识别")
+                    self._sleep(_UNKNOWN_PAGE_POLL)
+                    continue
+                try:
+                    _frame, hand = self._hand()
+                except CardGameExit as exc:
+                    if _is_stop(exc) or is_task_cancel(exc):
+                        raise
+                    self._log("只看建议：手牌未识别", exc)
+                    self._sleep(_UNKNOWN_PAGE_POLL)
+                    continue
+                cards = [card["card"] for card in hand]
+                if not hand or any(card.get("selected") for card in hand):
+                    self._log("只看建议：手牌不完整或已选牌，保持原样")
+                    self._sleep(_UNKNOWN_PAGE_POLL)
+                    continue
+                st = dict(self.st)
+                st.setdefault("levels", {})
+                st.setdefault("knowers", [])
+                st.setdefault("seen", [])
+                st.setdefault("disc", st.get("max_disc", 3))
+                st.setdefault("plays", st.get("max_plays", 3))
+                me, opp = self._num(ME_BOX), self._num(OPP_BOX)
+                need = opp - me if me is not None and opp is not None and opp > me else 1
+                try:
+                    if self.strategy_name == decision.ES:
+                        action, idx, best = decision.choose_play(
+                            cards, st, need, enhanced=True)
+                    elif self.strategy_name == decision.CLASSIC:
+                        action, idx, best = decision.choose_play(cards, st, need)
+                    else:
+                        action, idx, best = decision.choose_play(
+                            cards, st, need, strategy=self.strategy_name)
+                    check_action(action, idx, len(cards), st.get("disc", 3))
+                except Exception as exc:
+                    if is_task_cancel(exc):
+                        raise
+                    self._log("只看建议：计算失败", exc)
+                    self._sleep(_UNKNOWN_PAGE_POLL)
+                    continue
+                label = decision.STRATEGY_LABELS.get(self.strategy_name, self.strategy_name)
+                action_name = "出牌" if action == "play" else "弃牌"
+                self._log(
+                    f"建议[{label}] {rnd} {action_name} 位置{idx} "
+                    f"{best.get('牌型')} {best.get('分数')} 手牌 {' '.join(cards)}"
+                )
+            elif "桌边服务" in t and "下一回合" in t:
+                label = decision.STRATEGY_LABELS.get(self.strategy_name, self.strategy_name)
+                weights = market.weights_for(self.strategy_name)
+                rows = market.offers(self.st, ls, weights=weights)
+                if rows:
+                    suggestions = [
+                        f"{name}({displayed_price(ls, x, y) or '?'})"
+                        for _w, name, x, y, _rec in rows[:3]
+                    ]
+                    self._log(f"只看建议[{label}]：商店可考虑", "、".join(suggestions))
+                else:
+                    self._log(f"只看建议[{label}]：商店暂无可买项")
+            else:
+                self._log("只看建议：当前页面保持原样，不关闭提示", t[:100])
+            self._sleep(_UNKNOWN_PAGE_POLL)
+
     def _campaign_body(self, state):
         if self._unconfirmed is not None:
             self._stop_unconfirmed()
@@ -903,9 +1312,17 @@ class CardGameRunner:
         if "关卡选择" in t and not _btn(ls, "开始竞秘"):
             raise _Stop("选关界面未识别继续游戏，已停止")
         if "红藤尽头" in t and _btn(ls, "结算"):
-            self._log("通关，点结算")
             state["last"] = "win"
             state["losses"] = 0
+            if self._choose_finale():
+                end = _btn(ls, "红藤尽头")
+                if (not end or abs(end.get("cx", 0) - FIX["红藤尽头"][0]) > 80
+                        or abs(end.get("cy", 0) - FIX["红藤尽头"][1]) > 60):
+                    raise _Stop("未识别红藤尽头按钮，未进入终局")
+                self._log("通关，进入红藤之末")
+                self._campaign_click(*FIX["红藤尽头"], 5, action="红藤尽头")
+                return "finale"
+            self._log("通关，点结算")
             self._campaign_click(*FIX["结算"], 5, action="结算")
             return None
         if _continue_prompt(t):
@@ -954,6 +1371,15 @@ class CardGameRunner:
         if retry and exit_btn:  # after claim/skip
             if self.mode == "single":
                 return "single_done"
+            if state["last"] == "win":
+                if not self.continue_after_claim:
+                    self._log("胜利后不继续下一关，停止")
+                    return "claim_done"
+                if self.progression_mode == "single":
+                    state["runs_done"] = state.get("runs_done", 0) + 1
+                    if state["runs_done"] >= self.runs:
+                        self._log("达到设定局数，停止", state["runs_done"])
+                        return "runs_done"
             state["tried"] = False
             target = retry if state["last"] == "loss" else exit_btn
             if state["last"] == "loss":
@@ -963,6 +1389,12 @@ class CardGameRunner:
             self._campaign_click(target["cx"], target["cy"], 5, action=name)
             return None
         if "开始竞秘" in t:
+            if (self.mode == "campaign" and self.progression_mode == "single"
+                    and state.get("runs_done", 0) >= self.runs):
+                self._log("达到设定局数，停止", state.get("runs_done", 0))
+                return "runs_done"
+            ls = self._select_difficulty(ls, t)
+            t = _text(ls)
             state["tried"] = False
             state["last"] = None
             self._new_run()
@@ -971,9 +1403,23 @@ class CardGameRunner:
             self._campaign_click(*FIX["开始竞秘"], 6, action="开始竞秘", retry=True)
             return None
         if _btn(ls, "挑战"):  # character page
-            if _cleared(t):  # character done: right arrow -> next character
+            t, ls = self._select_target_character(ls, t)
+            progress = _progress(t)
+            if progress:
+                self._cleared_progress = progress
+            cleared = _cleared(t)
+            if cleared and self.skip_cleared:  # character done
                 if self.stop_after_one:
                     self._log("当前角色已通关，按设置停止")
+                    return "character_cleared"
+                if self.character is not None:
+                    self._log("指定角色已通关，保持当前角色", self.character)
+                    return "character_cleared"
+                if self.progression_mode in ("climb_difficulties", "single"):
+                    self._log("当前推进模式不切换角色，当前角色已通关")
+                    return "character_cleared"
+                if not self.auto_switch_role:
+                    self._log("当前角色已通关，自动换角色已关闭")
                     return "character_cleared"
                 result = self._switch_character()
                 if result == "all_cleared":
@@ -981,8 +1427,11 @@ class CardGameRunner:
                     return "all_cleared"
                 self._log("角色全通，切到下一个角色", t[:80])
                 return None
+            if cleared and not self.skip_cleared:
+                self._log("关闭跳过已通关难度，重打当前角色")
             moon_feather = "库拉蒂" in t or ("26张月亮" in t and "26张羽毛" in t)
-            rules = dict(no_face="没有人物" in t)
+            no_face = "没有人物" in t or "劳伦" in t
+            rules = dict(no_face=no_face)
             if moon_feather:
                 rules["moon_feather"] = True
             self._write_character(rules)
@@ -995,11 +1444,14 @@ class CardGameRunner:
         return "pilot"
 
     def _campaign_run(self):
-        state = {"losses": 0, "errors": 0, "last": None, "tried": False}
+        state = {"losses": 0, "errors": 0, "last": None, "tried": False, "runs_done": 0}
         kicks = 0
         transient = 0
         mark = self._click_count
         moved = self.session.now()
+        started = self.session.now()
+        if self._deadline is None and self.total_timeout:
+            self._deadline = started + self.total_timeout
         self._log("自动推关开始")
         while True:
             if self._click_count != mark:
@@ -1008,6 +1460,10 @@ class CardGameRunner:
                 kicks = 0
                 moved = self.session.now()
             now = self.session.now()
+            if self._deadline is not None and now >= self._deadline:
+                raise _Stop("达到总超时，已停止")
+            if self.total_timeout and now - started >= self.total_timeout:
+                raise _Stop("达到总超时，已停止")
             if now - moved >= self.idle_timeout:
                 raise _Stop("长时间无进展（界面未识别或没有可点击的按钮），已停止")
             before = self._click_count
@@ -1026,7 +1482,8 @@ class CardGameRunner:
                     if kicks >= 120:
                         raise _Stop("长时间无可操作按钮，已停止")
                     continue
-                if action in ("single_done", "all_cleared", "character_cleared"):
+                if action in ("single_done", "all_cleared", "character_cleared",
+                              "claim_done", "runs_done", "finale"):
                     if self._unconfirmed is not None:
                         self._stop_unconfirmed()
                     return action
@@ -1078,6 +1535,10 @@ class CardGameRunner:
 
     def run(self):
         """Run the configured mode.  Returns a status; raises CardGameExit."""
+        if self.total_timeout:
+            self._deadline = self.session.now() + self.total_timeout
+        if self.advice_only:
+            return self._advice_run()
         if self.mode == "pilot":
             return self._pilot_run()
         return self._campaign_run()

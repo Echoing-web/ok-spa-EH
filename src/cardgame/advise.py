@@ -61,6 +61,26 @@ def val(c):
 
 
 suit_bonus = {'金月之冠': 'M', '霜雪之冠': 'S', '血蔷之冠': 'R', '长风之冠': 'F'}
+LAGER_STEP = {
+    '散证': 10, '成对': 15, '双发': 20, '三方': 20, '连环': 30,
+    '同族': 15, '三二互证': 25, '四家族': 40, '族中秘闻': 40,
+}
+
+
+def five_alike(cards):
+    """五张同点数无官方计分证据，不作为候选动作。"""
+    return len(cards) == 5 and all(c[0] == cards[0][0] for c in cards)
+
+
+def scoring_slots(choice):
+    """Return the 1-based hand positions of the cards that actually score."""
+    left = Counter(choice['计分牌'])
+    slots = []
+    for i, c in zip(choice['位置'], choice['出牌']):
+        if left[c] > 0:
+            left[c] -= 1
+            slots.append(i)
+    return slots
 
 
 def evaluate(cards, st, joy=(), discards=4):
@@ -87,12 +107,16 @@ def evaluate(cards, st, joy=(), discards=4):
     else:
         used = list(cards)
     pair = name in ('成对', '双发', '三方', '三二互证', '四家族')
+    two_pair = name in ('双发', '三二互证')
+    three = name in ('三方', '三二互证', '四家族')
     flush = name in ('同族', '族中秘闻')
     straight = name in ('连环', '族中秘闻')
+    all_face = '群像' in names
     for c in used:
-        face = c[0] in 'JQK'
+        face = all_face or c[0] in 'JQK'
         even = c[0] in 'T8642'
-        triggers = 1 + int('奇数至上' in names and c[0] in 'A9753') + int('偶数至上' in names and even) + int('安可' in names and face)
+        odd = c[0] in 'A9753'
+        triggers = 1 + int('奇数至上' in names and odd) + int('偶数至上' in names and even) + int('安可' in names and face)
         for _ in range(triggers):
             blue += val(c)
             # Per-card modifiers resolve in slot order. An earlier multiplier
@@ -103,6 +127,8 @@ def evaluate(cards, st, joy=(), discards=4):
                     red += 2
                 elif effect == '偶合之冠' and even:
                     red += 4
+                elif effect == '奇巧之冠' and odd:
+                    blue += 31
                 elif effect == '首秀' and face:
                     red += 6
                 elif effect == '上流阶层' and face:
@@ -113,6 +139,7 @@ def evaluate(cards, st, joy=(), discards=4):
                     red += 3
             if c in joy:
                 red *= 1.5
+    unused = len(cards) - len(used)
     for k in st['knowers']:
         n = k.get('name', '')
         if n == '穷途之冠' and discards >= 2:
@@ -121,6 +148,21 @@ def evaluate(cards, st, joy=(), discards=4):
             blue += 25 * discards
         if n == '同谋':
             red += 3 * len(names)
+        if n == '公信之冠':
+            levels = st.get('levels', {})
+            total_levels = 9 + sum(
+                (v[0] - BASE[h][0]) // LAGER_STEP[h]
+                for h, v in levels.items()
+                if h in LAGER_STEP and isinstance(v, (list, tuple)) and v
+                and h in BASE
+            )
+            red += 2 * total_levels
+        if n == '孤行之冠':
+            red += 5 + 4 * unused
+        if n == '稳定结构' and unused == 2:
+            red += 10
+        if n == '众者之冠' and three:
+            red += 12
         if n == '双子之冠' and pair:
             red += 8
         if n == '双射之冠' and pair:
@@ -129,13 +171,13 @@ def evaluate(cards, st, joy=(), discards=4):
         # （月亮/羽毛牌组）下也奖励带杂牌的近成同族，保留同花听牌。
         if n == '孪生之冠' and (pair or ((offline or st.get('moon_feather')) and flush and len(cnt) < len(used))):
             blue += 50
-        if n == '默契之冠' and name in ('双发', '三二互证'):
+        if n == '默契之冠' and two_pair:
             blue += 60
         if n == '二进之冠' and len(used) == 2:
             red += 15
         if offline and n == '同乐之冠' and flush:
             red += 10
-        if offline and n == '镜中之冠' and name in ('双发', '三二互证'):
+        if offline and n == '镜中之冠' and two_pair:
             red += 10
         if n == '血亲之冠' and flush:
             blue += 60
@@ -170,5 +212,7 @@ def solve(hand, st=None, joy=(), discards=4):
     for n in range(1, min(5, len(cards)) + 1):
         for ix in combinations(range(len(cards)), n):
             play = [cards[i] for i in ix]
+            if five_alike(play):
+                continue
             out.append(dict(位置=[i + 1 for i in ix], 出牌=play, **evaluate(play, st, joy, discards)))
     return sorted(out, key=lambda r: (-r['分数'], len(r['位置'])))

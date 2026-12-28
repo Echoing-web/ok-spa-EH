@@ -110,6 +110,11 @@ _CARD_STATUS_ZH = {
     "single_done": "单次推关完成",
     "pilot": "托管运行结束",
     "all_cleared": "全部通关",
+    "character_cleared": "当前角色已通关",
+    "claim_done": "领奖后停止",
+    "runs_done": "已完成设定局数",
+    "advice": "只看建议已结束",
+    "finale": "已进入红藤之末",
 }
 
 _DAILY_STEP_ZH = {step.title_en: step.title_zh for step in DAILY_STEPS}
