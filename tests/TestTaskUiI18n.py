@@ -15,8 +15,10 @@ from src.tasks.AutoCollectCluesTask import AutoCollectCluesTask
 from src.tasks.AutoDailyTask import AutoDailyTask
 from src.tasks.AutoEstateTask import AutoEstateTask
 from src.tasks.AutoLoginTask import AutoLoginTask
+from src.tasks.AutoNewspaperTask import AutoNewspaperTask
 from src.tasks.AutoRedeemCodeTask import AutoRedeemCodeTask
 from src.tasks.AutoSkipStoryTask import AutoSkipStoryTask
+from src.tasks.AutoTradePortTask import AutoTradePortTask
 from src.tasks.AutoTrainingTask import AutoTrainingTask
 from src.tasks.TaskProfileTask import TaskProfileTask
 from src.tasks.DailyAssistanceTask import DailyAssistanceTask
@@ -32,8 +34,10 @@ TASKS = (
     AutoDailyTask,
     AutoEstateTask,
     AutoLoginTask,
+    AutoNewspaperTask,
     AutoRedeemCodeTask,
     AutoSkipStoryTask,
+    AutoTradePortTask,
     AutoTrainingTask,
     TaskProfileTask,
     DailyAssistanceTask,

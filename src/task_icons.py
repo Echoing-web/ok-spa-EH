@@ -32,6 +32,8 @@ TASK_ICON_KEYS = {
     "AutoMapTravelTask": "travel",
     "AutoQteAssistTask": "qte",
     "AutoInspectTask": "inspect",
+    "AutoNewspaperTask": "newspaper",
+    "AutoTradePortTask": "tradeport",
 }
 
 

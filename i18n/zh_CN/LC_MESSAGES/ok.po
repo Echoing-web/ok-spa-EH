@@ -3498,3 +3498,141 @@ msgstr "第 6 关"
 
 msgid "Level 7"
 msgstr "第 7 关"
+
+msgid "Daily Newspaper"
+msgstr "每日发报"
+
+msgid ""
+"Open the Newspaper (发报) page from the Esc menu, drag up to four candidate "
+"news cards into the four blank layout slots, deliver the plate, confirm "
+"publication and return to the world after receiving the free daily reward. "
+"The default Auto Synergy strategy follows the verified four-slot main-first "
+"drag order; Quick Top Fill uses the same verified top-candidate drag "
+"sequence. Requires the Simplified Chinese UI, a 16:9 foreground game window "
+"and manual start. The task stops without further input on unrecognized "
+"pages, when no news is available, when the publish button is not uniquely "
+"recognized, or when a result is unconfirmed. The publish click is recorded "
+"in the pending-charge ledger first and an unconfirmed publication is never "
+"retried automatically."
+msgstr ""
+"从 Esc 菜单打开「发报」页面，将最多 4 张候选讯息拖入 4 "
+"个空白版面槽位，交付印版、确认发行，并在领取每日免费奖励后返回大世界。默认的智能顺位填稿按已验证的四栏主版优先拖放顺序执行；快速顶部填稿沿用同一套已验证的顶部候选卡拖放路径。需要简体中文界面、16:9"
+" "
+"前台游戏窗口并手动启动。遇到无法识别的页面、暂无可用讯息、无法唯一识别发布按钮或结果未确认时会停止且不再输入。发布点击会先写入待核扣费账本，未确认的发行不会自动重试。"
+
+msgid "Newspaper Strategy"
+msgstr "发报填稿策略"
+
+msgid "auto_synergy"
+msgstr "智能顺位填稿"
+
+msgid "quick_fill"
+msgstr "快速顶部填稿"
+
+msgid ""
+"auto_synergy (Auto Synergy Fill) is the default and follows the verified "
+"four-slot main-first drag order. quick_fill (Quick Top Fill) uses the same "
+"verified top-candidate drag sequence. Both stop immediately when the "
+"candidate panel shows no more news and never click an unconfirmed publish "
+"button."
+msgstr ""
+"auto_synergy（智能顺位填稿）为默认值，按已验证的四栏主版优先拖放顺序填稿；quick_fill（快速顶部填稿）沿用同一套已验证的顶部候选卡拖放路径。两种策略在候选区显示暂无更多讯息时都会立即停止拖放，也不会点击未确认的发布按钮。"
+
+msgid "Unknown newspaper strategy. Choose auto_synergy or quick_fill."
+msgstr "未知的发报策略，请选择 auto_synergy（智能顺位填稿）或 quick_fill（快速顶部填稿）。"
+
+msgid "Trade Port Exchange (Silver)"
+msgstr "银河商港银币兑换"
+
+msgid ""
+"Opt-in Silver Coin shopping helper for the 银河商港 / 内幕交换 page in the "
+"Simplified Chinese game UI. By default it is read-only: it navigates to the "
+"Trade Port, checks the selected whitelist preset and reports prices, stock "
+"and Silver balance without clicking Confirm. Enable Allow Silver Purchases "
+"to buy one unit of each eligible whitelisted item per run, up to Max "
+"Purchases Per Run, only when the modal is 道具详情, the item is whitelisted, "
+"stock remains and the post-purchase Silver balance stays at or above Minimum"
+" Silver Reserve. Paid currency, top-up and paid-shop keywords abort "
+"immediately. Every purchase click is recorded in the pending-charge ledger "
+"first and only a verified Silver balance decrease settles it; an unconfirmed"
+" result stops the task and blocks further Trade Port purchases until "
+"manually reviewed. Requires a 16:9 foreground game window and manual start."
+msgstr ""
+"面向简体中文界面「银河商港 / "
+"内幕交换」页面的显式开启式银币兑换助手。默认只读：导航到银河商港，检查所选白名单预设并报告价格、库存和银币余额，不点击确认。开启「允许银币购买」后，仅在弹窗为「道具详情」、商品命中白名单、库存仍有剩余且扣款后银币不低于「保留银币下限」时，每轮为每种符合条件的白名单商品购买"
+" 1 "
+"件，最多不超过「单次最多购买数」。出现付费货币、充值或付费商店关键词时立即中止。每次购买点击都会先写入待核扣费账本，只有核实银币余额按价格扣减后才结算；结果未确认时会停止任务并阻止后续银河商港购买，直到人工核对。需要"
+" 16:9 前台游戏窗口并手动启动。"
+
+msgid "Allow Silver Purchases"
+msgstr "允许银币购买"
+
+msgid "Trade Port Items"
+msgstr "白名单兑换项"
+
+msgid "Minimum Silver Reserve"
+msgstr "保留银币下限"
+
+msgid "Max Purchases Per Run"
+msgstr "单次最多购买数"
+
+msgid ""
+"Explicit opt-in for actual purchases. While off, the task only opens item "
+"details, reports price, stock and balance, and cancels every modal; it never"
+" clicks Confirm."
+msgstr "显式开启实际购买。关闭时任务只打开道具详情、报告价格/库存/余额并取消每个弹窗，不会点击确认。"
+
+msgid ""
+"Whitelist preset: recommended checks Reactor Crystals and Keys; all_mats "
+"adds EXP books and bookmarks; all_with_gifts adds all whitelisted materials "
+"and gifts; gifts_only checks gifts only. Paid items and paid currency are "
+"never included."
+msgstr ""
+"白名单预设：recommended 检查反应釜晶体与钥匙；all_mats 增加养成书与书签；all_with_gifts "
+"增加全部白名单素材与礼物；gifts_only 仅检查礼物。绝不包含付费商品或付费货币。"
+
+msgid ""
+"Minimum Silver Coins that must remain after a purchase: 0 (no reserve), "
+"100000 (default) or 250000. Purchases that would drop the balance below this"
+" floor are skipped."
+msgstr "购买后必须保留的最低银币数：0（不保留）、100000（默认）或 250000。会使余额低于该下限的购买会被跳过。"
+
+msgid ""
+"Maximum verified purchases in one run, from 1 to 12. Each distinct visible "
+"item is attempted at most once per run and one unit is bought per purchase."
+msgstr "单次运行最多核实的购买次数，1–12。每轮对每种可见商品最多尝试一次，每次购买 1 件。"
+
+msgid "recommended"
+msgstr "晶体与钥匙"
+
+msgid "all_mats"
+msgstr "晶体、钥匙与养成书"
+
+msgid "all_with_gifts"
+msgstr "全部素材与礼物"
+
+msgid "gifts_only"
+msgstr "仅礼物"
+
+msgid "0"
+msgstr "不保留"
+
+msgid "100000"
+msgstr "10 万银币"
+
+msgid "250000"
+msgstr "25 万银币"
+
+msgid "Allow Silver Purchases must be true or false."
+msgstr "「允许银币购买」必须是 true 或 false。"
+
+msgid ""
+"Unknown Trade Port item preset. Choose recommended, all_mats, all_with_gifts"
+" or gifts_only."
+msgstr "未知的银河商港商品预设，请选择 recommended、all_mats、all_with_gifts 或 gifts_only。"
+
+msgid "Minimum Silver Reserve must be 0, 100000 or 250000."
+msgstr "「保留银币下限」必须是 0、100000 或 250000。"
+
+msgid "Max Purchases Per Run must be an integer from 1 to 12."
+msgstr "「单次最多购买数」必须是 1 到 12 的整数。"

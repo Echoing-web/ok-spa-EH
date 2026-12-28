@@ -45,6 +45,8 @@ nav:
       - 希尔伯特旅馆: hotel.md
       - 自动兑换兑换码: redeem.md
       - 自动悬赏: bounty.md
+      - 每日发报: newspaper.md
+      - 银河商港素材兑换: tradeport.md
       - 打轴（手动提醒 / 自动按键）: axis.md
       - 自动刷狼人: street-hunt.md
       - 创意工坊: workshop.md
@@ -65,6 +67,8 @@ nav:
       - Hilbert Hotel: en/hotel.md
       - Auto Redeem Codes: en/redeem.md
       - Auto Bounty: en/bounty.md
+      - Daily Newspaper: en/newspaper.md
+      - Trade Port Exchange: en/tradeport.md
       - Axis (manual reminder / automatic driving): en/axis.md
       - Auto Street Hunt: en/street-hunt.md
       - Workshop: en/workshop.md
