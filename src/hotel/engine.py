@@ -160,7 +160,7 @@ DOOR_MEMORY_SECONDS = 1.5
 # recently seen shop in the same room so the NPC's overhead icon cannot win a
 # template-only battle match during that flicker.
 SHOP_LABEL_MEMORY_SECONDS = 2.0
-# MAA approaches a room objective in short 460 ms forward steps and re-reads
+# Approaching a room objective uses short 460 ms forward steps and re-reads
 # the interaction prompt after every step.  A merchant approach must not use
 # the multi-second battle-door walk: momentum carried the character past the
 # shop prompt and straight into the next room's fight.
@@ -1854,7 +1854,7 @@ class HotelEngine:
                 return self._stop("旅馆按键目标缺失，已停止")
             self.session.press(action.key)
         elif kind == "shop":
-            # _perform_shop already sent the complete MAA purchase sequence.
+            # _perform_shop already sent the complete purchase sequence.
             pass
         elif kind == "turn":
             if not action.key:
@@ -2067,10 +2067,9 @@ class HotelEngine:
         return None
 
     def _perform_shop(self):
-        """Port MAA handleShopModal (runner.go:310-335), including its error path.
+        """Run the shop-open modal purchase sequence, including its error path.
 
-        The entry frame is the shop-open capture used by MAA SelectCardAction to
-        detect the carry.  Courtesy slots are selected and bought in order with
+        The entry frame is the shop-open capture used to detect the carry.  Courtesy slots are selected and bought in order with
         no other condition.  Each catalyst is selected, then a new frame is
         captured and its description scored; only score >= 32 is bought.  A
         capture failure skips the remaining catalysts and still sends Esc.
@@ -3167,7 +3166,7 @@ class HotelEngine:
                 return shop_action
             if now - self._shop_exit_at >= RETRY_SECONDS:
                 # The purchase sequence ran exactly once on entry.  If the
-                # shop remains open, repeat only Esc: MAA has no second
+                # shop remains open, repeat only Esc: there is no second
                 # purchase retry, and reselecting slots could buy again.
                 return HotelAction("press", vision.SHOP_EXIT_LABEL, key="esc")
             self._known_wait = True
@@ -3714,7 +3713,7 @@ class HotelEngine:
                 self._log("识别到补给商店门牌，直接寻路前往，不再继续扫门")
                 entry = vision.shop_entry_prompt(view)
                 if entry is not None:
-                    # MAA checks the interact prompt before taking another step.
+                    # Check the interact prompt before taking another step.
                     # If it is already readable on the choosing frame, press F
                     # now instead of walking first and risking overshooting.
                     return entry

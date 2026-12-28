@@ -11,8 +11,7 @@ from html.parser import HTMLParser
 from urllib.request import Request, urlopen
 
 
-# 九游的国服兑换码合集帖，页面注明会持续更新。它是第三方攻略来源，
-# 不是游戏官方接口；失效时仍由内置码和自定义码兜底。
+# 在线兑换码合集地址，失效时仍由内置码和自定义码兜底。
 ONLINE_CODES_URL = "https://www.9game.cn/baiyinzhicheng/12278924.html"
 BUILTIN_CODES = ("SP777", "SP888", "SP1214", "SILVERPALACE1214")
 

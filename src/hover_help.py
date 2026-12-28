@@ -189,9 +189,9 @@ class HelpCue(QWidget):
 class HoverTipPopup(QWidget):
     """Frameless tooltip card with a heading, secondary copy, and overflow scroll.
 
-    Like the MaaPetit help tooltip, it opens above its trigger and centers
-    horizontally on it. The card itself is the whole surface: there is no
-    pointer or triangle to misalign with the question mark.
+    It opens above its trigger and centers horizontally on it. The card
+    itself is the whole surface: there is no pointer or triangle to misalign
+    with the question mark.
     """
 
     MAX_WIDTH = 384
@@ -469,7 +469,7 @@ class HoverTipPopup(QWidget):
             - self.SCREEN_MARGIN
             - (anchor_rect.bottom() + self.TIP_OFFSET)
         )
-        # Match MaaPetit's help tooltip: open above the question mark. Flip
+        # Open above the question mark. Flip
         # below only when there is not enough room above, then cap the card to
         # whichever side has more space (its long copy scrolls inside).
         if needed_bubble_h <= above_capacity:

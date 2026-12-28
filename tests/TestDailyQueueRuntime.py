@@ -189,7 +189,7 @@ class TestQueueRuntime(unittest.TestCase):
         self.assertFalse(outcome.cleanup_failed)
         self.assertFalse(original.enabled)
         self.assertEqual(original.config, {"manual": ["original"]})
-        # The borrowed child's Task Result was restored, not leaked as parent output.
+        # The delegated child's Task Result was restored, not leaked as parent output.
         self.assertNotIn("Task Result", host.info)
 
     def test_unconfirmed_return_keeps_original_success_text_but_fails_and_blocks_later_input(self):

@@ -1,8 +1,8 @@
 """Foreground-only ok-script session for the card-game runner.
 
-The driver in :mod:`src.cardgame.runner` is ported from silverpalace-auto
-(MIT).  It is deliberately unaware of screenshots, input backends or ok-script;
-this adapter supplies those through the runner's small session protocol.
+The driver in :mod:`src.cardgame.runner` is deliberately unaware of
+screenshots, input backends or ok-script; this adapter supplies those through
+the runner's small session protocol.
 """
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ class CardSession(ForegroundSession):
         )
 
     def click(self, x, y, delay=0.7):
-        # The upstream clicker moves, waits, holds the left button for 0.06 s,
+        # The clicker moves, waits, holds the left button for 0.06 s,
         # releases it and pauses briefly.  click_relative uses the task's real
         # foreground input backend; callers pass the post-click settle delay.
         super().click(x, y, delay=delay)

@@ -1,7 +1,7 @@
 """Pure newspaper-page rules for the manual daily publishing task.
 
-Coordinates follow the 1280x720 reference client layout calibrated upstream
-from the Simplified Chinese game UI.  Nothing in this module sends input or
+Coordinates follow the 1280x720 reference client layout for the Simplified
+Chinese game UI.  Nothing in this module sends input or
 reads pixels; the reader and runner translate these decisions into guarded
 OCR observations and clicks.
 """
@@ -32,7 +32,7 @@ LEAVE_MODAL_ROI = (400, 200, 880, 470)
 PUBLISH_CONFIRM_ROI = (400, 170, 880, 470)
 REWARD_OVERLAY_ROI = (280, 180, 1000, 620)
 
-# Calibrated click and drag points from the upstream empirical layout.
+# Calibrated click and drag points from the empirical layout.
 MENU_NEXT_PAGE = (1126, 349)
 CANDIDATE_CARD = (1110, 145)
 DROP_SLOTS = ((580, 222), (462, 502), (710, 416), (710, 598))
@@ -75,7 +75,7 @@ CANDIDATE_SKIP_WORDS = (
 )
 SYNERGY_SCORE_PATTERN = re.compile(r"(?:协同|联动|synergy)[:+]?(\d{1,2})")
 
-# Only the top candidate card's drag origin has been calibrated upstream.
+# Only the top candidate card's drag origin is currently calibrated.
 # Lower candidates are still observed for explicit synergy scores, but their
 # origins stay uncalibrated until live evidence supplies them.
 CALIBRATED_CANDIDATE_ORIGINS = (CANDIDATE_CARD,)
@@ -216,7 +216,7 @@ def plan_drag(strategy, *, candidates=(), slot=None, slot_index=0,
             origin=origin, slot=slot,
             reason=(
                 f"auto_synergy：第 {index_label} 栏未读到可区分的候选协同分值，"
-                "回退已验证的顶部候选卡四槽顺序（依据：上游仅校准顶部候选卡"
+                "回退已验证的顶部候选卡四槽顺序（依据：目前仅校准顶部候选卡"
                 "拖拽起点，且客户端接受任意讯息进入任意空白栏位）。"),
             selected_text=cards[0].text if cards else "", selected_score=None,
         )

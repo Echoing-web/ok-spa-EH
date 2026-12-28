@@ -3,7 +3,7 @@
 **Daily Newspaper** is a manual task: when you start it, the script operates the in-game 发报 (Newspaper) screen, drags up to four candidate news cards into the four blank layout slots, delivers the plate, confirms publication and returns to the open world after the free daily reward. It does not run in the background.
 
 !!! info "Scope"
-    This task is currently calibrated only for the **Simplified Chinese UI** and a **16:9 foreground game window** (preferred 2304×1296; also 1920×1080 and no lower than 1280×720), and requires a manual start. Entry points, board states and published detection follow the upstream MaaSilverPalace newspaper flow and the read-only knowledge base. Offline rule and synthetic-frame tests only; **the end-to-end flow has not been verified in the live game**, and actual button wording and positions may still need live calibration.
+    This task is currently calibrated only for the **Simplified Chinese UI** and a **16:9 foreground game window** (preferred 2304×1296; also 1920×1080 and no lower than 1280×720), and requires a manual start. Entry points, board states and published detection follow the read-only knowledge base. Offline rule and synthetic-frame tests only; **the end-to-end flow has not been verified in the live game**, and actual button wording and positions may still need live calibration.
 
 ## Before starting
 
@@ -27,7 +27,7 @@
 | `auto_synergy` | Auto Synergy Fill (default) | Reads explicit candidate synergy scores: when at least two visible candidates show distinct explicit scores and the highest-scoring candidate has a calibrated drag origin, it selects that candidate; if the highest scorer sits on a lower candidate whose origin is not calibrated yet, it stops without dragging; when no clear distinct score difference is visible, it falls back to the verified top-candidate four-slot main-first order and records the fallback reason in the log and pending record |
 | `quick_fill` | Quick Top Fill | Ignores candidate scores and always drags the verified top candidate through the four-slot main-first order; stops dragging immediately on 暂无讯息 and never clicks an unconfirmed publish button |
 
-Upstream MaaSilverPalace only exposes the `Newspaper_Strategy` config name/label and its current pipeline runs the same four-slot drag sequence for both strategies; locally only the top candidate card origin `(1110, 145)` is calibrated from live evidence, and the client accepts any message in any blank slot. This task therefore implements an independent pure selection/schedule rule `plan_drag`: `quick_fill` skips candidate-score reading; `auto_synergy` conservatively falls back or stops when explicit differentiating input is missing or the required candidate origin is uncalibrated, instead of inventing click coordinates for lower cards.
+The two strategies differ in candidate selection/scheduling, and locally only the top candidate card origin `(1110, 145)` is calibrated from live evidence, and the client accepts any message in any blank slot. This task therefore implements an independent pure selection/schedule rule `plan_drag`: `quick_fill` skips candidate-score reading; `auto_synergy` conservatively falls back or stops when explicit differentiating input is missing or the required candidate origin is uncalibrated, instead of inventing click coordinates for lower cards.
 
 ## Result classification
 

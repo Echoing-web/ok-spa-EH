@@ -43,7 +43,7 @@ KNOWN_PLACES = (Page.WORLD, Page.MENU, Page.MENU_ENTRY, Page.BOARD, Page.CASE)
 PANEL_PAGES = (Page.PANEL, Page.CASE)
 
 # BountyVision reports an accept-button poster as Page.DETAIL.  This is the
-# upstream POSTER arrival state, distinct from a target panel on the case file.
+# poster arrival state, distinct from a target panel on the case file.
 POSTER = Page.DETAIL
 BOARD_ARRIVALS = (Page.WORLD, Page.BOARD, POSTER)
 

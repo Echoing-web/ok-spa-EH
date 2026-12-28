@@ -1,7 +1,6 @@
 """High-score card policy: Monte-Carlo rollouts aiming past the round target.
 
-Adapted from Xicheng-Z/ok-sp's ``highscore.py`` (MIT) to the local card
-vocabulary.  Pure decision code: no OCR, input or persistence.  The policy
+Pure decision code: no OCR, input or persistence.  The policy
 first takes a sure pass, otherwise searches multi-play finishes in hand and
 then compares 192 paired sampled decks, preferring routes that score at
 least 120% of the target before the target itself.

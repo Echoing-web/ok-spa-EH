@@ -1,9 +1,8 @@
 """ok-script adapter for the Coffee Workshop state machine.
 
-The original desktop script (Gloaming02/silverpalace-auto, MIT) drove Win32
-capture and input directly.  This adapter supplies the same foreground-only
-behaviour through ok-script's task frame/OCR/input APIs; the state machine and
-the calibrated 1920x1080 vision code live in ``engine.py`` and ``vision.py``.
+This adapter supplies foreground-only behaviour through ok-script's task
+frame/OCR/input APIs; the state machine and the calibrated 1920x1080 vision
+code live in ``engine.py`` and ``vision.py``.
 """
 from __future__ import annotations
 

@@ -3,7 +3,7 @@
 **Trade Port Exchange (Silver)** is a manual task: when you start it, the script opens the 银河商港 / 内幕交换 (Trade Port / Insider Exchange) page and checks material and gift offers according to the selected whitelist preset. **It is read-only by default and buys nothing**; only when you explicitly enable `Allow Silver Purchases` does it buy whitelisted items with free Silver Coins. It never buys stamina, top-up currency, paid packs or gacha pulls.
 
 !!! info "Scope"
-    This task is currently calibrated only for the **Simplified Chinese UI** and a **16:9 foreground game window** (preferred 2304×1296; also 1920×1080 and no lower than 1280×720), and requires a manual start. Entry points, tabs, item-detail fields and button coordinates follow the upstream MaaSilverPalace `TradePortBuy` flow and the read-only knowledge base. Offline rule and synthetic-frame tests only; **the end-to-end flow has not been verified in the live game**, and actual modal wording and positions may still need live calibration.
+    This task is currently calibrated only for the **Simplified Chinese UI** and a **16:9 foreground game window** (preferred 2304×1296; also 1920×1080 and no lower than 1280×720), and requires a manual start. Entry points, tabs, item-detail fields and button coordinates follow the read-only knowledge base. Offline rule and synthetic-frame tests only; **the end-to-end flow has not been verified in the live game**, and actual modal wording and positions may still need live calibration.
 
 ## Before starting
 

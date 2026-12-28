@@ -1,6 +1,6 @@
 """Real-template and real-recogniser tests for the street hunt adapter.
 
-The glyph composites paste the upstream cropped 1920x1080 templates onto plain
+The glyph composites paste the shipped cropped 1920x1080 templates onto plain
 frames, so these tests exercise the real ``_seen`` template matching of
 ``street_vision`` (not a synthetic stand-in).  They are NOT native full-frame
 game captures and do not enable any profile: the shipped calibration keeps all

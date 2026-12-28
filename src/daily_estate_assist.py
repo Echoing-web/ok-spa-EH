@@ -8,7 +8,7 @@ the shared pending-charge ledger first and is settled only by seeing the
 expected page/receipt.  Unknown wording, price-like extra text or an
 unconfirmed result stops without retrying; 召回 is never clicked.
 
-Coordinate constants below are the upstream 1920x1080 calibration.  Tests use
+Coordinate constants below use the 1920x1080 calibration.  Tests use
 an injected stub reader so no live game/OCR/input is required.
 """
 from __future__ import annotations

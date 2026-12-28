@@ -29,8 +29,8 @@ INVENTORY_COUNT_PATTERNS = (
 _CONSUME_PATTERN = re.compile(r"消耗(\d{1,3})(?:个)?行程计划表")
 _EXCHANGE_PATTERN = re.compile(r"兑换次数[:：]?(\d{1,3})")
 
-# Reference regions and points are scaled from upstream MaaSilverPalace's
-# 1280x720 refill guard calibration to the Coffee engine's 1920x1080 frame.
+# Reference regions and points use the 1280x720 baseline scaled to the
+# Coffee engine's 1920x1080 frame.
 # Inventory, receipt and energy regions are deliberately configurable: they
 # have not been calibrated live in this project and must be checked on device.
 @dataclass(frozen=True)

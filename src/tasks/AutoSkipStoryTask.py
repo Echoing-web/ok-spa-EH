@@ -240,7 +240,7 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
             first = classify_story_texts(top, [], [], skip_enabled=skip_enabled)
             if first.target is not None:
                 return first
-            # 与参考实现一致：顶部没有对话控件或“跳过”字样时，不继续 OCR
+            # 顶部没有对话控件或“跳过”字样时，不继续 OCR
             # 底部字幕和中部选项区，减少无谓开销。
             if not any(
                 text in DIALOGUE_STATUS_TEXTS or "跳过" in text

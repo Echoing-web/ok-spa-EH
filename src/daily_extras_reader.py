@@ -75,7 +75,7 @@ ACHIEVEMENT_FORBIDDEN = ("商城", "破幕", "购买", "消耗", "确认", "取�
 ACHIEVEMENT_CLAIM_ALL = ("全部领取", "一键领取")
 
 # 城区探索 (district exploration milestones/chests).  These OCR regions are
-# converted from the upstream 1280x720 flow to the project's 1920x1080
+# converted from the 1280x720 flow to the project's 1920x1080
 # canonical space.  They are deliberately prompt/region based: no live-game
 # capture has confirmed the chest ready-state highlight yet, so a missing or
 # ambiguous reading must stop instead of clicking.

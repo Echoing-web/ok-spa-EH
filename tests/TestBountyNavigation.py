@@ -266,7 +266,7 @@ class BoardArrivalTests(unittest.TestCase):
         self.assertEqual(session.keys, [])
 
     def test_case_opener_landing_poster_closes_to_board_and_returns_board(self):
-        # Page.DETAIL is the local accept-button poster (upstream POSTER), not
+        # Page.DETAIL is the local accept-button poster, not
         # the case target panel (Page.PANEL).
         session = TravelSession(opener_to=Page.DETAIL)
         result = self.travel(session)

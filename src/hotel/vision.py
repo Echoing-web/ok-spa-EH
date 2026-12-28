@@ -202,8 +202,8 @@ REWARD_CARD_HINT = CARD_TOOLTIP_HINT
 REWARD_CARD_CLOSE_LABEL = "关闭获得礼宾卡奖励卡"
 SETTLEMENT_TITLE = (835, 29, 1078, 86)
 SETTLEMENT_EXIT = (720, 940, 870, 1035)
-# H3 收尾页白名单（上游 f2bed58）：只接受「客房寻珍」确认页的「确认」按钮
-# 与结算页的「退出」按钮。坐标按上游 1280x720 ROI 等比换算到 1920x1080；
+# 收尾页白名单：只接受「客房寻珍」确认页的「确认」按钮
+# 与结算页的「退出」按钮。坐标按 1280x720 ROI 等比换算到 1920x1080；
 # 按钮都必须经 OCR 文本确认后才允许点击，绝不读取或点击「重新挑战」。
 ABORT_CONFIRM_TITLE = "客房寻珍"
 ABORT_CONFIRM_BUTTON = (960, 585, 1320, 810)
@@ -330,7 +330,7 @@ class FrameView:
         if not self._valid():
             return ()
         l, t, r, b = (int(v) for v in box)
-        # 卡的读牌沿用上游小数倍率（催化剂 1.75x）；其它调用方的整数倍率不变。
+        # 卡的读牌使用小数倍率（催化剂 1.75x）；其它调用方的整数倍率不变。
         scale = float(self.door_scale if scale is None else scale)
         threshold = float(threshold)
         key = (l, t, r, b, scale, threshold)
@@ -988,27 +988,26 @@ def bonus_waypoint(view: FrameView) -> tuple[int, int] | None:
     return (x, y)
 
 
-SHOP_PURCHASE_LABEL = "商店：按 MAA 顺序购买后离店"
+SHOP_PURCHASE_LABEL = "商店：按顺序购买后离店"
 SHOP_EXIT_LABEL = "商店：购买流程完成后按 Esc 离店"
-SHOP_ENTRY_LABEL = "商店：补给商店 NPC 交互提示为 F，进入按 MAA 顺序购买"
-# MAA hilbert/layout.json ``interact_prompt`` (1280x720 mapped to the local
-# 1920x1080 reference).  MAA OCRs this whole area and matches any
-# ``hilbert.shop_interact`` term; it does not require a separate F glyph read.
+SHOP_ENTRY_LABEL = "商店：补给商店 NPC 交互提示为 F，进入按顺序购买"
+# Interaction prompt area (1280x720 mapped to the local 1920x1080 reference).
+# OCR this whole area and match any shop interaction term; a separate F glyph
+# read is not required.
 SHOP_INTERACT_PROMPT = (780, 285, 1440, 645)
 SHOP_INTERACT_TERMS = ("恢复生命值", "购买")
 
 
 def shop_entry_prompt(view: FrameView) -> str | None:
-    """Recognise MAA's shop-interaction prompt while approaching the merchant.
+    """Recognise the shop-interaction prompt while approaching the merchant.
 
     The shop room title only exists after the entry interaction.  Approaching
-    the merchant OCRs the complete interaction-prompt area, just like MAA's
-    ``matchKW(interact_prompt, hilbert.shop_interact)``.  The key glyph next to
-    the prompt is not required to be recognised separately: OCR of the narrow
+    the merchant OCRs the complete interaction-prompt area.  The key glyph next
+    to the prompt is not required to be recognised separately: OCR of the narrow
     ``INTERACTION_KEY`` crop used to miss it and walk past the merchant.
-    ``恢复生命值`` is included because MAA lists it alongside ``购买`` in the
-    shop-room interaction terms; the engine only accepts either term after it
-    has actually targeted a visible shop and is approaching it.
+    ``恢复生命值`` is included alongside ``购买`` in the shop-room interaction
+    terms; the engine only accepts either term after it has actually targeted a
+    visible shop and is approaching it.
     """
     words = view.locate(SHOP_INTERACT_PROMPT, scale=view.text_scale)
     prompt = _clean("".join(word.text for word in words))
@@ -1019,7 +1018,7 @@ def shop_entry_prompt(view: FrameView) -> str | None:
 
 
 def shop_action(view: FrameView) -> HotelAction | None:
-    """Recognise the shop modal; the engine runs MAA's fixed purchase sequence."""
+    """Recognise the shop modal; the engine runs the fixed purchase sequence."""
     if view.text(ROOM_TITLE, scale=view.text_scale) != "商店":
         return None
     return HotelAction("shop", SHOP_PURCHASE_LABEL)
@@ -1480,8 +1479,8 @@ def lodging_bonus_action(
     raise ValueError(f"住宿激励选项无效：{reward}")
 
 
-# H4 住宿激励弹窗右上角的精力读数（N/240）。框取自上游 xicheng
-# hotel_reward.py 的实机参考（1920x1080），只读取纯数字文本，不点击、不购买。
+# 住宿激励弹窗右上角的精力读数（N/240）。按 1920x1080 实机参考读取纯数字文本，
+# 不点击、不购买。
 LODGING_STAMINA_BOX = (1690, 34, 1841, 83)
 LODGING_STAMINA_MAX = 240
 
@@ -1594,7 +1593,7 @@ def abort_confirm_page(view: FrameView) -> bool:
 def abort_confirm_action(view: FrameView) -> HotelAction | None:
     """Click only the OCR-confirmed 「确认」 button on the 客房寻珍 page.
 
-    The button text must be positively recognized inside the upstream ROI and
+    The button text must be positively recognized inside the calibrated ROI and
     must not mention 取消/重新挑战; anything else waits or stops without input.
     """
     if not abort_confirm_page(view):

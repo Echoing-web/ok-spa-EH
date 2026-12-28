@@ -44,9 +44,9 @@ POOL_BY_NAME = {
 POOL_ORDER = ("2001", "3001", "1001", "1002", "4001")
 MOTIVE_POOLS = frozenset({"3001", "1002"})
 
-# Safe fixed points on the 1280x720 normalized reference frame.  These are
-# the upstream 1920x1080 controls scaled by 2/3.  Pull buttons are never
-# targeted by the importer.
+# Safe fixed points on the 1280x720 normalized reference frame, scaled by
+# 2/3 from the 1920x1080 controls.  Pull buttons are never targeted by the
+# importer.
 FIELD_POINT = (673, 253)
 NEXT_POINT = (707, 533)
 BACK_POINT = (572, 533)
@@ -59,7 +59,7 @@ UID_RE = re.compile(r"UID\D?(\d{6,24})", re.IGNORECASE)
 PAGE_RE = re.compile(r"(\d{1,3})\s*[/／]\s*(\d{1,3})")
 TIME14_RE = re.compile(r"(20\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})")
 
-# Upstream 1920x1080 OCR regions scaled to the 1280x720 reference frame.
+# 1920x1080 OCR regions scaled to the 1280x720 reference frame.
 _BOX_SCALE = 2 / 3
 
 

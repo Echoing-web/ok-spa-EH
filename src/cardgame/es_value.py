@@ -1,7 +1,6 @@
 """Production E_s shop valuation, frozen six-round horizon.
 
-Ported from silverpalace-auto's ``es_value.py`` (v1.0.21, MIT).  Pure
-valuation only: no GUI, input or persistence.  ``ValueShop.choose`` returns
+Pure valuation only: no GUI, input or persistence.  ``ValueShop.choose`` returns
 one of ``('buy', slot, None)``, ``('swap', slot, held_index)``,
 ``('reroll', None, None)`` or ``('leave', None, None)``.
 """

@@ -1,9 +1,9 @@
-"""Pure Silver v1.0.21 policy routing.
+"""Pure card-game policy routing.
 
-This module owns the choice between the upstream classic strategy, explicit
-E_s experiments and the additional selectable play styles. It performs no
-OCR, input, or I/O: callers in the existing pilot/shop adapters supply
-already-read cards and state.
+This module owns the choice between the classic strategy, explicit E_s
+experiments and the additional selectable play styles. It performs no OCR,
+input, or I/O: callers in the existing pilot/shop adapters supply already-read
+cards and state.
 """
 from collections import Counter
 import re
@@ -80,7 +80,7 @@ def normalize_strategy(strategy=None, enhanced=False):
 
 
 def shop_mode(enhanced, cur_round, *, strategy=None):
-    """Upstream ``pilot.shop``: E_s replaces the shop only on rounds 1..13/14."""
+    """E_s replaces the shop only on rounds 1..13/14."""
     if strategy is not None:
         resolved = normalize_strategy(strategy, enhanced)
         enhanced = resolved in (ES, HIGH_SCORE)
@@ -88,7 +88,7 @@ def shop_mode(enhanced, cur_round, *, strategy=None):
 
 
 def choose_play(cards, st, need, *, enhanced=False, strategy=None):
-    """Single live-play entry; classic is the upstream default, not E_s."""
+    """Single live-play entry; classic is the default, not E_s."""
     resolved = normalize_strategy(strategy, enhanced)
     if resolved == CLASSIC:
         return _classic(cards, st, need)

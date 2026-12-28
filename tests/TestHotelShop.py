@@ -1,4 +1,4 @@
-"""Offline tests for the MAA shop purchase port (no real input or OCR)."""
+"""Offline tests for the hotel shop purchase policy (no real input or OCR)."""
 from __future__ import annotations
 
 import hashlib
@@ -190,7 +190,7 @@ class TestShopScoring(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(score_card_text(0, text, "blue", IGNIS, True).score, expected)
 
-    def test_all_weight_terms_have_their_upstream_values(self):
+    def test_all_weight_terms_have_expected_values(self):
         expected_zh = {
             "暴击": 26, "攻击力": 22, "降低目标": 22, "易伤": 20, "高频": 16,
             "伤害加成": 16, "普攻": 14, "真伤": 14, "直伤": 12, "绝技": 12,
@@ -208,8 +208,8 @@ class TestShopScoring(unittest.TestCase):
                 with self.subTest(locale=locale, term=term):
                     self.assertEqual(
                         score_card_text(0, term, "blue", CharacterSynergy("", "", "", 0), True).score,
-                        # "damage" is also an upstream substring of "truedamage";
-                        # MAA counts both matching terms.
+                        # "damage" is also a substring of "truedamage"; counting both
+                        # matching terms is intentional.
                         36 if term == "truedamage" else 8 + weight,
                     )
 
@@ -229,9 +229,9 @@ class TestShopScoring(unittest.TestCase):
             )
 
     def test_element_normalization_is_case_insensitive_and_word_delimited(self):
-        # "Burn" is an upstream en_us term; its normalized form matches uppercase too.
+        # "Burn" is an en_us term; its normalized form matches uppercase too.
         self.assertEqual(score_card_text(0, "BURN", "blue", IGNIS, True).score, 36)
-        # Normalized element containment is substring-based just like MAA.
+        # Normalized element containment is substring-based.
         self.assertEqual(score_card_text(0, "ignis", "blue", IGNIS, True).score, 36)
 
     def test_upgrade_bonus_is_only_for_catalyst_cards(self):
@@ -322,7 +322,7 @@ class TestAvatarCarry(unittest.TestCase):
                 (1, shop.FALLBACK_SYNERGY),
             )
 
-    def test_corrupt_pngs_skip_like_maa_and_empty_dir_falls_back(self):
+    def test_corrupt_pngs_skip_and_empty_dir_falls_back(self):
         blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -344,14 +344,14 @@ class TestAvatarCarry(unittest.TestCase):
                 shop.AVATAR_DIR / "rex" / "default.png", rex / "default.png",
             )
             # A bad PNG is skipped; remaining usable templates still load, as
-            # in upstream LoadAvatarMatcher (it only errors when none remain).
+            # in the avatar matcher (it only errors when none remain).
             templates = shop.load_avatar_matcher(root)
             self.assertEqual(
                 [(template.char_id, template.variant) for template in templates],
                 [("rex", "default")],
             )
 
-    def test_matcher_failure_has_upstream_slot_one_ignis_fallback(self):
+    def test_matcher_failure_has_slot_one_ignis_fallback(self):
         def broken_loader():
             raise FileNotFoundError("avatars missing")
 
@@ -403,7 +403,7 @@ class TestAvatarCarry(unittest.TestCase):
         self.assertTrue(all(match.hit for match in matches))
         slot, carry = shop.detect_carry_synergy(canvas, templates)
         # Main DPS is ashley (slot 3, priority 98); the returned synergy is
-        # nevertheless the active portrait's (feys, gravitas), as upstream does.
+        # nevertheless the active portrait's (feys, gravitas).
         self.assertEqual((slot, carry.id, carry.element), (3, "feys", "gravitas"))
         # Blank wheel: no hit, fallback remains ignis at slot one.
         blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -438,7 +438,7 @@ class TestShopFlow(unittest.TestCase):
             (80, 20, 360, 110), vision.ABORT_CONFIRM_BUTTON, shop.SHOP_DESC_BOX,
         })
         self.assertEqual(boxes.count(shop.SHOP_DESC_BOX), len(descriptions))
-        # No read overlaps the local buy/payment area or MAA's scaled price ROI.
+        # No read overlaps the local buy/payment area or the scaled price ROI.
         price_area = (1470, 885, 1830, 1015)
         for left, top, right, bottom in boxes:
             self.assertFalse(left < price_area[2] and right > price_area[0]
@@ -574,7 +574,7 @@ class TestShopFlow(unittest.TestCase):
         )
         action = vision.shop_action(view)
         self.assertEqual(action.kind, "shop")
-        self.assertEqual(action.label, "商店：按 MAA 顺序购买后离店")
+        self.assertEqual(action.label, "商店：按顺序购买后离店")
         self.assertIsNone(action.point)
         self.assertIsNone(action.key)
 

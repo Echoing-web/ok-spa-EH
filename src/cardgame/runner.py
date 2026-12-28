@@ -1,11 +1,5 @@
 """Automated driver for the card game (竞秘 / 红藤秘弈).
 
-This is a port of the *active* upstream driver: ``campaign.py`` navigates the
-menus and owns the safety stops, ``pilot.py`` plays and shops, and a few pure
-helpers come from ``game.py`` and ``auto.py``.  The old interactive shop in
-``auto.py`` is not part of that flow; the active shop (including rerolls and
-level upgrades) lives in ``pilot.shop`` and is what is ported here.
-
 Everything that touches the game goes through the small session protocol:
 
     session.screen() -> BGR uint8 ndarray, shape (1080, 1920, 3)
@@ -282,7 +276,7 @@ def _is_transient(exc):
 
 
 def _font(size):
-    # Upstream uses arial.ttf.  Fall back to Pillow's bundled font on hosts
+    # Use arial.ttf when available; fall back to Pillow's bundled font on hosts
     # without it; OCR here only needs the same dark-on-white context style.
     for name in ("arial.ttf", os.path.join("C:\\Windows\\Fonts", "arial.ttf"), "DejaVuSans.ttf"):
         try:

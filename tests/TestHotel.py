@@ -3324,7 +3324,7 @@ class TestHotelEngine(unittest.TestCase):
             OcrWord("恢复生命值", x=820, y=360, width=160, height=28),
         )
 
-        # On the first visit the heal-point F prompt is also MAA's shop
+        # On the first visit the heal-point F prompt is also the shop
         # interaction prompt.  It must press F, never W+D past the merchant.
         action = engine._next_action(view, view.frame)
         self.assertEqual((action.kind, action.key), ("press", "f"))
@@ -4160,7 +4160,7 @@ class TestHotelEngine(unittest.TestCase):
         self.assertEqual(session.actions, [("down", "w"), ("up", "w")])
         self.assertEqual(session.saved, ["stop"])
 
-    def test_shop_page_runs_maa_purchase_before_escape(self):
+    def test_shop_page_runs_purchase_before_escape(self):
         session = FakeSession()
 
         def reader(frame):

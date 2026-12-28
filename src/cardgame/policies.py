@@ -1,7 +1,7 @@
 """Additional selectable card policies and informant ordering.
 
 All functions are pure decisions over already-read cards/state: no OCR,
-input or persistence.  The five upstream-inspired play styles share the same
+input or persistence.  The five play styles share the same
 ``(action, positions, evaluation)`` return shape as ``strategy.plan`` and are
 routed by :mod:`src.cardgame.decision`.
 """

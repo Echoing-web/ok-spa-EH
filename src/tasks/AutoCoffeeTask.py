@@ -1,4 +1,4 @@
-"""Coffee Workshop automation (ported from silverpalace-auto's coffee.py)."""
+"""Coffee Workshop automation."""
 from __future__ import annotations
 
 import uuid

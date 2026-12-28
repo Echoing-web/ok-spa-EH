@@ -18,7 +18,7 @@ from src.hotel.vision import FrameView, OcrWord
 
 
 class CardOcrView:
-    """Scripted OCR rows; word centres match the upstream fixture coordinates."""
+    """Scripted OCR rows; word centres match the fixture coordinates."""
 
     def __init__(self, *, gift=(), card=(), levels=(), badges=(), retry_fixes_gift=False):
         self.rows = {265: list(gift), 264: [*levels, *card], 420: list(badges)}
@@ -41,7 +41,7 @@ class RealFrameCardOcr:
     """OCR stub for a real 1920x1080 FrameView crop.
 
     It only returns words when the frame crop has the enlarged physical size
-    implied by the upstream 1280x720 boxes.  Coordinates are returned relative
+    implied by the 1280x720 boxes.  Coordinates are returned relative
     to the resized crop, as ok-script's task.ocr does.
     """
 
@@ -64,7 +64,7 @@ class RealFrameCardOcr:
         top_px = round(top * 1.5)
         result = []
         for text, x, y in words:
-            # The word centre is at (x, y) in the upstream 1280x720 frame.
+            # The word centre is at (x, y) in the 1280x720 frame.
             result.append(SimpleNamespace(
                 name=text,
                 x=((x - 20) * 1.5 - left_px) * scale,
@@ -97,7 +97,7 @@ class HotelCardPolicyTests(unittest.TestCase):
         view2 = CardOcrView(levels=[("Lv1>Lv3", 331, 281)], card=[("沸腾矾", 331, 305)])
         self.assertIsNone(offers_for_view("cards", view2, self.data))
 
-    def test_real_1920_frame_scales_upstream_boxes_before_ocr(self):
+    def test_real_1920_frame_scales_reference_boxes_before_ocr(self):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         task = RealFrameCardOcr(
             levels=[("Lv1>Lv2", 331, 281), ("Lv1>Lv2", 640, 281), ("Lv2>Lv3", 949, 281)],
@@ -229,9 +229,9 @@ class HotelCardPolicyTests(unittest.TestCase):
 
 
 class HotelShopEntryPromptTests(unittest.TestCase):
-    def test_maa_shop_interact_terms_in_the_prompt_area_trigger_f(self):
-        # MAA OCRs the whole interact_prompt rectangle and accepts any
-        # hilbert.shop_interact substring.  It does not require a separate
+    def test_shop_interact_terms_in_the_prompt_area_trigger_f(self):
+        # The shop entry prompt OCRs the whole interact_prompt rectangle and accepts
+        # any shop interaction substring.  It does not require a separate
         # recognition of the key glyph beside the verb.
         stub = SimpleNamespace(
             text_scale=1.0,

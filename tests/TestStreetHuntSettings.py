@@ -50,7 +50,7 @@ class TestStreetHuntSettings(unittest.TestCase):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 parse_patrol_points(bad)
 
-    def test_patrol_options_are_upstream_spot_names(self):
+    def test_patrol_options_match_known_spot_names(self):
         expected = tuple(sorted(str(spot) for spot in SPOTS))
         self.assertEqual(PATROL_POINT_OPTIONS, expected)
         self.assertEqual(len(PATROL_POINT_OPTIONS), 16)
@@ -122,7 +122,7 @@ class TestStreetHuntSettings(unittest.TestCase):
 
 class TestStreetHuntCalibration(unittest.TestCase):
     def test_shipped_table_has_no_verified_profile_without_native_frames(self):
-        # Only upstream cropped glyph/combat templates exist in the repository;
+        # Only cropped glyph/combat templates exist in the repository;
         # no native full-frame 16:9 screenshot has been captured or licensed
         # yet, so every shipped profile must stay fail-closed.
         cal = load_calibration()

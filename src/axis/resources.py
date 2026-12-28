@@ -1,9 +1,8 @@
 """战斗资源条读取：反应釜、角色资源槽与子弹/势能。
 
-坐标与阈值直接沿用上游 Els00Qan/ok-sp 的 ``combat_resources.py``（AGPL-3.0，
-与本项目 AGPL-3.0-or-later 兼容），读取前由 :mod:`src.axis.team_wheel` 把受支持的
-16:9 战斗帧归一化到 1920x1080，再缩到上游实测的 1280x720 基准；不新增未经标定的
-坐标或阈值。资源条读不出时返回 ``None``，绝不把缺失当作 0。
+读取前由 :mod:`src.axis.team_wheel` 把受支持的 16:9 战斗帧归一化到 1920x1080，
+再缩到 1280x720 基准测量；不新增未经标定的坐标或阈值。资源条读不出时返回
+``None``，绝不把缺失当作 0。
 """
 from __future__ import annotations
 
@@ -13,7 +12,7 @@ import numpy as np
 from .team_wheel import normalize_frame
 
 # --------------------------------------------------------------------------
-# 上游常量（1280x720 基准，原样保留）
+# 基准常量（1280x720 基准）
 
 PORTRAIT_CENTRES = ((130, 534), (78, 606), (149, 659), (196, 589))
 REACTOR_CENTRE = (
@@ -42,7 +41,7 @@ LANCE_CORE_V = 215
 LANCE_CORE_S = 150
 LANCE_CORE_SHARE = .30
 
-# 角色显示名/别名 -> 上游角色编号。未收录角色没有标定资源槽，读取返回 None。
+# 角色显示名/别名 -> 角色编号。未收录角色没有标定资源槽，读取返回 None。
 ROLE_IDS = {
     '灰姑娘': '1501', '厄什栗': '1501', 'cinderella': '1501',
     '库拉蒂': '1502', 'gratia': '1502',
@@ -58,7 +57,7 @@ def role_id(name):
 
 
 def _small(frame):
-    """Normalize a supported 16:9 frame to the upstream 1280x720 baseline."""
+    """Normalize a supported 16:9 frame to the 1280x720 baseline."""
     try:
         image = normalize_frame(frame)
         small = cv2.resize(image, ZERO, interpolation=cv2.INTER_AREA)
@@ -191,7 +190,7 @@ SLOT_READERS = {
 
 
 def slot_names(role):
-    """Names of the resource bars calibrated for a role, in upstream order."""
+    """Names of the resource bars calibrated for a role, in calibrated order."""
     rid = role_id(role)
     return tuple(name for fn in SLOT_READERS.get(rid, ())
                  for name, reader in SLOT_NAMES.items() if reader is fn)

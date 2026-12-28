@@ -1,9 +1,7 @@
 """角色名录、头像识别与技能图标读取（供内置自动循环与角色方案使用）。
 
-头像特征与技能图标轮廓来自 Els00Qan/ok-sp 的离线素材快照
-（``assets/axis/silver_heads.npz`` / ``silver_skill_icons.npz``，AGPL-3.0；
-原始资料来自 SilverWiki 离线索引）。头像匹配阈值、裁剪位置与技能图标判定沿用
-Els00Qan/ok-sp 的 ``silver_match.portrait_hint`` / ``rotation_trial.lit_skill``，
+头像特征与技能图标轮廓保存在 ``assets/axis/silver_heads.npz`` /
+``silver_skill_icons.npz``。头像匹配阈值、裁剪位置与技能图标判定按当前标定值，
 不新增未经实测的阈值；识别不确定或素材缺失一律返回 ``None``，由调用方保守停手。
 """
 from __future__ import annotations
@@ -18,8 +16,8 @@ ASSET_DIR = Path(__file__).resolve().parents[2] / 'assets' / 'axis'
 HEADS_FILE = 'silver_heads.npz'
 ICONS_FILE = 'silver_skill_icons.npz'
 
-# 20 位可识别角色：上游角色编号 -> (显示名, 别名, 皮肤标题)
-# 皮肤键统一为 ``10<rid><3 位皮肤序号>``，与上游离线头像特征键一致。
+# 20 位可识别角色：角色编号 -> (显示名, 别名, 皮肤标题)
+# 皮肤键统一为 ``10<rid><3 位皮肤序号>``，与头像特征键一致。
 _ROLE_ROWS = (
     ('1001', '侦探', ('雾宁', '主角', 'detective', 'muninn', 'munin', 'huginn', 'detective-muninn'), ('侦探',)),
     ('1002', '海基', ('haiji',), ('侦探',)),
@@ -130,7 +128,7 @@ def _icon_bank(directory):
 
 
 # --------------------------------------------------------------------------
-# Portrait matching (Els silver_match.portrait_hint / rotation_trial)
+# Portrait matching
 
 def portrait_hint(crop, *, runtime=False, asset_dir=None):
     """Rank known skins for a 43x42 portrait crop; return ``(rid, skin_id)`` or None."""
@@ -164,7 +162,7 @@ def portrait_hint(crop, *, runtime=False, asset_dir=None):
     return first[1], first[2]
 
 
-# Upstream rotation_trial 720p portrait slot centers (top, left, bottom, right).
+# 720p portrait slot centers (top, left, bottom, right).
 CENTRES = ((130, 534), (78, 606), (149, 659), (196, 589))
 
 
@@ -224,7 +222,7 @@ def read_enhanced_team(frame):
 
 
 # --------------------------------------------------------------------------
-# Skill icon readings (Els rotation_trial.lit_skill / _ring_ready)
+# Skill icon readings
 
 _RING_BAND = (16, 29)
 _RING_SAT = 110

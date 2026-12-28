@@ -367,7 +367,7 @@ _add("剩余", "Remaining", "Left")
 _add("已完成", "Completed", "Complete")
 _add("战斗", "Battle", "Combat")
 
-# Training dungeon names (from Els v0.2.29 gauntlet_text.py, verified English UI).
+# Training dungeon names (verified English UI).
 _add("实战锻炼", "Combat Training")
 _add("动机分析", "Motive Analysis")
 _add("资金筹集", "Funds Gathering")
@@ -395,7 +395,7 @@ _add("逃犯的计谋", "The Fugitive's Ploy", "The Fugitive’s Ploy")
 _add("永恒与瞬息", "The Eternal and the Ephemeral")
 _add("告别与焚毁", "Farewells and Cinders")
 
-# City Roaming task copy verified English (Els v0.2.29).
+# City Roaming task copy verified English.
 _add("累计消耗150点精力", "Spend a total of 150 Vitality.", "Spend a total of 150 Vitality")
 _add("领取1次房产证券", "Claim Stocks 1 times.", "Claim Stocks 1 times")
 _add("dialogues", "Dialogues")

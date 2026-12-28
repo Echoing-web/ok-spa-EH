@@ -407,7 +407,7 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
     def _read_view(self, frame, axis, observation, slot):
         """Build one DSL tick view from the same frame's calibrated readings.
 
-        Resource bars use the upstream 720p readers; unreadable bars stay
+        Resource bars use the calibrated 720p readers; unreadable bars stay
         ``None`` so conditions fail closed instead of reading as zero.
         """
         slot = 1 if len(axis.team) == 1 else slot

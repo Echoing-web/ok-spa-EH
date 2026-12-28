@@ -27,7 +27,7 @@ def evaluate_claim(*, remaining: int, price: Any, balance: Any) -> ClaimDecision
 
     Only a strictly recognised claim price of exactly 10 or 20 idle-stamina
     and a balance in 0..300 that covers it may be paid; everything else fails
-    closed.  The real callback point (``街.receipt`` receipts) is the upstream
+    closed.  The real callback point (``街.receipt`` receipts) uses the
     ``street_ui.offer`` gate, which only returns 10/20 prices.
     """
     if remaining <= 0:

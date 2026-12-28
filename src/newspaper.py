@@ -236,7 +236,7 @@ class NewspaperRunner(ManualFlowRunner):
                     plan.reason, code="layout_uncalibrated")
             self._note(
                 f"发报 · 将候选「{plan.selected_text or '顶部候选卡'}」"
-                f"拖入第 {index + 1} 栏（策略 {strategy}，来源 {plan.source}）。")
+                f"拖入第 {index + 1} 栏（策略 {strategy}，依据 {plan.source}）。")
             self._drag(*plan.origin, *slot,
                        duration=DRAG_DURATION, settle_time=DRAG_SETTLE)
             self._wait(0.15)

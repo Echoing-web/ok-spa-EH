@@ -852,7 +852,7 @@ class TestStreetNavigator(unittest.TestCase):
         clicks = [e for e in session.events if e[0] == "click"]
         self.assertEqual(clicks, [])
 
-    def test_travel_labels_cover_both_upstream_buttons(self):
+    def test_travel_labels_cover_both_action_buttons(self):
         self.assertEqual(TRAVEL_LABELS, ("快速移动", "前往"))
 
     def test_stop_during_navigation_sends_no_input(self):

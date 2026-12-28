@@ -354,7 +354,7 @@ class CardGamePilot:
         if strategy_name is None:
             strategy_name = "es" if getattr(r, "experimental_strategy", False) else "classic"
         if strategy_name in ("es", "highscore"):
-            # Upstream E_s / High Score record the enhanced-only hand/money baseline.
+            # E_s / High Score record the enhanced-only hand/money baseline.
             if st.get("balance_round") != rnd:
                 money = r._money()
                 st["money"] = money if money is not None and 0 <= money <= 150 else None

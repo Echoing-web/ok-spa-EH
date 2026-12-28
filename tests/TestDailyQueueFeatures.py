@@ -272,7 +272,7 @@ class TestQueueRuntimeSpendingAndHandoff(unittest.TestCase):
         self.assertEqual(host.cleanup_calls, [
             "AutoCoffeeTask", "AutoCardGameTask", "AutoStreetHuntTask",
         ])
-        # The original borrowed configs stay untouched.
+        # The original delegated configs stay untouched.
         originals = {type(task).__name__: task for task in host.executor.onetime_tasks}
         self.assertEqual(originals["AutoCardGameTask"].config["Reward Claim Limit"], 5)
         self.assertEqual(originals["AutoCoffeeTask"].config["Reward Claim Limit"], 5)

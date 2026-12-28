@@ -289,8 +289,8 @@ TASK_SETTINGS: dict[str, dict] = {
             ),
             _field(
                 "Use E_s Strategy", "使用 E_s 策略（实验性）", "Use E_s strategy (experimental)", kind="bool",
-                tip_zh="启用上游 v1.0.21 的 E_s 配对推演、较高商店购买目标和可选知者出售；默认仍使用经典策略。",
-                tip_en="Enables upstream E_s paired rollouts, higher shop targets, and optional Knower selling while Classic remains default.",
+                tip_zh="启用 E_s 配对推演、较高商店购买目标和可选知者出售；默认仍使用经典策略。",
+                tip_en="Enables E_s paired rollouts, higher shop targets, and optional Knower selling while Classic remains default.",
             ),
             _field(
                 "Allow Selling Knowers", "允许出售知者", "Allow selling Knowers", kind="bool",

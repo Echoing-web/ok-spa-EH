@@ -1,4 +1,4 @@
-"""Redvine card-game automation, ported from silverpalace-auto (MIT)."""
+"""Redvine card-game automation."""
 from __future__ import annotations
 
 from ok import Logger
@@ -98,7 +98,7 @@ class AutoCardGameTask(ForegroundGuard, MyBaseTask):
                 "or travel-pass refill/supplement prompt, or purchase prompt, is always cancelled."
             ),
             "Use E_s Strategy": (
-                "Opt in to the upstream E_s turn planner: paired rollouts over the full hand, "
+                "Opt in to the E_s turn planner: paired rollouts over the full hand, "
                 "higher shopping targets and optional knower selling. Off by default. Its shop "
                 "rules apply only on rounds 1–13 of the 14-round model; round 14 uses classic shop rules."
             ),

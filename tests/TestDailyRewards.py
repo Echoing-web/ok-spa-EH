@@ -1,4 +1,4 @@
-"""Offline tests for the ported daily reward pages.
+"""Offline tests for the daily reward pages.
 
 Frames are composed from the public game-UI templates in assets/daily/ui.npz so
 the tests never touch the live game, real input or WGC capture.
@@ -1158,8 +1158,8 @@ class WeeklyOcrReader(RewardsReader):
     """Real page templates plus scripted OCR for the weekly-cap layout.
 
     OCR answers are selected by a one-pixel marker outside every template
-    anchor.  The region shapes come from the upstream 1920x1080 crops scaled
-    to this repository's 1280x720 normalized viewport; no live screen is used.
+    anchor.  The region shapes are calibrated at 1920x1080 and scaled to this
+    repository's 1280x720 normalized viewport; no live screen is used.
     """
 
     def __init__(self, pages):

@@ -58,11 +58,11 @@ from src.ui_text import tr as _tr
 
 UNKNOWN = "—"
 EVENT_PAGE_SIZE = 40
-# The expanded pool card switches to its two-column upstream layout (summary
+# The expanded pool card switches to its two-column layout (summary
 # beside the title, analytics + history beneath) once it is at least this wide.
 EXPANSION_WIDE_MIN = 560
 # The header grid (title + progress beside the two metric tiles) needs room for
-# the tiles' natural minimum width; below this the header stacks like upstream.
+# the tiles' natural minimum width; below this the header stacks vertically.
 POOL_HEADER_WIDE_MIN = 600
 QWIDGETSIZE_MAX = 16_777_215
 # One soft, sheet-like silhouette for the whole page; the smaller surfaces use
@@ -182,9 +182,9 @@ def pity_text(stats: dict) -> str:
 def pity_summary(stats, *, has_up: bool = False) -> str:
     """Lifetime pity sentence for a collapsed card (never range-filtered).
 
-    The upstream wording is retained.  For ``lower_bound`` the local build
-    additionally keeps the explicit ``≥N`` warning visible, because an
-    incomplete import must not look like an exact counter.
+    For ``lower_bound`` the local build additionally keeps the explicit
+    ``≥N`` warning visible, because an incomplete import must not look like
+    an exact counter.
     """
     value = vars(stats) if is_dataclass(stats) else dict(stats or {})
     status = str(value.get("status") or "empty")
@@ -427,7 +427,7 @@ class LatestDrawChip(QFrame):
         self.apply_theme()
 
     def apply_theme(self, base: QColor | None = None) -> None:
-        """Tint the chip against the surface it sits on (upstream #e9ba6c10)."""
+        """Tint the chip against the surface it sits on."""
         if base is None:
             base = QColor(theme.color("surface"))
         dark = theme.is_dark()
@@ -448,7 +448,7 @@ class LatestDrawChip(QFrame):
 
 
 class PoolMetricTile(QFrame):
-    """Tinted metric block used by the pool card summary (upstream style)."""
+    """Tinted metric block used by the pool card summary."""
 
     def __init__(self, key: str, caption: str, *, featured: bool = False, parent=None):
         super().__init__(parent)
@@ -635,7 +635,7 @@ class PoolHeaderButton(QPushButton):
 
 
 class SilverPoolCard(QFrame):
-    """Upstream-style pool card.
+    """Pool card.
 
     Collapsed: title + pull-count pill, two tinted average tiles, the latest
     five-star chips and the lifetime pity line.  Expanded: the same card spans
@@ -1168,7 +1168,7 @@ class GachaPage(CustomTab):
         self.refresh_button.setObjectName("gachaRefresh")
         self.refresh_button.setText(_tr("刷新数据", "Refresh"))
         self.refresh_button.setToolTip(_tr("同步官方记录并重新读取本机记录", "Sync official records and reload local data"))
-        # Upstream's refresh control fetches fresh official records; keeping
+        # The refresh control fetches fresh official records; keeping
         # the local reload in refresh() is only the rendering path used after
         # sync/import/removal and by tests.
         self.refresh_button.clicked.connect(self.start_sync)
@@ -1545,7 +1545,7 @@ class GachaPage(CustomTab):
             except Exception:
                 self.art_bridge = None
             self.history_view.set_bridge(self.art_bridge)
-            # bridge 的 store 是唯一事实来源：开关与偏好跟随实际生效的 allow_network。
+            # bridge 的 store 是唯一事实源：开关与偏好跟随实际生效的 allow_network。
             actual = bool(getattr(getattr(self.art_bridge, "store", None), "allow_network", False))
             self.preferences.set_art_network(actual)
             if self.art_network_action.isChecked() != actual:
@@ -1583,7 +1583,7 @@ class GachaPage(CustomTab):
             active = state.active if state is not None and state.active.valid else gi.DateRange()
             start, end = active.start, active.end
             cards = gi.build_silver_cards(self._records, start, end)
-            # 与上游一致：范围内 0 抽的卡池仍保留卡片（0 抽 / — / 暂无记录 / 保底取全量），
+            # 范围内 0 抽的卡池仍保留卡片（0 抽 / — / 暂无记录 / 保底取全量），
             # 不因所选区间没有记录而隐藏整个卡池。
             self._all_cards = list(cards)
             visible = [card for card in self._all_cards if not self.preferences.is_hidden(str(card.name))]
@@ -2061,7 +2061,7 @@ class GachaPage(CustomTab):
             self._set_history_mode(self._history_mode_by_pool.get(str(card.name), "top"))
         else:
             # Collapsed cards hold no charts or history rows: this keeps long
-            # accounts cheap and mirrors upstream's panel.replaceChildren().
+            # accounts cheap and mirrors panel.replaceChildren().
             if self.odds_panel is not None:
                 self.odds_panel.hide()
             self.history_view.set_source([], pool_has_up=False, full_count=0, hard=hard)

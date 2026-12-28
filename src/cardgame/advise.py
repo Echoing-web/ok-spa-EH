@@ -49,7 +49,7 @@ def load_state(path=None):
 
 
 def save_state(st, path):
-    """Persist state to an explicit path using the upstream JSON formatting."""
+    """Persist state to an explicit path using stable JSON formatting."""
     if path is None:
         raise ValueError('path is required to save state')
     with open(os.fspath(path), 'w', encoding='utf-8') as f:

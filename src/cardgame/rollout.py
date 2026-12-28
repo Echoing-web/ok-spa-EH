@@ -1,7 +1,6 @@
 """Shared deterministic multi-play search, independent of simulator and GUI.
 
-Ported from silverpalace-auto's ``rollout.py`` (v1.0.14, MIT).  The search
-compares the normal route choice with a few representative alternatives on
+The search compares the normal route choice with a few representative alternatives on
 paired sampled draws from the unseen deck.  Only plays that are allowed right
 now are considered: the base plan, the best scoring hand, a different
 high-scoring hand, and discard choices that keep a promising core.

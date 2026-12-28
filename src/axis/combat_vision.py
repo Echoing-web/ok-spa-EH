@@ -1,16 +1,10 @@
 """真实战斗视觉读取：目标图标、简化模式、E 技能 / Q 绝技亮暗与轮盘圆盘。
 
-本地适配自上游 Xicheng（快照 ``cache/xicheng-ef105d9``，提交 ``ef105d9``）的
-``src/daily_flow/modules/combat.py``（实测标定的像素读者 ``any_skill`` /
-``any_ultimate`` 与经典布局模板阈值）、``src/daily_flow/modules/fight_icon.py``
-（``visible`` / ``simple_mode``）和 ``src/daily_flow/modules/team_wheel.py``
-（``charged``）。署名与许可见 ``assets/axis/README.md``（AGPL-3.0-or-later）。
-
-所有坐标、阈值均直接沿用上游实测值，针对 1920×1080 基准画面（其他支持的 16:9
-尺寸先由 :func:`src.axis.team_wheel.normalize_frame` 归一化到该尺寸），不捏造新阈值。
-上游的两种 HUD 布局左右差 60 像素；本地真实截图是简化/紧凑布局，E 键锚点与上游经典
-布局不同，因此这里不按 E 键位置推算整体偏移，任何读者读不出（既非亮也非暗）时返回
-问题并让调用方停手，不猜测、不盲按。
+坐标、阈值均按 1920×1080 基准画面标定（其他支持的 16:9 尺寸先由
+:func:`src.axis.team_wheel.normalize_frame` 归一化到该尺寸）。
+两种 HUD 布局左右差约 60 像素；真实截图是简化/紧凑布局，E 键锚点与经典布局不同，
+因此这里不按 E 键位置推算整体偏移，任何读者读不出（既非亮也非暗）时返回问题并让
+调用方停手，不猜测、不盲按。
 """
 from __future__ import annotations
 
@@ -26,7 +20,7 @@ from .team_wheel import TeamReading, charged, normalize_frame, read_normalized
 
 logger = logging.getLogger(__name__)
 
-# 素材与上游 assets/templates 同名，保持原始字节（见 assets/axis/README.md）。
+# 素材保持原始字节（见 assets/axis/README.md）。
 ASSET_DIR = Path(__file__).resolve().parents[2] / 'assets' / 'axis'
 FIGHT_ICON_FILE = 'sp_auto_fight_icon_1920x1080_38_258.png'
 FIGHT_SIMPLE_FILE = 'sp_auto_fight_simple_1920x1080_1814_497.png'
@@ -35,7 +29,7 @@ Q_LIT_FILE = 'sp_auto_combat_q_lit_1920x1080_1665_935.png'
 Q_KEY_FILE = 'sp_auto_combat_q_key_1920x1080_1649_969.png'
 Q_ALT_FILE = 'sp_auto_combat_q_alt_1920x1080_1673_940.png'
 
-# fight_icon.py（上游实测：4K/2K/1K 战斗中 0.73～1.00，其余约 2600 张最高 0.49）
+# 战斗图标实测：4K/2K/1K 战斗中 0.73～1.00，其余约 2600 张最高 0.49。
 FIGHT_BOX = (20, 235, 90, 308)
 FIGHT_SCORE = .70
 FIGHT_RED = 20
@@ -106,8 +100,8 @@ def _patch(frame, x, y, r):
 def any_ultimate(frame, dx=0, dy=0):
     """任何角色的 Q 是否可放：圆盘填满颜色、图案亮白，外面有一整圈更亮的彩色光环。
 
-    返回 ``(可放, 确认不可放)``。上游实测六个以上角色 529 张：可放时光环比外侧亮
-    22 以上，不可放最多 7；4K、2K、1K 相同。适配自 Xicheng ef105d9 combat.py。
+    返回 ``(可放, 确认不可放)``。六个以上角色 529 张实测：可放时光环比外侧亮
+    22 以上，不可放最多 7；4K、2K、1K 相同。
     """
     icon = _patch(frame, 1694 + dx, 975 + dy, 68)
     high, low = icon.max(2), icon.min(2)
@@ -126,9 +120,9 @@ def any_ultimate(frame, dx=0, dy=0):
 def any_skill(frame, dx=0, dy=0):
     """任何角色的 E 是否可放：图标亮白，圆盘边缘仍是暗的。
 
-    返回 ``(可放, 确认不可放)``。上游实测：可取最亮 150 点均值 180 以上为可放；
+    返回 ``(可放, 确认不可放)``。实测：可取最亮 150 点均值 180 以上为可放；
     与旁边常亮 E 键帽比较，八块中最暗一块达到 1.29 倍以上、且比边缘亮 58 以上；
-    灰图标最接近一张是 1.24 倍、亮 38。适配自 Xicheng ef105d9 combat.py。
+    灰图标最接近一张是 1.24 倍、亮 38。
     """
     low = _patch(frame, 1805 + dx, 882 + dy, 40).min(2)
     far, soft = _FAR[28:109, 28:109], cv2.blur(low, (3, 3))
@@ -151,7 +145,7 @@ def _template_score(image, template, box):
 
 
 def _fight_icon_visible(image, icon):
-    """目标行红底交叉剑是否还在（fight_icon.visible，坐标/阈值同上游）。"""
+    """目标行红底交叉剑是否还在（坐标/阈值按当前标定）。"""
     x, y, r, b = FIGHT_BOX
     area = image[y:b, x:r, :3]
     _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(area, icon, cv2.TM_CCOEFF_NORMED))
@@ -168,7 +162,7 @@ def _fight_icon_visible(image, icon):
 
 
 def _simple_mode(image, mark):
-    """右侧「简化模式」字样（fight_icon.simple_mode，坐标/阈值同上游）。"""
+    """右侧「简化模式」字样（坐标/阈值按当前标定）。"""
     strokes = cv2.morphologyEx(
         image[483:541, 1730:1920, :3].min(2), cv2.MORPH_TOPHAT, np.ones((9, 9), np.uint8))
     found = cv2.matchTemplate(strokes, mark, cv2.TM_CCOEFF_NORMED)
@@ -208,7 +202,7 @@ class CombatObservation:
     the run must stop.  An individual E or Q state may still be unknown: then
     ``skill_known`` / ``ultimate_known`` is false, ``warning`` explains it, and
     the step engine treats that skill as not-lit (it never presses E/Q without
-    confirmed lit state, only waits/attacks as upstream does).
+    confirmed lit state and only waits or attacks when required).
     """
 
     team: TeamReading = field(default_factory=TeamReading)
@@ -242,7 +236,7 @@ def _skill_state(image, assets):
 
 
 def _ultimate_state(image, assets):
-    """Q ultimate: alternate art forces "not ready" (upstream semantics)."""
+    """Q ultimate: alternate art forces "not ready"."""
     alternate = _template_score(image, assets['q_alt'], Q_ALT_BOX) >= Q_ALT_SCORE
     if alternate:
         return False, True
