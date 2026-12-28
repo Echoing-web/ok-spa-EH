@@ -929,6 +929,37 @@ def door_target(
     return None
 
 
+def _final_label_match(text: str, target: str) -> bool:
+    """Match a final-room floating label across close-range OCR misreads.
+
+    Near the final doorway the white label sits over the bright door frame;
+    OCR reads 「住宿激励」 as 「住宿激质」 or keeps only a trailing 「励」.
+    Require a distinctive character so unrelated text in the same band (for
+    example 「奖励」 or a shop label) never becomes a navigation target.
+    """
+    key = _door_key(text)
+    if target in key:
+        return True
+    if target == FINAL_REWARD_LABEL:
+        return (
+            (len(key) <= 6 and ("住宿" in key or "激励" in key))
+            or (len(key) <= 5 and "激" in key)
+            or key == "励"
+        )
+    if target == FINAL_EXIT_LABEL:
+        return (
+            (len(key) <= 6 and ("退房" in key or "离店" in key))
+            or (len(key) <= 5 and "退" in key)
+            or key == "房离店"
+        )
+    return False
+
+
+# Close-range label OCR falls below the default 0.80 confidence; threshold
+# only filters results after inference, so the lower bound costs no extra pass.
+FINAL_LABEL_THRESHOLD = 0.5
+
+
 def final_room_target(
     view: FrameView, stage: str = "reward",
 ) -> tuple[int, int] | None:
@@ -943,8 +974,10 @@ def final_room_target(
         raise ValueError(f"最终房结算阶段无效：{stage}")
     target = FINAL_TARGET_LABELS[stage]
     candidates: list[tuple[int, int, int]] = []
-    for word in view.locate(DOOR_SEARCH, scale=view.door_scale):
-        if target not in _door_key(word.text):
+    for word in view.locate(
+        DOOR_SEARCH, scale=view.door_scale, threshold=FINAL_LABEL_THRESHOLD,
+    ):
+        if not _final_label_match(word.text, target):
             continue
         x, y = word.center
         if not (FINAL_TARGET_Y_MIN <= y <= FINAL_TARGET_Y_MAX):
@@ -971,7 +1004,7 @@ def bonus_waypoint(view: FrameView) -> tuple[int, int] | None:
     """
     candidates: list[tuple[int, int, int]] = []
     for word in view.locate(BONUS_WAYPOINT_SEARCH, scale=view.door_scale):
-        if FINAL_REWARD_LABEL not in _door_key(word.text):
+        if not _final_label_match(word.text, FINAL_REWARD_LABEL):
             continue
         x, y = word.center
         if not (BONUS_WAYPOINT_Y_MIN <= y <= BONUS_WAYPOINT_Y_MAX):
@@ -1553,10 +1586,13 @@ def settlement_action(
         return None
     interaction = view.text(SETTLEMENT_INTERACTION, scale=view.text_scale)
     if stage == "reward":
-        if "领取" not in interaction and "住宿激励" not in interaction:
+        if (
+            "领取" not in interaction
+            and not _final_label_match(interaction, FINAL_REWARD_LABEL)
+        ):
             return None
         return HotelAction("press", SETTLEMENT_REWARD_PRESS, key="f")
-    if "退房离店" not in interaction:
+    if not _final_label_match(interaction, FINAL_EXIT_LABEL):
         return None
     return HotelAction("press", SETTLEMENT_EXIT_PRESS, key="f")
 

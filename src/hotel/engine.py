@@ -184,6 +184,14 @@ HOURGLASS_WALK_SECONDS = 3.0
 # onto with the same proportional camera gain as a battle door.
 FINAL_TARGET_WALK_SECONDS = 3.0
 FINAL_TARGET_SEARCH_TIMEOUT_SECONDS = 30.0
+# Walking toward the final-room settlement/checkout point can press the
+# character against the doorway.  After two full W holds without the matching
+# interaction prompt, strafe sideways (A and D alternating) to clear the
+# doorframe before steering onto the floating label again.
+FINAL_BLOCKED_WALK_LIMIT = 2
+FINAL_SIDESTEP_SECONDS = 1.0
+FINAL_SIDESTEP_SIDES = ("a", "d")
+MAX_FINAL_SIDESTEPS = 4
 # Distant door labels can fade while a floating 住宿激励 label is still
 # readable.  That label is only a temporary walking waypoint in any room: no F
 # is pressed from it, and a readable battle door always wins.
@@ -396,6 +404,8 @@ class HotelEngine:
         self._paid_quote_polls = 0
         self._paid_reward_fallback_note = None
         self._settlement_presses = 0
+        self._final_walks_without_prompt = 0
+        self._final_side_steps = 0
         self._reward_clicks = 0
         self._reward_clicked_at = None
         self._reward_card_clicks = 0
@@ -868,6 +878,8 @@ class HotelEngine:
             # 必须保留领奖/退房阶段，避免重新寻找已经消失的「住宿激励」。
             self._final_cleared_room = final_cleared_room
             self._final_stage = final_stage
+            self._final_walks_without_prompt = 0
+            self._final_side_steps = 0
         if self._shop_visited_room == room:
             # 重新进入同一房间后给它一个新的战斗门搜索窗口；商店仍记为
             # 已离开，避免再次走进商店形成循环。
@@ -1480,10 +1492,13 @@ class HotelEngine:
         self, seconds: float, *, final: bool = False, bonus: bool = False,
         hourglass: bool = False,
         back: bool = False, back_side: str | None = None, bypass: bool = False,
+        strafe: str | None = None,
     ):
-        """Hold W (optionally with D), S, or S plus a strafe key while polling frames."""
+        """Hold W (optionally with D), S, a strafe key, or A/D alone while polling frames."""
         session = self.session
-        if back:
+        if strafe in FINAL_SIDESTEP_SIDES:
+            keys = [strafe]
+        elif back:
             side = back_side if back_side in APPROACH_BACK_SIDES else None
             keys = ["s", side] if side is not None else ["s"]
         else:
@@ -1725,6 +1740,7 @@ class HotelEngine:
         self, *, final: bool = False, bonus: bool = False,
         hourglass: bool = False,
         back: bool = False, back_key: str | None = None, bypass: bool = False,
+        strafe: str | None = None,
     ) -> HotelResult | None:
         if hourglass:
             return self._perform_hourglass_walk()
@@ -1732,29 +1748,39 @@ class HotelEngine:
             return self._perform_supply_bypass()
         if back:
             return self._perform_back_walk(back_key)
+        strafe = strafe if strafe in FINAL_SIDESTEP_SIDES else None
         if not final and not bonus and self._approach_started_at is None:
             self._approach_started_at = self.clock()
             self._approach_room = self.last_progress
         if not final and not bonus and self._approach_walk_blind:
             self._approach_blind_walks += 1
             self._approach_walk_blind = False
+        if strafe is not None:
+            self._final_walks_without_prompt = 0
+            self._final_side_steps += 1
         self.actions += 1
         self._pending = None
         self._walk_stop_frame = None
+        side_name = "左" if strafe == "a" else "右"
         phase = (
-            "靠近最终房交互点" if final
+            f"最终房卡门：向{side_name}平移纠正路线" if strafe
+            else "靠近最终房交互点" if final
             else "靠近住宿激励路标" if bonus
             else "靠近补给商店" if self._approach_supply
             else "靠近战斗门"
         )
         self._info("旅馆阶段", phase)
         self._log(
-            "按住前进前往最终房交互点并监听中央交互提示"
+            f"最终房卡门：按住 {strafe.upper()} 向{side_name}平移纠正路线"
+            if strafe
+            else "按住前进前往最终房交互点并监听中央交互提示"
             if final
             else "按住前进前往住宿激励临时路标，发现门牌后切换"
             if bonus else "按住前进并监听新帧"
         )
-        if final:
+        if strafe is not None:
+            seconds = FINAL_SIDESTEP_SECONDS
+        elif final:
             seconds = FINAL_TARGET_WALK_SECONDS
         elif bonus:
             seconds = BONUS_WAYPOINT_WALK_SECONDS
@@ -1765,8 +1791,10 @@ class HotelEngine:
                 else ROOM_WALK_SECONDS
             )
         outcome = self._hold_walk(
-            seconds, final=final, bonus=bonus,
+            seconds, final=final, bonus=bonus, strafe=strafe,
         )
+        if final and strafe is None:
+            self._final_walks_without_prompt += 1
         if outcome is not None:
             kind, value = outcome
             if kind == "stop":
@@ -1775,6 +1803,8 @@ class HotelEngine:
                 self.session.sleep(ACTION_POLL_SECONDS)
                 return None
             if kind == "settlement":
+                self._final_walks_without_prompt = 0
+                self._final_side_steps = 0
                 return self._press_settlement_from_walk(value)
             if kind == "shop_prompt":
                 return self._press_shop_entry_from_walk(value)
@@ -1860,6 +1890,8 @@ class HotelEngine:
         self._settlement_search_since = None
         self._settlement_pressed_at = None
         self._settlement_presses = 0
+        self._final_walks_without_prompt = 0
+        self._final_side_steps = 0
         self._door_x = None
         self._door_seen_at = None
         self._door_turn_sample = None
@@ -2687,6 +2719,8 @@ class HotelEngine:
                 prompt = vision.settlement_action(view, stage)
                 if prompt is not None:
                     self._settlement_search_since = None
+                    self._final_walks_without_prompt = 0
+                    self._final_side_steps = 0
                     if self._settlement_presses >= MAX_SETTLEMENT_PRESSES:
                         return HotelAction(
                             "stop", self._final_press_failure_message(stage),
@@ -2697,6 +2731,26 @@ class HotelEngine:
                         return prompt
                     self._known_wait = True
                     return None
+                if (
+                    self._final_walks_without_prompt
+                    >= FINAL_BLOCKED_WALK_LIMIT
+                ):
+                    if self._final_side_steps >= MAX_FINAL_SIDESTEPS:
+                        return HotelAction(
+                            "stop",
+                            f"最终房向「{target_name}」前进时连续被挡住，"
+                            f"左右平移 {MAX_FINAL_SIDESTEPS} 次后仍未到达，"
+                            "已停止并保留当前画面。",
+                        )
+                    side = FINAL_SIDESTEP_SIDES[
+                        self._final_side_steps % len(FINAL_SIDESTEP_SIDES)
+                    ]
+                    side_name = "左" if side == "a" else "右"
+                    return HotelAction(
+                        "walk_final_side",
+                        f"最终房卡门：向{side_name}平移纠正路线",
+                        key=side,
+                    )
                 target = vision.final_room_target(view, stage)
                 if target is not None:
                     self._settlement_search_since = None
@@ -2712,7 +2766,18 @@ class HotelEngine:
                 )
                 if recent:
                     self._settlement_search_since = None
-                    if self._door_turn_sample is None:
+                    aligned = (
+                        abs(self._door_x - vision.FINAL_AIM_X)
+                        <= vision.FINAL_ALIGN_PX
+                    )
+                    if self._door_turn_sample is None or aligned:
+                        # Label lost after it was already lined up: keep
+                        # holding W toward the point instead of waiting for
+                        # the turn sample and sweeping away.  The floating
+                        # label can drop out over the bright doorway right
+                        # before the interaction prompt appears.
+                        self._door_turn_sample = None
+                        self._door_turn_sample_source = None
                         return self._final_target_action(self._door_x, stage)
                     self._known_wait = True
                     return None
@@ -3439,8 +3504,8 @@ class HotelEngine:
                 self._log(message)
                 return HotelResult(True, message, tuple(self.rooms), self.actions)
             if action.kind in (
-                "walk", "walk_final", "walk_bonus", "walk_hourglass",
-                "walk_back", "walk_bypass",
+                "walk", "walk_final", "walk_final_side", "walk_bonus",
+                "walk_hourglass", "walk_back", "walk_bypass",
             ):
                 if not _same_action(self._pending, action):
                     self._pending = action
@@ -3453,12 +3518,15 @@ class HotelEngine:
                 if action.kind == "walk_bypass":
                     self._supply_bypass_walks += 1
                 result = self._perform_walk(
-                    final=action.kind == "walk_final",
+                    final=action.kind in ("walk_final", "walk_final_side"),
                     bonus=action.kind == "walk_bonus",
                     hourglass=action.kind == "walk_hourglass",
                     back=action.kind == "walk_back",
                     back_key=action.key,
                     bypass=action.kind == "walk_bypass",
+                    strafe=(
+                        action.key if action.kind == "walk_final_side" else None
+                    ),
                 )
                 if result is not None:
                     return result

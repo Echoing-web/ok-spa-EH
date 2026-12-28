@@ -1061,6 +1061,15 @@ class TestHotelVision(unittest.TestCase):
         self.assertIsNone(vision.settlement_action(
             settlement_prompt_view(interaction="领取奖励"), "exit",
         ))
+        # One-glyph OCR noise on the reward prompt still presses F, while
+        # the checkout prompt keeps its own stage.
+        noisy_reward = vision.settlement_action(
+            settlement_prompt_view(interaction="住宿激质"), "reward",
+        )
+        self.assertEqual((noisy_reward.kind, noisy_reward.key), ("press", "f"))
+        self.assertIsNone(vision.settlement_action(
+            settlement_prompt_view(interaction="住宿激质"), "exit",
+        ))
         exit_action = vision.settlement_exit_action(settlement_page_view())
         self.assertEqual((exit_action.kind, exit_action.point), ("click", (793, 988)))
         self.assertTrue(vision.returned_home(home_view()))
@@ -1115,6 +1124,31 @@ class TestHotelVision(unittest.TestCase):
                 OcrWord("住宿激励", x=900 - 40, y=560, width=80, height=30),
             ),
         }), "reward"))
+        # Close-range OCR over the bright doorway misreads the last glyph or
+        # keeps only its tail; both still identify the reward point.
+        self.assertEqual(vision.final_room_target(StubView(locs={
+            vision.DOOR_SEARCH: (
+                OcrWord("住宿激质", x=838, y=300, width=78, height=36),
+            ),
+        }), "reward"), (877, 318))
+        self.assertEqual(vision.final_room_target(StubView(locs={
+            vision.DOOR_SEARCH: (
+                OcrWord("励", x=976, y=308, width=20, height=22),
+            ),
+        }), "reward"), (986, 319))
+        # Unrelated text in the same band must not become a final target.
+        for noise in ("奖励", "战斗", "补给商店", "恢复生命值"):
+            self.assertIsNone(vision.final_room_target(StubView(locs={
+                vision.DOOR_SEARCH: (
+                    OcrWord(noise, x=900, y=300, width=100, height=30),
+                ),
+            }), "reward"))
+        for noise in ("商店", "店", "住宿激励"):
+            self.assertIsNone(vision.final_room_target(StubView(locs={
+                vision.DOOR_SEARCH: (
+                    OcrWord(noise, x=900, y=300, width=100, height=30),
+                ),
+            }), "exit"))
         with self.assertRaisesRegex(ValueError, "最终房结算阶段无效"):
             vision.final_room_target(view, "other")
 
@@ -4379,9 +4413,13 @@ class TestHotelEngine(unittest.TestCase):
         self.assertEqual((action.kind, action.key), ("walk_final", "w"))
         self.assertIn("住宿激励", action.label)
         prompt = final_target_view("reward", x=960, interaction="领取奖励")
+        engine._final_walks_without_prompt = hotel_engine.FINAL_BLOCKED_WALK_LIMIT
+        engine._final_side_steps = 2
         action = engine._next_action(prompt, prompt.frame)
         self.assertEqual((action.kind, action.key), ("press", "f"))
         self.assertEqual(action.label, vision.SETTLEMENT_REWARD_PRESS)
+        self.assertEqual(engine._final_walks_without_prompt, 0)
+        self.assertEqual(engine._final_side_steps, 0)
         wrong = final_target_view("reward", x=960, interaction="退房离店")
         action = engine._next_action(wrong, wrong.frame)
         self.assertNotEqual(action.kind, "press")
@@ -4400,6 +4438,68 @@ class TestHotelEngine(unittest.TestCase):
         wrong = final_target_view("exit", x=960, interaction="领取奖励")
         action = engine._next_action(wrong, wrong.frame)
         self.assertNotEqual(action.kind, "press")
+
+    def test_final_reward_stays_steerable_by_the_exit_door_prompt(self):
+        view = settlement_prompt_view(12, 12, interaction="退房离店")
+        view.locs[vision.DOOR_SEARCH] = (
+            OcrWord("住宿激质", x=838, y=300, width=78, height=36),
+        )
+        session, engine = self._cleared_final_engine(lambda frame: view)
+        action = engine._next_action(view, view.frame)
+        self.assertEqual(action.kind, "turn")
+        self.assertEqual(action.key, "left_small")
+        self.assertIn("住宿激励", action.label)
+
+        # Only the trailing glyph is readable after the next turn; it is
+        # still the reward label and lines up close enough to start walking.
+        view.locs[vision.DOOR_SEARCH] = (
+            OcrWord("励", x=976, y=308, width=20, height=22),
+        )
+        action = engine._next_action(view, view.frame)
+        self.assertEqual((action.kind, action.key), ("walk_final", "w"))
+        self.assertIn("住宿激励", action.label)
+
+    def test_final_reward_keeps_walking_when_aligned_label_blinks_out(self):
+        view = settlement_prompt_view(12, 12, interaction="退房离店")
+        session, engine = self._cleared_final_engine(lambda frame: view)
+        engine._door_x = 960
+        engine._door_seen_at = session.time
+        # A completed steered turn leaves a gain sample pending; that must
+        # not turn an already aligned last position into a blind sweep.
+        engine._door_turn_sample = (1010, 40, session.time)
+        action = engine._next_action(view, view.frame)
+        self.assertEqual((action.kind, action.key), ("walk_final", "w"))
+        self.assertIsNone(engine._door_turn_sample)
+        self.assertNotEqual(action.kind, "press")
+
+    def test_final_blocked_walks_strafe_alternately_to_unstick(self):
+        view = final_target_view("reward", x=960)
+        session, engine = self._cleared_final_engine(lambda frame: view)
+        engine._final_walks_without_prompt = hotel_engine.FINAL_BLOCKED_WALK_LIMIT
+        first = engine._next_action(view, view.frame)
+        self.assertEqual((first.kind, first.key), ("walk_final_side", "a"))
+        self.assertIn("左平移", first.label)
+        # Reads repeated for two-frame confirmation keep the same side.
+        again = engine._next_action(view, view.frame)
+        self.assertEqual((again.kind, again.key), ("walk_final_side", "a"))
+
+        engine.reader = lambda frame: view
+        self.assertIsNone(engine._perform_walk(final=True, strafe="a"))
+        self.assertEqual(session.actions, [("down", "a"), ("up", "a")])
+        self.assertEqual(engine._final_walks_without_prompt, 0)
+        self.assertEqual(engine._final_side_steps, 1)
+        self.assertAlmostEqual(session.time, 1.0 + hotel_engine.ACTION_POLL_SECONDS)
+
+        engine._final_walks_without_prompt = hotel_engine.FINAL_BLOCKED_WALK_LIMIT
+        second = engine._next_action(view, view.frame)
+        self.assertEqual((second.kind, second.key), ("walk_final_side", "d"))
+        self.assertIn("右平移", second.label)
+
+        engine._final_side_steps = hotel_engine.MAX_FINAL_SIDESTEPS
+        engine._final_walks_without_prompt = hotel_engine.FINAL_BLOCKED_WALK_LIMIT
+        stopped = engine._next_action(view, view.frame)
+        self.assertEqual(stopped.kind, "stop")
+        self.assertIn("左右平移", stopped.label)
 
     def test_final_target_visible_after_search_timer_resets_the_deadline(self):
         hint_only = settlement_prompt_view(12, 12, interaction="")
