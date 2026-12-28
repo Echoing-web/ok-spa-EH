@@ -175,5 +175,6 @@ config = {
         ['src.axis.auto', 'AxisAutoTask'],  # 常驻触发任务：默认关闭，按所选轴自动发键；开启时关闭自动战斗
         ['src.tasks.AutoFollowQuestTask', 'AutoFollowQuestTask'],  # 常驻触发任务：默认关闭，实验性跟随已追踪任务
         ['src.tasks.AutoPrologueAssistTask', 'AutoPrologueAssistTask'],  # 常驻触发任务：默认关闭，实验性开荒辅助
+        ['src.axis.loop', 'AxisLoopTask'],  # 常驻触发任务：默认关闭，内置编队自动循环（实验）
     ],
 }

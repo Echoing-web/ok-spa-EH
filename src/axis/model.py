@@ -22,6 +22,8 @@ import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from . import dsl
+
 FOLDER = Path(__file__).resolve().parents[2] / 'configs' / 'axes'
 EMPTY = '空'  # 队伍里还没选人的位置，留着占位，后面的人不会往前挪
 SWITCH_APART = .4  # 两次切人至少隔这么久，按早了游戏不认
@@ -59,7 +61,12 @@ KINDS = {
 }
 _NAMES = {alias: kind for kind, info in KINDS.items() if kind != 'switch'
           for alias in (info.name.casefold(), *info.aliases)}
-_SECTIONS = {'启动': 'opening', '开场': 'opening', '起手': 'opening', '循环': 'loop'}
+_SECTIONS = {
+    '启动': ('opening', 'steps'), '开场': ('opening', 'steps'), '起手': ('opening', 'steps'),
+    '循环': ('loop', 'steps'),
+    '脚本': ('script', 'script'), '出招表': ('script', 'script'),
+    '启动脚本': ('opening_script', 'script'), '开场脚本': ('opening_script', 'script'),
+}
 _ITEM = re.compile(r'(?P<name>[^\d?？\s][^?？\s\d]*)\s*(?P<skip>[?？])?\s*(?:(?P<sec>\d+(?:\.\d+)?)\s*(?:秒|s)?)?\s*(?P<late>[?？])?',
                    re.I)
 _FILE_UNSAFE = re.compile(r'[\\/:*?"<>|\r\n\t]')
@@ -76,11 +83,21 @@ class Step:
 
 @dataclass(frozen=True)
 class Axis:
-    """n 从 0 数起，是整场里的第几步：启动只打一遍，之后循环一直重复，所以 n 可以超过步骤总数。"""
+    """n 从 0 数起，是整场里的第几步：启动只打一遍，之后循环一直重复，所以 n 可以超过步骤总数。
+
+    ``script`` / ``opening_script`` 是脚本 DSL 的循环与启动段；有脚本时普通步骤
+    必须为空。老轴不填这两个字段，行为完全不变。
+    """
     name: str = '新的轴'
     team: tuple = ()     # 按队伍 1～4 的顺序
     opening: tuple = ()
     loop: tuple = ()
+    script: str = ''
+    opening_script: str = ''
+
+    @property
+    def is_script(self):
+        return bool(self.script) or bool(self.opening_script)
 
     @property
     def steps(self):
@@ -217,6 +234,29 @@ def structure_problems(axis):
     if problem:
         found.append(problem)
     found.extend(_team_problems(axis.team))
+    script_found = False
+    for title, text in (('启动脚本', getattr(axis, 'opening_script', '')),
+                        ('脚本', getattr(axis, 'script', ''))):
+        if text in ('', None):
+            continue
+        script_found = True
+        if not isinstance(text, str):
+            found.append(f'「{title}」必须是文本')
+            continue
+        bad = _bad_controls(text)
+        if bad:
+            found.append(f'「{title}」里有不能用的控制字符（' + '、'.join(bad) + '）')
+            continue
+        if len(text) > TEXT_LIMIT:
+            found.append(f'「{title}」太长了（最多 {TEXT_LIMIT} 个字符）')
+            continue
+        try:
+            dsl.compile_script(text, label=title)
+        except dsl.ScriptError as error:
+            found.append(f'「{title}」：{error}')
+            continue
+    if script_found and (getattr(axis, 'opening', ()) or getattr(axis, 'loop', ())):
+        found.append('脚本和普通步骤不能写在同一套轴里')
     for title, steps in (('启动', axis.opening), ('循环', axis.loop)):
         if not isinstance(steps, (tuple, list)):
             found.append(f'「{title}」的步骤格式不对')
@@ -253,6 +293,31 @@ def check(axis):
         found.append('还没选队伍')
     if len(set(people)) != len(people):
         found.append('队伍里有重复的角色')
+    script_axis = bool(getattr(axis, 'opening_script', '') or getattr(axis, 'script', ''))
+    if script_axis:
+        if not str(getattr(axis, 'script', '') or '').strip():
+            found.append('脚本里还没有循环步骤')
+        else:
+            try:
+                program = dsl.compile_script(axis.script, label='脚本')
+            except dsl.ScriptError:
+                program = None
+            if program is not None:
+                if not program.nodes:
+                    found.append('脚本里还没有步骤')
+                for slot in dsl.switch_slots(program.nodes):
+                    if not (0 < slot <= len(axis.team) and axis.team[slot - 1] != EMPTY):
+                        found.append(f'脚本：队伍里没有 {slot} 号位')
+        opening_text = getattr(axis, 'opening_script', '') or ''
+        if opening_text.strip():
+            try:
+                opening_nodes = dsl.compile_script(opening_text, label='启动脚本').nodes
+            except dsl.ScriptError:
+                opening_nodes = ()
+            for slot in dsl.switch_slots(opening_nodes):
+                if not (0 < slot <= len(axis.team) and axis.team[slot - 1] != EMPTY):
+                    found.append(f'启动脚本：队伍里没有 {slot} 号位')
+        return found
     if not isinstance(axis.loop, (tuple, list)) or not axis.loop:
         found.append('循环里还没有步骤')
     for title, steps in (('启动', axis.opening), ('循环', axis.loop)):
@@ -299,6 +364,8 @@ def parse(text, *, draft=False):
     if len(raw_lines) > LINES_LIMIT:
         raise AxisError([f'轴最多 {LINES_LIMIT} 行'])
     name, team, parts, section = '', (), {'opening': [], 'loop': []}, 'loop'
+    scripts = {'script': [], 'opening_script': []}
+    mode = 'steps'
     for n, raw in enumerate(raw_lines, 1):
         if len(raw) > LINE_LIMIT:
             problems.append(f'第 {n} 行：太长了（最多 {LINE_LIMIT} 个字符）')
@@ -308,10 +375,13 @@ def parse(text, *, draft=False):
             continue
         title = re.fullmatch(r'[\[【]\s*(.+?)\s*[\]】]', line)
         if title:
-            section = _SECTIONS.get(title[1])
-            if section is None:
-                problems.append(f'第 {n} 行：不认识的段落「{title[1]}」，只有「启动」和「循环」')
-                section = 'loop'
+            found_section = _SECTIONS.get(title[1])
+            if found_section is None:
+                problems.append(
+                    f'第 {n} 行：不认识的段落「{title[1]}」，只有「启动」「循环」「脚本」和「启动脚本」')
+                section, mode = 'loop', 'steps'
+            else:
+                section, mode = found_section
             continue
         head = re.fullmatch(r'(名称|队伍)\s*[:：]\s*(.*)', line)
         if head and head[1] == '名称':
@@ -321,6 +391,9 @@ def parse(text, *, draft=False):
             team = tuple(official(v) for v in re.split(r'[,，、/]', head[2]) if v.strip())
             if len(team) > TEAM_LIMIT:
                 problems.append(f'第 {n} 行：队伍最多 {TEAM_LIMIT} 个人')
+            continue
+        if mode == 'script':
+            scripts[section].append(line)
             continue
         person = re.fullmatch(r'([+＋]?)\s*([^\s:：+＋]+)[\s:：]*(.*)', line)
         if not person:
@@ -350,7 +423,8 @@ def parse(text, *, draft=False):
                 problems.append(f'第 {n} 行：看不懂的时间「{item}」')
                 continue
             steps.append(Step(kind, 0, seconds, info.lit and bool(found['skip'] or found['late']), mark in '+＋'))
-    axis = Axis(name or '新的轴', team, tuple(parts['opening']), tuple(parts['loop']))
+    axis = Axis(name or '新的轴', team, tuple(parts['opening']), tuple(parts['loop']),
+                '\n'.join(scripts['script']), '\n'.join(scripts['opening_script']))
     problems = problems or structure_problems(axis) or ([] if draft else check(axis))
     if problems:
         raise AxisError(problems)
@@ -360,6 +434,10 @@ def parse(text, *, draft=False):
 def dump(axis):
     """写成 parse 能读回来的文字。"""
     lines = [f'名称: {axis.name}', f'队伍: {", ".join(axis.team)}']
+    if getattr(axis, 'opening_script', ''):
+        lines.extend(['[启动脚本]', axis.opening_script])
+    if getattr(axis, 'script', ''):
+        lines.extend(['[脚本]', axis.script])
     for title, steps in (('启动', axis.opening), ('循环', axis.loop)):
         if not steps:
             continue

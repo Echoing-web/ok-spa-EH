@@ -7,6 +7,7 @@ from PySide6.QtCore import QCoreApplication, QLocale
 
 import src.task_ui_i18n as task_ui_i18n
 from src.task_ui_i18n import localize_task_text
+from src.axis.loop import AxisLoopTask
 from src.tasks.AutoBattleTask import AutoBattleTask
 from src.tasks.AutoCardGameTask import AutoCardGameTask
 from src.tasks.AutoCoffeeTask import AutoCoffeeTask
@@ -29,6 +30,7 @@ from src.tasks.GachaTask import GachaTask
 
 ROOT = Path(__file__).resolve().parent.parent
 TASKS = (
+    AxisLoopTask,
     AutoBattleTask,
     AutoCardGameTask,
     AutoCoffeeTask,

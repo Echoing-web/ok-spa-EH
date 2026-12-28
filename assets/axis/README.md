@@ -34,3 +34,15 @@ SHA-256（全部与上游原文件一致）：
 
 这些模板来自上游快照，未做真机重新拍摄；真实对局逐帧识别、不同 HUD 布局切换、
 实际按住/点按到账仍需真机/MCP 验证。
+
+
+## 自动循环角色与技能图标（P1-13）
+
+以下两个 NPZ 保持上游原始数据提取，取自上游 Els00Qan/ok-sp 的离线只读索引 `silver_index.json`（`https://github.com/Els00Qan/ok-sp`，AGPL-3.0，与本项目 AGPL-3.0-or-later 兼容并同样开源分发），用于 `src/axis/roster.py`、`src/axis/resources.py`、`src/axis/loop.py` 的 21 个角色、23 个皮肤别名头像与 E/Q 技能图标模板匹配；不包含上游代码或作者注释。
+
+| 本地文件 | 来源 | 用途 | SHA-256 |
+| --- | --- | --- | --- |
+| `silver_heads.npz` | Els00Qan/ok-sp `silver_index.json` 头像裁剪（720p 基准 `CENTRES` 四槽） | 识别四人编队头像与本地角色模板 | `F5C279E23B00C38D8DCF365BE25530B94A714AC1226CD7952F03E9894664ADAA` |
+| `silver_skill_icons.npz` | Els00Qan/ok-sp `silver_index.json` 技能图标（`rid+'2'`=E，`rid+'3'`=Q） | 识别 E/Q 技能亮起（含金环回退与 glyph 亮像素阈值） | `D960DD9878B5AB9045A14CC2B850A60F3D1D815BA858966689038AD9AB41DDF9` |
+
+头像裁剪、技能图标坐标与阈值来自上游快照，未做真机重新拍摄；三套内置队伍脚本、角色方案匹配与头像/图标识别仅经过离线夹具、合成画面与 mock 测试，未在真实战斗帧逐帧校准。

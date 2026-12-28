@@ -115,6 +115,7 @@ class TestOkSpaTasks(TaskTestCase):
                 ('src.tasks.AutoPrologueAssistTask', 'AutoPrologueAssistTask'),
                 ('src.axis.task', 'AxisReminderTask'),
                 ('src.axis.auto', 'AxisAutoTask'),
+                ('src.axis.loop', 'AxisLoopTask'),
             },
         )
 

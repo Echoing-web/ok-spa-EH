@@ -4166,3 +4166,63 @@ msgstr "开荒辅助已停止：交互提示在多次按键后仍未消失。"
 
 msgid "Prologue assist stopped: more than one tutorial button was visible."
 msgstr "开荒辅助已停止：画面中出现了多个教程按钮。"
+
+msgid "Axis Loop"
+msgstr "自动循环"
+
+msgid ""
+"Experimental built-in team loop: confirms the four-slot battle wheel against"
+" a built-in team (Cinderella, Detective or four-role Detective rotation), "
+"then drives its DSL rotation with skill/ultimate icons, reactor and resource"
+" bars, switch keys and optional guard/dodge prompt answers. Off by default. "
+"Stops and releases held input whenever the lineup or combat state cannot be "
+"confirmed; character profiles can only limit guard/dodge and never change "
+"the lineup."
+msgstr ""
+"实验性内置编队自动循环：把四人战斗轮盘与内置编队（灰姑娘队、侦探队或侦探队四人轮换）核对确认后，按内置 DSL "
+"出招表配合技能/绝技图标、资源槽、切人键与可选的化解/闪避提示响应自动出招。默认关闭。编队或战斗状态无法确认时会立即停手并松开按住的输入；角色方案只能限制化解/闪避，绝不改变编队。"
+
+msgid ""
+"Pick a built-in team in the task settings and make sure the four-role lineup"
+" matches it. Automatic combat is turned off on enable because both drive the"
+" same keys. Pausing, stopping, focus loss or touching the keyboard/mouse "
+"yields and releases input. Built-in scripts and portrait features are not "
+"calibrated on live fights; use at your own risk."
+msgstr ""
+"在任务设置里选择内置编队，并确保四人站位与该编队一致。开启时会关闭同时抢占输入的自动战斗。暂停、停止、失去焦点或触碰键鼠都会让开并松开输入。内置脚本与头像特征未在真机战斗中逐帧校准，请自行评估风险。"
+
+msgid "Built-in Team"
+msgstr "内置编队"
+
+msgid "Resolve Key"
+msgstr "化解按键"
+
+msgid ""
+"Built-in team rotation to run: Cinderella team (any slot order), Detective "
+"team or four-role Detective rotation."
+msgstr "要运行的内置编队循环：灰姑娘队（站位可调）、侦探队或侦探队四人轮换。"
+
+msgid ""
+"Answer the resolve prompt with Resolve Key while the lineup is confirmed. "
+"Character profiles can disable this per role/skin."
+msgstr "确认编队后按「化解按键」响应化解提示。角色方案可按角色/外观关闭这项响应。"
+
+msgid ""
+"Answer the dodge prompt with Dodge Key while the lineup is confirmed. "
+"Character profiles can disable this per role/skin."
+msgstr "确认编队后按「闪避按键」响应闪避提示。角色方案可按角色/外观关闭这项响应。"
+
+msgid "Key sent for the resolve prompt (default: space)."
+msgstr "响应化解提示时发送的按键（默认空格）。"
+
+msgid "Key sent for the dodge prompt (default: shift)."
+msgstr "响应闪避提示时发送的按键（默认 Shift）。"
+
+msgid "灰姑娘队"
+msgstr "灰姑娘队"
+
+msgid "侦探队"
+msgstr "侦探队"
+
+msgid "侦探队四人轮换"
+msgstr "侦探队四人轮换"
