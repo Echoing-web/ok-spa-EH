@@ -3602,6 +3602,135 @@ msgstr "Speed Up"
 msgid "Finale Mode"
 msgstr "Finale Mode"
 
+msgid "Coffee Idle Cleanup"
+msgstr "Coffee Idle Cleanup"
+
+msgid ""
+"Automatically serves customers in Coffee Workshop (Simplified Chinese UI, "
+"16:9 at 1920x1080 reference). Daily finishes every unstarred Daily Service "
+"level; Fast repeats the quick Daily clear; Peak repeats the full Peak "
+"Service shift. Supports automatic or fixed level selection, a round limit, a"
+" verified idle-stamina reserve, explicit opt-in travel-plan refill policy, "
+"auto navigation/exit modes and a total timeout. Never buys stamina; an "
+"insufficient-stamina prompt is cancelled and the task stops."
+msgstr ""
+"Automatically serves customers in Coffee Workshop (Simplified Chinese UI, "
+"16:9 at 1920x1080 reference). Daily finishes every unstarred Daily Service "
+"level; Fast repeats the quick Daily clear; Peak repeats the full Peak "
+"Service shift. Supports automatic or fixed level selection, a round limit, a"
+" verified idle-stamina reserve, explicit opt-in travel-plan refill policy, "
+"auto navigation/exit modes and a total timeout. Never buys stamina; an "
+"insufficient-stamina prompt is cancelled and the task stops."
+
+msgid ""
+"Quickly cleans up idle itinerary in Coffee Workshop (Simplified Chinese UI, "
+"16:9 at 1920x1080 reference). Each round serves 5 cups, exits service early "
+"and claims the 20-idle-stamina 理论与实践 reward; Consumption Mode All keeps "
+"going until stamina is insufficient (up to 15 claims / 300 points per run), "
+"while Partial stops after Partial Claim Limit (1-15). Before every claim it "
+"verifies OCR balance, the 20-point cost and the paid receipt; incomplete or "
+"mismatched readings stop without clicking or leave the claim pending. It "
+"never buys stamina, never uses Travel Plan items to refill and never changes"
+" daily queue steps. A 60-86400 second total timeout stops the run and "
+"releases held input."
+msgstr ""
+"Quickly cleans up idle itinerary in Coffee Workshop (Simplified Chinese UI, "
+"16:9 at 1920x1080 reference). Each round serves 5 cups, exits service early "
+"and claims the 20-idle-stamina 理论与实践 reward; Consumption Mode All keeps "
+"going until stamina is insufficient (up to 15 claims / 300 points per run), "
+"while Partial stops after Partial Claim Limit (1-15). Before every claim it "
+"verifies OCR balance, the 20-point cost and the paid receipt; incomplete or "
+"mismatched readings stop without clicking or leave the claim pending. It "
+"never buys stamina, never uses Travel Plan items to refill and never changes"
+" daily queue steps. A 60-86400 second total timeout stops the run and "
+"releases held input."
+
+msgid ""
+"Daily/Fast level selection: Auto = Daily unstarred progression and Fast "
+"理论与实践; Highest Unlocked or Level 1–7 selects a fixed level. Peak ignores it."
+msgstr ""
+"Daily/Fast level selection: Auto = Daily unstarred progression and Fast "
+"理论与实践; Highest Unlocked or Level 1–7 selects a fixed level. Peak ignores it."
+
+msgid ""
+"Maximum shifts/rounds to start in this run (0–99). Zero runs until the claim"
+" limit or stamina stops the task."
+msgstr ""
+"Maximum shifts/rounds to start in this run (0–99). Zero runs until the claim"
+" limit or stamina stops the task."
+
+msgid ""
+"Idle stamina kept unspent (0–300). Above zero, each claim verifies fresh OCR"
+" balance and cost and stops before claiming if the reserve would be crossed "
+"or readings are incomplete."
+msgstr ""
+"Idle stamina kept unspent (0–300). Above zero, each claim verifies fresh OCR"
+" balance and cost and stops before claiming if the reserve would be crossed "
+"or readings are incomplete."
+
+msgid ""
+"Explicit opt-in to use owned 行程计划表 items only when idle stamina is short. "
+"Default off. The built-in session has no calibrated backpack/modal adapter, "
+"so unverifiable inventory, count or receipt stops without spending; stamina "
+"is never bought and crystals are never used."
+msgstr ""
+"Explicit opt-in to use owned 行程计划表 items only when idle stamina is short. "
+"Default off. The built-in session has no calibrated backpack/modal adapter, "
+"so unverifiable inventory, count or receipt stops without spending; stamina "
+"is never bought and crystals are never used."
+
+msgid ""
+"Enter and Stay navigates to the workshop if needed and stops on the final "
+"screen; Enter and Exit also runs the safe exit adapter after a verified "
+"finish; Lobby Only never navigates and requires starting inside the "
+"workshop."
+msgstr ""
+"Enter and Stay navigates to the workshop if needed and stops on the final "
+"screen; Enter and Exit also runs the safe exit adapter after a verified "
+"finish; Lobby Only never navigates and requires starting inside the "
+"workshop."
+
+msgid ""
+"Maximum total run time in seconds (60–86400); on expiry the task stops and "
+"releases held input."
+msgstr ""
+"Maximum total run time in seconds (60–86400); on expiry the task stops and "
+"releases held input."
+
+msgid ""
+"All claims until idle stamina is insufficient (up to 15 claims / 300 points "
+"per run); Partial stops after Partial Claim Limit."
+msgstr ""
+"All claims until idle stamina is insufficient (up to 15 claims / 300 points "
+"per run); Partial stops after Partial Claim Limit."
+
+msgid ""
+"Claims allowed in Partial mode (1-15). Ignored when Consumption Mode is All."
+msgstr ""
+"Claims allowed in Partial mode (1-15). Ignored when Consumption Mode is All."
+
+msgid ""
+"Maximum total run time in seconds (60-86400); on expiry the task stops and "
+"releases held input."
+msgstr ""
+"Maximum total run time in seconds (60-86400); on expiry the task stops and "
+"releases held input."
+
+msgid "Shop Level"
+msgstr "Shop Level"
+
+msgid "Max Runs"
+msgstr "Max Runs"
+
+msgid "Reserve Idle Stamina"
+msgstr "Reserve Idle Stamina"
+
+msgid "Allow Travel Plan Refill"
+msgstr "Allow Travel Plan Refill"
+
+msgid "Navigation"
+msgstr "Navigation"
+
 msgid "Total Timeout (s)"
 msgstr "Total Timeout (s)"
 
@@ -3870,3 +3999,75 @@ msgid ""
 msgstr ""
 "Settlement choice at 红藤尽头: Tally (default) clicks 结算; Finale enters 红藤之末; "
 "Auto enters it only when rewards are enabled."
+
+msgid "Consumption Mode"
+msgstr "Consumption Mode"
+
+msgid "Partial Claim Limit"
+msgstr "Partial Claim Limit"
+
+msgid "Highest Unlocked"
+msgstr "Highest Unlocked"
+
+msgid "Enter and Stay"
+msgstr "Enter and Stay"
+
+msgid "Enter and Exit"
+msgstr "Enter and Exit"
+
+msgid "Lobby Only"
+msgstr "Lobby Only"
+
+msgid "All"
+msgstr "All"
+
+msgid "Partial"
+msgstr "Partial"
+
+msgid "Level must be Auto, Highest Unlocked, or Level 1 through Level 7."
+msgstr "Level must be Auto, Highest Unlocked, or Level 1 through Level 7."
+
+msgid "Max Runs must be an integer from 0 to 99."
+msgstr "Max Runs must be an integer from 0 to 99."
+
+msgid "Reserve Idle Stamina must be an integer from 0 to 300."
+msgstr "Reserve Idle Stamina must be an integer from 0 to 300."
+
+msgid "Allow Travel Plan Refill must be true or false."
+msgstr "Allow Travel Plan Refill must be true or false."
+
+msgid "Navigation must be Enter and Stay, Enter and Exit, or Lobby Only."
+msgstr "Navigation must be Enter and Stay, Enter and Exit, or Lobby Only."
+
+msgid "Total Timeout (s) must be an integer from 60 to 86400."
+msgstr "Total Timeout (s) must be an integer from 60 to 86400."
+
+msgid "Consumption Mode must be All or Partial."
+msgstr "Consumption Mode must be All or Partial."
+
+msgid "Partial Claim Limit must be an integer from 1 to 15."
+msgstr "Partial Claim Limit must be an integer from 1 to 15."
+
+msgid "Coffee Idle Cleanup run finished."
+msgstr "Coffee Idle Cleanup run finished."
+
+msgid "Level 1"
+msgstr "Level 1"
+
+msgid "Level 2"
+msgstr "Level 2"
+
+msgid "Level 3"
+msgstr "Level 3"
+
+msgid "Level 4"
+msgstr "Level 4"
+
+msgid "Level 5"
+msgstr "Level 5"
+
+msgid "Level 6"
+msgstr "Level 6"
+
+msgid "Level 7"
+msgstr "Level 7"

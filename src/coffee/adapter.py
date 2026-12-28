@@ -11,8 +11,10 @@ import threading
 import time
 
 import cv2
+import numpy as np
 
 from .engine import CoffeeExit
+from .reward import normalize_text, read_reward
 from src.foreground_session import ForegroundSession, redact_uid
 from src.frame_geometry import (
     FrameGeometryError,
@@ -77,6 +79,42 @@ class CoffeeSession(ForegroundSession):
                     pass
                 mark_released(self.task, "key", self._down_keys.get(name, name))
             self._physical_down.clear()
+
+    def read_reward(self, frame, *, two_buttons=False, expected_cost=None):
+        """OCR one reward or receipt frame; incomplete reads return ``None``."""
+        self._ensure_running()
+        if frame is None or getattr(frame, "shape", None) is None:
+            return None
+
+        def read_words(region):
+            x, y, right, bottom = region
+            x, y = max(0, int(x)), max(0, int(y))
+            right = min(frame.shape[1], int(right))
+            bottom = min(frame.shape[0], int(bottom))
+            if right <= x or bottom <= y:
+                return ()
+            crop = cv2.resize(
+                frame[y:bottom, x:right, :3], None, fx=2, fy=2,
+                interpolation=cv2.INTER_CUBIC,
+            )
+            crop = np.ascontiguousarray(crop)
+            try:
+                boxes = self.task.ocr(
+                    frame=crop, threshold=0.75, log=False, screenshot=False
+                ) or ()
+            except TypeError:
+                boxes = self.task.ocr(frame=crop, threshold=0.75) or ()
+            words = []
+            for box in boxes:
+                raw = getattr(box, "name", None) or getattr(box, "text", "") or ""
+                text = normalize_text(raw)
+                if text:
+                    words.append(text)
+            return tuple(words)
+
+        return read_reward(
+            frame, read_words, two_buttons=two_buttons, expected_cost=expected_cost
+        )
 
     def close(self):
         """Stop listening once this run's session is no longer used."""

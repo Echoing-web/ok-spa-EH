@@ -3110,6 +3110,104 @@ msgstr "启用倍速按钮"
 msgid "Finale Mode"
 msgstr "终局模式"
 
+msgid "Coffee Idle Cleanup"
+msgstr "速清空闲行程"
+
+msgid ""
+"Automatically serves customers in Coffee Workshop (Simplified Chinese UI, "
+"16:9 at 1920x1080 reference). Daily finishes every unstarred Daily Service "
+"level; Fast repeats the quick Daily clear; Peak repeats the full Peak "
+"Service shift. Supports automatic or fixed level selection, a round limit, a"
+" verified idle-stamina reserve, explicit opt-in travel-plan refill policy, "
+"auto navigation/exit modes and a total timeout. Never buys stamina; an "
+"insufficient-stamina prompt is cancelled and the task stops."
+msgstr ""
+"自动完成咖啡工坊营业（简体中文界面，参考分辨率 1920×1080、画面比例 "
+"16:9）。日常模式完成所有未满星的日常营业关卡；速刷模式循环日常速刷；峰值模式循环完成整局峰值营业。支持自动或固定关卡选择、营业局数上限、按实际读数核对的空闲行程保留值、显式授权的行程计划表补体策略、自动前往/退出模式和总超时。绝不购买体力：遇到体力不足提示会取消并停止任务。"
+
+msgid ""
+"Quickly cleans up idle itinerary in Coffee Workshop (Simplified Chinese UI, "
+"16:9 at 1920x1080 reference). Each round serves 5 cups, exits service early "
+"and claims the 20-idle-stamina 理论与实践 reward; Consumption Mode All keeps "
+"going until stamina is insufficient (up to 15 claims / 300 points per run), "
+"while Partial stops after Partial Claim Limit (1-15). Before every claim it "
+"verifies OCR balance, the 20-point cost and the paid receipt; incomplete or "
+"mismatched readings stop without clicking or leave the claim pending. It "
+"never buys stamina, never uses Travel Plan items to refill and never changes"
+" daily queue steps. A 60-86400 second total timeout stops the run and "
+"releases held input."
+msgstr ""
+"在咖啡工坊中快速清理空闲行程（简体中文界面，参考分辨率 1920×1080、画面比例 16:9）。每轮做满 5 杯后提前结束经营，并领取消耗 20 "
+"空闲行程的「理论与实践」奖励；消耗模式「全部」会持续到空闲行程不足（每轮最多 15 次 / 300 "
+"点），「部分」在达到部分领取次数（1–15）后停止。每次领奖前都会核对 OCR 读取的空闲行程余额、20 "
+"点消耗与到账回执；读数不完整或不符时会停在点击前，或将领取保留为待核记录。它不会购买体力、不会使用行程计划表补体，也不会改动日常队列步骤。总超时（60–86400"
+" 秒）到期会停止任务并释放按住的输入。"
+
+msgid ""
+"Daily/Fast level selection: Auto = Daily unstarred progression and Fast "
+"理论与实践; Highest Unlocked or Level 1–7 selects a fixed level. Peak ignores it."
+msgstr "日常/速刷关卡：自动＝日常按未通关关卡推进、速刷默认「理论与实践」；最高已解锁或第 1–7 关表示固定关卡；峰值模式忽略此项。"
+
+msgid ""
+"Maximum shifts/rounds to start in this run (0–99). Zero runs until the claim"
+" limit or stamina stops the task."
+msgstr "本轮最多开始的营业局数（0–99）。0 表示一直运行到领奖上限或体力自然停止。"
+
+msgid ""
+"Idle stamina kept unspent (0–300). Above zero, each claim verifies fresh OCR"
+" balance and cost and stops before claiming if the reserve would be crossed "
+"or readings are incomplete."
+msgstr "保留不用的空闲行程（0–300）。大于零时，每次领奖都会用最新 OCR 核对余额与扣费；若领取后会低于保留值或读数不完整，会在点击前停止。"
+
+msgid ""
+"Explicit opt-in to use owned 行程计划表 items only when idle stamina is short. "
+"Default off. The built-in session has no calibrated backpack/modal adapter, "
+"so unverifiable inventory, count or receipt stops without spending; stamina "
+"is never bought and crystals are never used."
+msgstr ""
+"显式允许在空闲行程不足时仅使用背包中的「行程计划表」补体；默认关闭。内置会话尚未校准背包/弹窗适配器，库存、数量或回执无法核对时会保守停止且不消耗道具；绝不购买体力或使用晶体。"
+
+msgid ""
+"Enter and Stay navigates to the workshop if needed and stops on the final "
+"screen; Enter and Exit also runs the safe exit adapter after a verified "
+"finish; Lobby Only never navigates and requires starting inside the "
+"workshop."
+msgstr "进入与退出方式：前往并停留在最终画面；前往并在完成后通过安全离场适配器退出；仅大厅不自动前往，必须已在咖啡工坊界面启动。"
+
+msgid ""
+"Maximum total run time in seconds (60–86400); on expiry the task stops and "
+"releases held input."
+msgstr "本轮总超时时间（秒，60–86400）；到期后任务停止并释放按住的输入。"
+
+msgid ""
+"All claims until idle stamina is insufficient (up to 15 claims / 300 points "
+"per run); Partial stops after Partial Claim Limit."
+msgstr "全部：持续领取到空闲行程不足（每轮最多 15 次 / 300 点）；部分：达到部分领取次数后停止。"
+
+msgid ""
+"Claims allowed in Partial mode (1-15). Ignored when Consumption Mode is All."
+msgstr "部分模式下允许的领奖次数（1–15）；全部模式忽略。"
+
+msgid ""
+"Maximum total run time in seconds (60-86400); on expiry the task stops and "
+"releases held input."
+msgstr "本轮总超时时间（秒，60–86400）；到期后任务停止并释放按住的输入。"
+
+msgid "Shop Level"
+msgstr "关卡选择"
+
+msgid "Max Runs"
+msgstr "营业局数"
+
+msgid "Reserve Idle Stamina"
+msgstr "保留空闲行程"
+
+msgid "Allow Travel Plan Refill"
+msgstr "允许行程计划表补体"
+
+msgid "Navigation"
+msgstr "自动前往/退出"
+
 msgid "Total Timeout (s)"
 msgstr "总超时（秒）"
 
@@ -3328,3 +3426,75 @@ msgid ""
 "Settlement choice at 红藤尽头: Tally (default) clicks 结算; Finale enters 红藤之末; "
 "Auto enters it only when rewards are enabled."
 msgstr "红藤尽头的结算选择：点击结算（默认）会点结算；进入红藤之末会进入终局；自动则仅在启用领奖时进入红藤之末。"
+
+msgid "Consumption Mode"
+msgstr "消耗模式"
+
+msgid "Partial Claim Limit"
+msgstr "部分领取次数"
+
+msgid "Highest Unlocked"
+msgstr "最高已解锁"
+
+msgid "Enter and Stay"
+msgstr "前往并停留"
+
+msgid "Enter and Exit"
+msgstr "前往并退出"
+
+msgid "Lobby Only"
+msgstr "仅大厅"
+
+msgid "All"
+msgstr "全部"
+
+msgid "Partial"
+msgstr "部分"
+
+msgid "Level must be Auto, Highest Unlocked, or Level 1 through Level 7."
+msgstr "关卡必须是自动、最高已解锁或第 1 至第 7 关。"
+
+msgid "Max Runs must be an integer from 0 to 99."
+msgstr "营业局数必须是 0 至 99 的整数。"
+
+msgid "Reserve Idle Stamina must be an integer from 0 to 300."
+msgstr "保留空闲行程必须是 0 至 300 的整数。"
+
+msgid "Allow Travel Plan Refill must be true or false."
+msgstr "允许行程计划表补体必须是 true 或 false。"
+
+msgid "Navigation must be Enter and Stay, Enter and Exit, or Lobby Only."
+msgstr "自动前往/退出必须是前往并停留、前往并退出或仅大厅。"
+
+msgid "Total Timeout (s) must be an integer from 60 to 86400."
+msgstr "总超时必须是 60 至 86400 秒的整数。"
+
+msgid "Consumption Mode must be All or Partial."
+msgstr "消耗模式必须是全部或部分。"
+
+msgid "Partial Claim Limit must be an integer from 1 to 15."
+msgstr "部分领取次数必须是 1 至 15 的整数。"
+
+msgid "Coffee Idle Cleanup run finished."
+msgstr "速清空闲行程已完成。"
+
+msgid "Level 1"
+msgstr "第 1 关"
+
+msgid "Level 2"
+msgstr "第 2 关"
+
+msgid "Level 3"
+msgstr "第 3 关"
+
+msgid "Level 4"
+msgstr "第 4 关"
+
+msgid "Level 5"
+msgstr "第 5 关"
+
+msgid "Level 6"
+msgstr "第 6 关"
+
+msgid "Level 7"
+msgstr "第 7 关"

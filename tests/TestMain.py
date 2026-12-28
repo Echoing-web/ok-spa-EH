@@ -90,6 +90,7 @@ class TestOkSpaTasks(TaskTestCase):
                 ['src.tasks.AutoRedeemCodeTask', 'AutoRedeemCodeTask'],
                 ['src.tasks.AutoCardGameTask', 'AutoCardGameTask'],
                 ['src.tasks.AutoCoffeeTask', 'AutoCoffeeTask'],
+                ['src.tasks.AutoCoffeeIdleTask', 'AutoCoffeeIdleTask'],
                 ['src.tasks.AutoHotelTask', 'AutoHotelTask'],
                 ['src.tasks.AutoBountyTask', 'AutoBountyTask'],
                 ['src.tasks.AutoStreetHuntTask', 'AutoStreetHuntTask'],

@@ -169,6 +169,23 @@ _COFFEE_MODE_OPTIONS = (
     ("Peak", "高峰模式", "Peak"),
 )
 
+_COFFEE_LEVEL_OPTIONS = (
+    ("Auto", "自动", "Auto"),
+    ("Highest Unlocked", "最高已解锁", "Highest unlocked"),
+    *((f"Level {index}", f"第 {index} 关", f"Level {index}") for index in range(1, 8)),
+)
+
+_COFFEE_NAVIGATION_OPTIONS = (
+    ("Enter and Stay", "前往并停留", "Enter and stay"),
+    ("Enter and Exit", "前往并退出", "Enter and exit"),
+    ("Lobby Only", "仅大厅（不自动前往）", "Lobby only"),
+)
+
+_COFFEE_IDLE_CONSUME_OPTIONS = (
+    ("All", "全部", "All"),
+    ("Partial", "部分", "Partial"),
+)
+
 _HOTEL_DIFFICULTY_OPTIONS = (
     ("Follow Current", "跟随当前选择", "Follow current"),
     ("Lowest", "最低已解锁难度", "Lowest unlocked"),
@@ -382,9 +399,71 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_en="Coffee Workshop operating mode.",
             ),
             _CLAIM_LIMIT,
+            _field(
+                "Shop Level", "关卡选择", "Shop level", kind="enum",
+                options=_COFFEE_LEVEL_OPTIONS,
+                tip_zh="日常/速刷关卡：自动按未通关推进或速刷默认关，也可选最高已解锁或固定第 1–7 关；峰值忽略。",
+                tip_en="Daily/Fast level: Auto uses unstarred or the default fast level, or choose Highest unlocked or Level 1–7; Peak ignores it.",
+            ),
+            _field(
+                "Max Runs", "营业局数", "Rounds per run", kind="int",
+                minimum=0, maximum=99, step=1, decimals=0,
+                tip_zh="本轮最多开始的营业局数（0–99）；0 表示跟随领奖上限或体力自然停止。",
+                tip_en="Maximum shifts to start per run (0–99); zero follows the claim limit or stamina until it stops.",
+            ),
+            _field(
+                "Reserve Idle Stamina", "保留空闲行程", "Idle stamina reserve", kind="int",
+                minimum=0, maximum=300, step=1, decimals=0,
+                tip_zh="保留的空闲行程（0–300）；大于零时每笔领奖都按 OCR 核对余额与扣费，读不清或不足则停在领奖前。",
+                tip_en="Idle stamina to keep (0–300); above zero each claim checks OCR balance and cost and stops before claiming if short or unreadable.",
+            ),
+            _field(
+                "Allow Travel Plan Refill", "允许行程计划表补体", "Allow travel-plan refill",
+                kind="bool",
+                tip_zh="显式允许使用背包行程计划表补体，默认关闭；未校准库存/数量/回执时保守停止，不购买体力。",
+                tip_en="Explicit opt-in to refill with owned 行程计划表 items; uncalibrated inventory/count/receipt stops safely and never buys stamina.",
+            ),
+            _field(
+                "Navigation", "自动前往/退出", "Navigation mode", kind="enum",
+                options=_COFFEE_NAVIGATION_OPTIONS,
+                tip_zh="进入与退出方式：前往并停留、前往并在完成后安全退出，或仅大厅（不自动前往）。",
+                tip_en="Navigation mode: enter and stay, enter and exit safely after finishing, or Lobby only without automatic travel.",
+            ),
+            _field(
+                "Total Timeout (s)", "总超时（秒）", "Total timeout (seconds)", kind="int",
+                minimum=60, maximum=86400, step=1, decimals=0,
+                tip_zh="本轮总超时时间（秒，60–86400）；到期停止并释放按住的输入。",
+                tip_en="Total run timeout in seconds (60–86400); expiry stops the run and releases held input.",
+            ),
         ),
-        "note_zh": "启动后会实际营业，领奖次数上限为零时停在领奖前。",
-        "note_en": "Running the shop consumes service opportunities. A zero claim limit stops before collecting rewards.",
+        "note_zh": "启动后会实际营业，领奖次数上限为零时停在领奖前；保留行程按结算页 OCR 实际余额与扣费核对，补体默认关闭且未校准时保守停止。",
+        "note_en": "Running the shop consumes service opportunities; a zero claim limit stops before collecting rewards. The reserve is checked against OCR balance and cost, while refill stays off by default and stops safely when uncalibrated.",
+    },
+    "AutoCoffeeIdleTask": {
+        "summary_zh": "独立速清空闲行程：每轮做满五杯提前结算，每次领取消耗 20 空闲行程，严格核对余额与回执。",
+        "summary_en": "Standalone idle-itinerary cleanup: five cups per round, early settlement, and a verified 20-idle-stamina claim each round.",
+        "fields": (
+            _field(
+                "Consumption Mode", "消耗模式", "Consumption mode", kind="enum",
+                options=_COFFEE_IDLE_CONSUME_OPTIONS,
+                tip_zh="速清消耗模式：全部继续到体力不足（每轮最多 15 次/300 点），部分按次数停止。",
+                tip_en="Idle cleanup mode: All runs until stamina is short (up to 15 claims / 300 points per run), while Partial uses the claim count.",
+            ),
+            _field(
+                "Partial Claim Limit", "部分领取次数", "Partial claim limit", kind="int",
+                minimum=1, maximum=15, step=1, decimals=0,
+                tip_zh="部分模式下最多领奖次数（1–15）；全部模式忽略。",
+                tip_en="Maximum claims in Partial mode (1–15); ignored in All mode.",
+            ),
+            _field(
+                "Total Timeout (s)", "总超时（秒）", "Total timeout (seconds)", kind="int",
+                minimum=60, maximum=86400, step=1, decimals=0,
+                tip_zh="本轮总超时时间（秒，60–86400）；到期停止并释放按住的输入。",
+                tip_en="Total run timeout in seconds (60–86400); expiry stops the run and releases held input.",
+            ),
+        ),
+        "note_zh": "仅刷「理论与实践」五杯速刷并领取每次 20 空闲行程的奖励，不购买、不补体、不按其他关卡价格领取；余额或到账读数不完整时保守停止。",
+        "note_en": "Only the 理论与实践 five-cup fast clear and its 20-idle-stamina claim are used; it never buys stamina, refills, or claims other level prices, and stops when balance or receipt readings are incomplete.",
     },
     "AutoHotelTask": {
         "summary_zh": "从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；按所选关卡、难度和队伍设置登记入住，逐房间战斗并默认在最终住宿激励中选择免费放弃（付费的双倍/单倍需显式选择并通过精力余额预检），随后从结算页退出；也可在房间或战斗中途接管当前对局。",

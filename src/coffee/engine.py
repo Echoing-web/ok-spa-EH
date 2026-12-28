@@ -19,6 +19,9 @@ import re
 import numpy as np
 
 from . import vision
+from .options import IDLE_COST
+from .refill import verify_refill
+from .reward import COSTS, verify_paid
 from src import keybindings
 from src.task_control import is_task_cancel
 
@@ -70,6 +73,8 @@ class _RunState:
     tile_step: int | None = None
     tile_index: int | None = None
     tile_until: float = 0.0
+    reward_before: object | None = None
+    started_runs: int = 0
 
 
 class CoffeeEngine:
@@ -82,6 +87,16 @@ class CoffeeEngine:
         # opt-in idle loop needs the already-calibrated exit from that receipt
         # to reach the workshop menu again before taking a fresh balance read.
         self.return_after_claim = return_after_claim
+        # Optional settings are assigned as attributes by tasks so the
+        # original ``CoffeeEngine(session)`` constructor stays compatible.
+        self.level = None  # None = Auto, "highest", or 0-based fixed level
+        self.max_runs = 0
+        self.reserve = 0
+        self.verify_cost = False
+        self.expected_cost = None
+        self.allow_refill = False
+        self.total_timeout = 0
+        self.idle_clear = False
         self._frame = None
         self._match_cache = {}
 
@@ -199,6 +214,7 @@ class CoffeeEngine:
         fast = kind == "fast"
         self._log("开始，模式：", _MODE_NAMES[kind])
         state = _RunState(peak=peak, fast=fast, last=clock())
+        started_at = clock()
 
         while True:
             state.ops += 1
@@ -207,6 +223,17 @@ class CoffeeEngine:
             s.sleep(_POLL_INTERVAL)
             state.frame = self._screen()
             t = clock()
+            if self.total_timeout and t - started_at >= self.total_timeout:
+                self._save(state.frame, "peak_state" if peak else "state")
+                if peak:
+                    detail = f"（峰值营业已完成 {state.finished} 局，领奖 {state.claims} 次）"
+                elif self.idle_clear:
+                    detail = f"（共领奖 {state.claims} 次）"
+                else:
+                    detail = f"（共领奖 {state.claims} 次）"
+                raise CoffeeExit(
+                    f"总超时（{self.total_timeout} 秒），已停止{detail}"
+                )
             if t - state.last > 28:
                 self._save(state.frame, "peak_state" if peak else "state")
                 raise CoffeeExit(
@@ -244,6 +271,146 @@ class CoffeeEngine:
             reason = f"{reason.rstrip('。')}。请核对待核记录 {self.claim_budget.pending}"
         raise CoffeeExit(reason)
 
+    def _run_refill_hook(self, reason, energy_before=None):
+        hook = getattr(self.session, "refill_travel_plan", None)
+        if not callable(hook):
+            return None, "尚未校准库存、数量与回执核对"
+        try:
+            result = hook(reason=reason, energy_before=energy_before)
+        except CoffeeExit:
+            raise
+        except Exception as exc:
+            if is_task_cancel(exc):
+                raise
+            return None, "补体适配器异常"
+        ok, why = verify_refill(result)
+        if not ok:
+            return None, why
+        self._log(
+            "行程计划表补体已核验",
+            result.count_before,
+            "->",
+            result.count_after,
+            "空闲行程",
+            result.energy_before,
+            "->",
+            result.energy_after,
+        )
+        return result, ""
+
+    def _verification_required(self):
+        return bool(self.reserve or self.verify_cost or self.allow_refill)
+
+    def _read_reward_view(self, frame, two_buttons, expected_cost=None):
+        reader = getattr(self.session, "read_reward", None)
+        if not callable(reader):
+            return None
+        try:
+            return reader(
+                frame, two_buttons=two_buttons, expected_cost=expected_cost
+            )
+        except CoffeeExit:
+            raise
+        except Exception as exc:
+            if is_task_cancel(exc):
+                raise
+            return None
+
+    def _refill_and_reread(self, state, reason, reading, two_buttons, expected):
+        result, why = self._run_refill_hook(reason, reading.energy)
+        if result is None:
+            return None, why
+        fresh = self._screen()
+        state.frame = fresh
+        after = self._read_reward_view(fresh, two_buttons, expected)
+        if after is None or getattr(after, "state", None) != "ready":
+            return None, "补体后无法重新核对领奖页"
+        if after.cost not in COSTS or after.amount != after.cost * 1000:
+            return None, "补体后领奖消耗与奖励数量不符"
+        if expected is not None and after.cost != expected:
+            return None, f"补体后领奖消耗应为 {expected}，当前显示 {after.cost}"
+        return after, ""
+
+    def _prepare_claim(self, state, frame, two_buttons):
+        """Verify balance/cost and reserve before sending the claim click."""
+        expected = self.expected_cost if self.verify_cost else None
+        reading = self._read_reward_view(frame, two_buttons, expected)
+        if reading is None or getattr(reading, "state", None) != "ready":
+            self._stop_claim(
+                "无法核对领奖页的空闲行程余额、消耗与奖励，已停止，未领取奖励"
+            )
+        if reading.cost not in COSTS or reading.amount != reading.cost * 1000:
+            self._stop_claim(
+                "领奖页的空闲行程消耗与奖励数量不符，已停止，未领取奖励"
+            )
+        if expected is not None and reading.cost != expected:
+            if self.idle_clear:
+                self._stop_claim(
+                    f"速清只领取消耗 {expected} 的空闲行程奖励，当前显示 {reading.cost}，已停止"
+                )
+            self._stop_claim(
+                f"领奖消耗应为 {expected}，当前显示 {reading.cost}，已停止"
+            )
+        if reading.energy < reading.cost:
+            if self.idle_clear:
+                message = (
+                    f"空闲行程不足 {reading.cost}，速清已结束，共领奖 {state.claims} 次"
+                )
+                self._log(message)
+                return reading, message
+            if not self.allow_refill:
+                self._stop_claim(
+                    f"空闲行程不足 {reading.cost}（当前 {reading.energy}），已停止，未领取奖励"
+                )
+            after, why = self._refill_and_reread(
+                state, "insufficient_balance", reading, two_buttons, expected
+            )
+            if after is None:
+                self._stop_claim(
+                    f"空闲行程不足 {reading.cost}（当前 {reading.energy}）；"
+                    f"已启用行程计划表补体但未能核验（{why}），已停止，未领取奖励"
+                )
+            reading = after
+            if reading.energy < reading.cost:
+                self._stop_claim(
+                    f"补体后空闲行程仍不足 {reading.cost}（当前 {reading.energy}），已停止，未领取奖励"
+                )
+        if self.reserve and reading.energy - reading.cost < self.reserve:
+            if not self.allow_refill:
+                self._stop_claim(
+                    f"领取后空闲行程将低于保留值 {self.reserve}"
+                    f"（当前 {reading.energy}，消耗 {reading.cost}），已停止，未领取奖励"
+                )
+            after, why = self._refill_and_reread(
+                state, "reserve_shortfall", reading, two_buttons, expected
+            )
+            if after is None:
+                self._stop_claim(
+                    f"领取后空闲行程将低于保留值 {self.reserve}"
+                    f"（当前 {reading.energy}，消耗 {reading.cost}）；"
+                    f"已启用行程计划表补体但未能核验（{why}），已停止，未领取奖励"
+                )
+            reading = after
+            if reading.energy < reading.cost:
+                self._stop_claim(
+                    f"补体后空闲行程仍不足 {reading.cost}（当前 {reading.energy}），已停止，未领取奖励"
+                )
+            if reading.energy - reading.cost < self.reserve:
+                self._stop_claim(
+                    f"补体后空闲行程仍低于保留值 {self.reserve}"
+                    f"（当前 {reading.energy}，消耗 {reading.cost}），已停止，未领取奖励"
+                )
+        return reading, None
+
+    def _verify_receipt_reward(self, state, two_buttons):
+        expected = self.expected_cost if self.verify_cost else None
+        after = self._read_reward_view(state.frame, two_buttons, expected)
+        if not verify_paid(state.reward_before, after):
+            self._stop_claim(
+                "领奖后余额、消耗与到账回执未通过核对，已停止，请核对待核记录"
+            )
+        state.reward_before = None
+
     def _handle_refill(self, state: _RunState, clock):
         """Dismiss the stamina-refill dialog, or fall through when it is gone."""
         s = self.session
@@ -257,7 +424,20 @@ class CoffeeEngine:
         if self._match(a, "refill") <= 0.8:
             return None
         self._save(a, "peak_state" if state.peak else "state")
+        if self.allow_refill:
+            result, why = self._run_refill_hook("refill_dialog", None)
+            if result is not None:
+                state.last = clock()
+                return _CONTINUE
+            s.click(788, 763)
+            self._stop_claim(
+                f"体力不足，已启用行程计划表补体但未能核验（{why}），已点取消并停止，未消耗道具"
+            )
         s.click(788, 763)
+        if self.idle_clear:
+            message = f"体力不足（弹出空闲行程补充，已点取消），速清已结束。共领奖 {state.claims} 次"
+            self._log(message)
+            return message
         summary = f"峰值营业完成 {state.finished} 局，" if state.peak else ""
         if state.fast or state.peak:
             summary += f"共领奖 {state.claims} 次"
@@ -315,10 +495,12 @@ class CoffeeEngine:
                     self._match(a, "beans") > 0.78 or self._match(a, "mix") > 0.78
                 ):
                     state.rounds, state.stage, state.target = 1, "play", 7  # 从对局中间接着跑
+                    state.started_runs = 1
                     state.started = state.last = clock()
                     return _CONTINUE
                 if not state.rounds and self._match(a, "claim3") > 0.75:
                     state.rounds, state.stage, state.target = 1, "after", 7  # 从领奖页接着跑
+                    state.started_runs = 1
                     return _CONTINUE
                 if not state.rounds and self._match(a, "daily") > 0.79:
                     # 从大世界进入后游戏默认停在「日常营业」。任务已明确选择
@@ -345,7 +527,12 @@ class CoffeeEngine:
                 raise CoffeeExit(
                     f"峰值营业开局界面与模板不符，已停止。共完成 {state.finished} 局，领奖 {state.claims} 次"
                 )
+            if self.max_runs and state.started_runs >= self.max_runs:
+                message = f"已达到本次营业局数上限（{self.max_runs} 局），已停止"
+                self._log(message)
+                return message
             state.rounds += 1
+            state.started_runs += 1
             self._log("峰值营业，第", state.rounds, "局")
             s.click(1645, 940)
             state.target = 7
@@ -422,6 +609,14 @@ class CoffeeEngine:
                 return _CONTINUE
             self._log("关卡星数", ls)
             self._save(a, "state")
+            if self.level is not None:
+                target = len(ls) - 1 if self.level == "highest" else self.level
+                if target >= len(ls):
+                    raise CoffeeExit("所选关卡尚未解锁")
+                state.target = target
+                s.click(230, 248 + state.target * 106.67)
+                s.sleep(0.85)
+                return _CONTINUE
             if state.fast:
                 if len(ls) <= _FAST_LEVEL:
                     raise CoffeeExit("「理论与实践」还没解锁")
@@ -445,15 +640,25 @@ class CoffeeEngine:
         if (
             self._match(a, "start") > 0.78
             and len(ls) > state.target
-            and (state.fast or ls[state.target] == 0)
+            and (state.fast or self.level is not None or ls[state.target] == 0)
         ):
             # 当前关卡外侧的亮边
             y = round(248 + 106.67 * state.target)
             if a[y - 20 : y + 20, 50:58, 1].max() < 230:
                 return _CONTINUE
+            if self.max_runs and state.started_runs >= self.max_runs:
+                message = f"已达到本次营业局数上限（{self.max_runs} 局），已停止"
+                self._log(message)
+                return message
+            state.started_runs += 1
             if state.fast:
                 state.fast_runs += 1
-                self._log("速刷「理论与实践」，第", state.fast_runs, "局")
+                if state.target == _FAST_LEVEL:
+                    self._log("速刷「理论与实践」，第", state.fast_runs, "局")
+                else:
+                    self._log(
+                        "速刷第", state.target + 1, "关，第", state.fast_runs, "局"
+                    )
             else:
                 self._log("开始第", state.target + 1, "关")
             s.click(1666, 933)
@@ -526,13 +731,16 @@ class CoffeeEngine:
         state.claims += 1
         if self.claim_budget:
             self.claim_budget.received()
-            if not self.claim_budget.remaining:
-                self._log("已达到本次领奖次数上限")
-                if self.return_after_claim:
-                    self.session.click(705, 990)
-                    self.session.sleep(0.8)
-                    self._log("已领取，退出回执页以重新观察空闲行程")
-                return True
+        if self.max_runs and state.started_runs >= self.max_runs:
+            self._log("已达到本次营业局数上限")
+            return True
+        if self.claim_budget and not self.claim_budget.remaining:
+            self._log("已达到本次领奖次数上限")
+            if self.return_after_claim:
+                self.session.click(705, 990)
+                self.session.sleep(0.8)
+                self._log("已领取，退出回执页以重新观察空闲行程")
+            return True
         return False
 
     def _handle_reward(self, state: _RunState, clock):
@@ -552,6 +760,21 @@ class CoffeeEngine:
             r = a[925:952, 1332:1362].astype(int)
             if ((r[:, :, 2] > 150) & (r[:, :, 1] < 100)).sum() > 30:
                 # 消耗数字变红 = 体力不够，点领取会弹补充窗口
+                if self.idle_clear:
+                    message = (
+                        f"空闲行程不足 {self.expected_cost or IDLE_COST}，"
+                        f"速清已结束，共领奖 {state.claims} 次"
+                    )
+                    self._log(message)
+                    return message
+                if self.allow_refill:
+                    result, why = self._run_refill_hook("insufficient_balance", None)
+                    if result is not None:
+                        state.last = clock()
+                        return _CONTINUE
+                    self._stop_claim(
+                        f"体力不足，已启用行程计划表补体但未能核验（{why}），已停止，未领取奖励"
+                    )
                 raise CoffeeExit(
                     f"体力不足，不再领取，已停止。共领奖 {state.claims} 次"
                     + (
@@ -560,6 +783,11 @@ class CoffeeEngine:
                         else ""
                     )
                 )
+            if self._verification_required():
+                reading, message = self._prepare_claim(state, a, False)
+                if message:
+                    return message
+                state.reward_before = reading
             self._log(
                 "领取奖励，第", state.rounds if state.peak else state.fast_runs, "局"
             )
@@ -581,17 +809,24 @@ class CoffeeEngine:
             state.frame = self._screen()
             if not self._receipt(state.frame):
                 return _CONTINUE
+            if self._verification_required():
+                self._verify_receipt_reward(state, False)
             if self._finish_claim(state):
                 return True
             state.fails = state.retries = state.ops = 0
             self._log(f"已领取，累计 {state.claims} 次")
-            state.target = 7 if state.peak else _FAST_LEVEL
+            if state.peak:
+                state.target = 7
+            elif self.level is None:
+                state.target = _FAST_LEVEL
             if state.peak:
                 state.rounds += 1
+                state.started_runs += 1
                 state.started = clock()
                 self._log("重新挑战，峰值营业第", state.rounds, "局")
             else:
                 state.fast_runs += 1
+                state.started_runs += 1
                 self._log("速刷：重新挑战，第", state.fast_runs, "局")
             s.click(1213, 988)
             state.stage = "play"
@@ -625,8 +860,13 @@ class CoffeeEngine:
             if self._match(a, "claim") < 0.75 or self._match(a, "cost") < 0.72:
                 return _CONTINUE
             state.planned.clear()
-            self._log("领取第", state.target + 1, "关奖励")
             self._save(a, "reward")
+            if self._verification_required():
+                reading, message = self._prepare_claim(state, a, True)
+                if message:
+                    return message
+                state.reward_before = reading
+            self._log("领取第", state.target + 1, "关奖励")
             self._send_claim(state, 1205, 990)
             state.claim_at = clock()
             state.stage = "claim"
@@ -638,6 +878,8 @@ class CoffeeEngine:
             state.frame = self._screen()
             if not self._receipt(state.frame):
                 return _CONTINUE
+            if self._verification_required():
+                self._verify_receipt_reward(state, True)
             if self._finish_claim(state):
                 return True
             state.claimed.add(state.target)

@@ -214,6 +214,7 @@ class TestTaskSettingsPanel(unittest.TestCase):
             # not the generic technical ConfigForm.
             assert set(TASK_SETTINGS) == {
                 'AutoBattleTask', 'AutoCardGameTask', 'AutoCoffeeTask',
+                'AutoCoffeeIdleTask',
                 'AutoCollectCluesTask', 'AutoEstateTask',
                 'AutoHotelTask', 'AutoLoginTask', 'AutoRedeemCodeTask',
                 'AutoSkipStoryTask',

@@ -287,6 +287,10 @@ _rule(
     lambda m: f"红藤卡牌运行结束（{_CARD_STATUS_ZH.get(m['status'], m['status'])}）。",
 )
 _rule(
+    r"Coffee Workshop finished, but automatic exit was not confirmed: (?P<reason>.+)",
+    lambda m: f"咖啡工坊已完成，但未能确认自动退出：{m['reason']}",
+)
+_rule(
     r"Coffee Workshop stopped after (?P<error>[A-Za-z_][A-Za-z0-9_]*); "
     r"check the game screen before retrying\.",
     _format("咖啡工坊因意外错误 {error} 停止；请检查游戏画面后重试。"),
@@ -537,7 +541,7 @@ _rule(
 # Keep task output locale-independent. Also handle mixed-language results
 # emitted by earlier builds. Localize the base through its own catalog/rule.
 _rule(
-    r"(?P<base>Coffee Workshop run finished\.|Card Game campaign finished: all characters are cleared\."
+    r"(?P<base>Coffee Workshop run finished\.|Coffee Idle Cleanup run finished\.|Card Game campaign finished: all characters are cleared\."
     r"|Card Game run finished \([^)]+\)\.)  "
     r"(?:Verified claims: (?P<count>\d+/\d+)\.|已核实领奖 (?P<legacy>\d+/\d+) 次。)",
     lambda m: f"{_localize_line(m['base'])}  已核实领奖 {m['count'] or m['legacy']} 次。",
