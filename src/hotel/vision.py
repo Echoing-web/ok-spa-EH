@@ -991,25 +991,25 @@ def bonus_waypoint(view: FrameView) -> tuple[int, int] | None:
 SHOP_PURCHASE_LABEL = "商店：按 MAA 顺序购买后离店"
 SHOP_EXIT_LABEL = "商店：购买流程完成后按 Esc 离店"
 SHOP_ENTRY_LABEL = "商店：补给商店 NPC 交互提示为 F，进入按 MAA 顺序购买"
-# MAA hilbert/layout.json ``interact_prompt`` (1280x720 mapped to the local
-# 1920x1080 reference).  MAA OCRs this whole area and matches any
-# ``hilbert.shop_interact`` term; it does not require a separate F glyph read.
-SHOP_INTERACT_PROMPT = (780, 285, 1440, 645)
+# The merchant's screen-space interaction panel: the F key glyph sits in
+# INTERACTION_KEY and the title/action lines (「恢复生命值」/「购买」) sit to its
+# right in this lower-centre box.  The overhead world-space shop icon
+# (「购买补给品 / 恢复生命值」) floats much higher (y≈350-420) and is only a
+# distance marker, not an interaction prompt; scanning MAA's tall
+# interact_prompt rectangle matched that marker and pressed F out of range.
+SHOP_INTERACT_PROMPT = (1000, 505, 1400, 680)
 SHOP_INTERACT_TERMS = ("恢复生命值", "购买")
 
 
 def shop_entry_prompt(view: FrameView) -> str | None:
-    """Recognise MAA's shop-interaction prompt while approaching the merchant.
+    """Recognise the merchant interaction panel while approaching the shop.
 
-    The shop room title only exists after the entry interaction.  Approaching
-    the merchant OCRs the complete interaction-prompt area, just like MAA's
-    ``matchKW(interact_prompt, hilbert.shop_interact)``.  The key glyph next to
-    the prompt is not required to be recognised separately: OCR of the narrow
-    ``INTERACTION_KEY`` crop used to miss it and walk past the merchant.
-    ``恢复生命值`` is included because MAA lists it alongside ``购买`` in the
-    shop-room interaction terms; the engine only accepts either term after it
-    has actually targeted a visible shop and is approaching it.
+    Both the F key glyph and a prompt verb in the lower-centre panel must be
+    readable.  The overhead 「购买补给品 / 恢复生命值」 icon is shown from far
+    away and must not release W or trigger F by itself.
     """
+    if view.text(INTERACTION_KEY, scale=view.text_scale) != "F":
+        return None
     words = view.locate(SHOP_INTERACT_PROMPT, scale=view.text_scale)
     prompt = _clean("".join(word.text for word in words))
     verb = next((term for term in SHOP_INTERACT_TERMS if term in prompt), None)

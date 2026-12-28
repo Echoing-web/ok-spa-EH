@@ -3002,8 +3002,9 @@ class TestHotelEngine(unittest.TestCase):
     def test_supply_prompt_visible_when_door_is_detected_presses_f_without_walking(self):
         session, engine = self._shop_scan_engine()
         view = self._supply_room()
+        view.texts[vision.INTERACTION_KEY] = "F"
         view.locs[vision.SHOP_INTERACT_PROMPT] = (
-            OcrWord("购买", x=850, y=480, width=80, height=28),
+            OcrWord("购买", x=1058, y=620, width=48, height=26),
         )
         action = engine._next_action(view, view.frame)
         self.assertEqual((action.kind, action.key), ("press", "f"))
@@ -3014,11 +3015,28 @@ class TestHotelEngine(unittest.TestCase):
             [],
         )
 
+    def test_supply_floating_marker_without_key_prompt_keeps_approaching(self):
+        session, engine = self._shop_scan_engine()
+        view = self._supply_room()
+        # Recognising the overhead 「购买补给品 / 恢复生命值」 marker as OCR
+        # text is not enough: without the F key glyph it is not the
+        # interaction panel, so the approach must keep walking instead of
+        # pressing F in place.
+        view.locs[vision.SHOP_INTERACT_PROMPT] = (
+            OcrWord("恢复生命值", x=929, y=408, width=166, height=40),
+        )
+        action = engine._next_action(view, view.frame)
+        self.assertEqual((action.kind, action.key), ("walk", "w"))
+        self.assertEqual(action.label, "继续靠近补给商店")
+        self.assertEqual(engine._shop_entry_presses, 0)
+        self.assertTrue(engine._approach_supply)
+
     def test_supply_walk_uses_short_steps_and_releases_w_for_the_prompt(self):
         session, engine = self._shop_scan_engine()
         view = self._supply_room()
+        view.texts[vision.INTERACTION_KEY] = "F"
         view.locs[vision.SHOP_INTERACT_PROMPT] = (
-            OcrWord("购买", x=850, y=480, width=80, height=28),
+            OcrWord("购买", x=1058, y=620, width=48, height=26),
         )
         engine.reader = lambda frame: view
         engine._approach_supply = True
@@ -3067,7 +3085,7 @@ class TestHotelEngine(unittest.TestCase):
             OcrWord("战斗", x=1150, y=300, width=96, height=30),
         )
         prompt_words = (
-            OcrWord("购买", x=850, y=480, width=80, height=28),
+            OcrWord("购买", x=1058, y=620, width=48, height=26),
         )
         self.assertIsNotNone(vision.door_target(view, allow_supply=True))
         self.assertNotEqual(
@@ -3079,8 +3097,10 @@ class TestHotelEngine(unittest.TestCase):
             nonlocal reads
             reads += 1
             if reads == 1:
+                view.texts.pop(vision.INTERACTION_KEY, None)
                 view.locs.pop(vision.SHOP_INTERACT_PROMPT, None)
             else:
+                view.texts[vision.INTERACTION_KEY] = "F"
                 view.locs[vision.SHOP_INTERACT_PROMPT] = prompt_words
             return view
 
@@ -3246,7 +3266,7 @@ class TestHotelEngine(unittest.TestCase):
         view.texts[vision.INTERACTION] = "恢复生命值"
         view.texts[vision.INTERACTION_KEY] = "F"
         view.locs[vision.SHOP_INTERACT_PROMPT] = (
-            OcrWord("恢复生命值", x=820, y=360, width=160, height=28),
+            OcrWord("恢复生命值", x=1060, y=544, width=106, height=27),
         )
 
         # On the first visit the heal-point F prompt is also MAA's shop

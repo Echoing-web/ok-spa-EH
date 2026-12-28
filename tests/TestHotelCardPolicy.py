@@ -229,31 +229,39 @@ class HotelCardPolicyTests(unittest.TestCase):
 
 
 class HotelShopEntryPromptTests(unittest.TestCase):
-    def test_maa_shop_interact_terms_in_the_prompt_area_trigger_f(self):
-        # MAA OCRs the whole interact_prompt rectangle and accepts any
-        # hilbert.shop_interact substring.  It does not require a separate
-        # recognition of the key glyph beside the verb.
-        stub = SimpleNamespace(
+    def _view(self, *, key="F", words=()):
+        return SimpleNamespace(
             text_scale=1.0,
+            text=lambda box, scale=None: (
+                key if tuple(box) == vision.INTERACTION_KEY else ""
+            ),
             locate=lambda box, scale=None: (
-                OcrWord("恢复生命值", x=820, y=360, width=160, height=28),
-                OcrWord("购买", x=820, y=480, width=80, height=28),
-            ) if tuple(box) == vision.SHOP_INTERACT_PROMPT else (),
+                tuple(words) if tuple(box) == vision.SHOP_INTERACT_PROMPT else ()
+            ),
+        )
+
+    def test_interaction_panel_requires_f_key_and_a_prompt_verb(self):
+        panel = (
+            OcrWord("恢复生命值", x=1060, y=544, width=106, height=27),
+            OcrWord("购买", x=1058, y=620, width=48, height=26),
         )
         for verb in vision.SHOP_INTERACT_TERMS:
-            action = vision.shop_entry_prompt(stub)
+            action = vision.shop_entry_prompt(self._view(key="F", words=panel))
             self.assertIsNotNone(action)
             self.assertEqual((action.kind, action.key), ("press", "f"))
             self.assertIn(verb, action.label)
+
+        # The overhead 「购买补给品 / 恢复生命值」 marker has no F key glyph
+        # in the interaction panel and must never trigger a press by itself.
+        floating = (OcrWord("恢复生命值", x=929, y=408, width=166, height=40),)
+        self.assertIsNone(vision.shop_entry_prompt(self._view(key="", words=floating)))
+        self.assertIsNone(vision.shop_entry_prompt(self._view(key="F", words=())))
+
         for prompt in ("", "战争", "商品", "选择一扇门"):
-            empty = SimpleNamespace(
-                text_scale=1.0,
-                locate=lambda box, scale=None, prompt=prompt: (
-                    (OcrWord(prompt, x=820, y=360, width=160, height=28),)
-                    if prompt and tuple(box) == vision.SHOP_INTERACT_PROMPT else ()
-                ),
+            wrong = (OcrWord(prompt, x=1060, y=600, width=120, height=28),) if prompt else ()
+            self.assertIsNone(
+                vision.shop_entry_prompt(self._view(key="F", words=wrong))
             )
-            self.assertIsNone(vision.shop_entry_prompt(empty))
 
 
 if __name__ == "__main__":
