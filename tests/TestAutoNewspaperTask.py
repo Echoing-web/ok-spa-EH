@@ -476,6 +476,45 @@ class TestAutoNewspaperTask(unittest.TestCase):
         self.assertAlmostEqual(args[3], 222 / 720)
         self.assertEqual(kwargs, {"duration": 0.45, "settle_time": 0.4})
 
+    def test_drag_switches_game_to_foreground_for_cursor_sync_backend(self):
+        events = []
+
+        class Session:
+            def __init__(self):
+                self.task = Mock()
+                self.task.swipe_relative.side_effect = (
+                    lambda *args, **kwargs: events.append("swipe"))
+
+            def stopped(self):
+                return False
+
+            def foreground(self):
+                return True
+
+            def input_ready(self, **kwargs):
+                return True, "", ""
+
+            def sleep(self, seconds):
+                pass
+
+        session = Session()
+        runner = ManualFlowRunner(
+            session, reader=SimpleNamespace(), ledger=PendingChargeLedger())
+        runner._geometry = None
+        with patch("src.manual_flow.uses_foreground_navigation", return_value=True), \
+                patch("src.manual_flow.ensure_navigation_foreground",
+                      side_effect=lambda task, message: events.append("foreground")):
+            runner._drag(1110, 145, 580, 222, duration=0.45, settle_time=0.4)
+        self.assertEqual(events, ["foreground", "swipe"])
+
+        with patch("src.manual_flow.uses_foreground_navigation", return_value=True), \
+                patch("src.manual_flow.ensure_navigation_foreground",
+                      side_effect=RuntimeError("未能将游戏切回前台，未执行拖拽。")):
+            with self.assertRaises(RewardsError) as raised:
+                runner._drag(1110, 145, 580, 222, duration=0.45, settle_time=0.4)
+        self.assertEqual(raised.exception.code, "foreground")
+        self.assertEqual(events, ["foreground", "swipe"])
+
     def test_drag_refused_by_backend_stops_without_further_drags(self):
         cards = (CandidateCard("只有一条", point=CANDIDATE_CARD),)
         driver = NewspaperDriver("world", candidates=cards, refuse_swipe=True)

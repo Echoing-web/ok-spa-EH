@@ -9,6 +9,9 @@ pending-charge claim helper with the task's own ledger kind.
 from __future__ import annotations
 
 from src.click_timing import CLICK_AFTER_SLEEP
+from src.compat.ok_script.navigation import (
+    ensure_navigation_foreground, uses_foreground_navigation,
+)
 from src.daily_rewards import DailyRewardsRunner, RewardsError, STOPPED_MESSAGE, _is_stopped_error
 from src.daily_rewards_reader import HEIGHT, WIDTH, normalize_frame
 from src.frame_geometry import geometry_of, map_reference_point
@@ -46,23 +49,32 @@ class ManualFlowRunner(DailyRewardsRunner):
         """Send one foreground drag through ok-script's public swipe API.
 
         Dragging is a continuous gesture, not a UI click, so the standard
-        hover/press/settle click sequence does not apply.  The shared input
-        guard still runs immediately before mapping and again before the
-        gesture; the framework interaction releases a held button if the
+        hover/press/settle click sequence does not apply.  For the
+        CursorSyncBackground backend the game window is brought back to the
+        real foreground first (like camera turns and map swipes), because the
+        game ignores posted drag messages.  The shared input guard still runs
+        immediately before mapping and again after the focus switch and before
+        the gesture; the framework interaction releases a held button if the
         gesture raises.
         """
-        self._check()
-        geometry = self._geometry
-        sx, sy = map_reference_point(
-            float(from_x), float(from_y), (WIDTH, HEIGHT), geometry)
-        ex, ey = map_reference_point(
-            float(to_x), float(to_y), (WIDTH, HEIGHT), geometry)
         self._check()
         task = getattr(self.session, "task", None)
         swipe = getattr(task, "swipe_relative", None)
         if not callable(swipe):
             raise RewardsError(
                 "The task cannot send a drag gesture through ok-script.", code="send_error")
+        if uses_foreground_navigation(task):
+            try:
+                ensure_navigation_foreground(task, "未能将游戏切回前台，未执行拖拽。")
+            except RuntimeError as exc:
+                raise RewardsError(str(exc), code="foreground") from exc
+            self._check()
+        geometry = self._geometry
+        sx, sy = map_reference_point(
+            float(from_x), float(from_y), (WIDTH, HEIGHT), geometry)
+        ex, ey = map_reference_point(
+            float(to_x), float(to_y), (WIDTH, HEIGHT), geometry)
+        self._check()
         try:
             result = swipe(sx, sy, ex, ey, duration=float(duration), settle_time=float(settle_time))
         except Exception as exc:

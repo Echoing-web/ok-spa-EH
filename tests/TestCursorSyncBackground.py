@@ -49,6 +49,9 @@ class CursorSyncTestBase(unittest.TestCase):
         self.cursor_set_calls = []
         self.user_busy = False
         self.foreground_hwnd = OTHER_HWND
+        self.bring_calls = 0
+        self.bring_result = True
+        self.window.bring_to_front = self._bring_to_front
         self.on_sleep = None
         self.raise_after_down = False
         self.raise_after_real_down = False
@@ -106,6 +109,12 @@ class CursorSyncTestBase(unittest.TestCase):
 
     def _real_button(self, down, key):
         self.real_buttons.append((bool(down), key))
+
+    def _bring_to_front(self):
+        self.bring_calls += 1
+        if self.bring_result:
+            self.foreground_hwnd = GAME_HWND
+        return self.bring_result
 
     def _sleep(self, seconds):
         if self.raise_after_down and any(m[1] == win32con.WM_LBUTTONDOWN for m in self.messages):
@@ -1022,48 +1031,41 @@ class TestCursorSyncDiagnosticsLedger(CursorSyncTestBase):
 
 
 class TestCursorSyncBackgroundSwipe(CursorSyncTestBase):
-    def test_background_swipe_spoofs_activation_and_posts_drag_messages(self):
+    def test_background_swipe_brings_game_to_front_and_uses_real_mouse(self):
         self.assertTrue(self.interaction.swipe(
             150, 260, 850, 660, duration=100, settle_time=0.05))
 
-        app_on = self.messages_of(WM_ACTIVATEAPP)[0]
-        app_off = self.messages_of(WM_ACTIVATEAPP)[1]
-        self.assertEqual((app_on[0], app_on[2], app_on[3]), (GAME_HWND, 1, 77))
-        self.assertEqual((app_off[0], app_off[2]), (GAME_HWND, 0))
-        self.assertEqual(self.messages[0][1], WM_ACTIVATEAPP)
-        self.assertEqual(self.messages[-1][1], WM_ACTIVATEAPP)
-        downs = self.messages_of(win32con.WM_LBUTTONDOWN)
-        ups = self.messages_of(win32con.WM_LBUTTONUP)
-        self.assertEqual(len(downs), 1)
-        self.assertEqual(len(ups), 1)
-        self.assertEqual(downs[0][2], win32con.MK_LBUTTON)
-        self.assertEqual(self.lparam_xy(downs[0][3]), (150, 260))
-        self.assertEqual(self.lparam_xy(ups[0][3]), (850, 660))
-        held_moves = [m for m in self.messages_of(win32con.WM_MOUSEMOVE)
-                      if m[2] == win32con.MK_LBUTTON]
-        self.assertGreater(len(held_moves), 2)
-        self.assertEqual(self.real_buttons, [])
-        self.assertEqual(self.cursor_set_calls, [])
+        self.assertEqual(self.bring_calls, 1)
+        self.assertEqual(self.foreground_hwnd, GAME_HWND)
+        # 后台不再投递拖动消息：切回真实前台后用真实左键与光标完成拖动。
+        self.assertEqual(self.messages_of(
+            win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP,
+            win32con.WM_MOUSEMOVE), [])
+        self.assertEqual(self.real_buttons, [(True, "left"), (False, "left")])
+        self.assertEqual(self.cursor, [(10, 10)])
+        self.assertGreater(len(self.cursor_set_calls), 8)
         self.assertEqual(self.interaction.input_ownership().mouse, frozenset())
 
-    def test_background_swipe_is_skipped_when_window_is_not_shown(self):
-        self.window_shown = False
+    def test_swipe_returns_false_when_game_cannot_be_brought_to_front(self):
+        self.bring_result = False
         with self.assertLogs(cursor_sync.logger.logger, level="WARNING"):
             self.assertFalse(self.interaction.swipe(150, 260, 850, 660, duration=100))
 
-        self.assertEqual(self.messages, [])
+        self.assertEqual(self.bring_calls, 1)
         self.assertEqual(self.real_buttons, [])
+        self.assertEqual(self.messages_of(
+            win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP,
+            win32con.WM_MOUSEMOVE), [])
+        self.assertEqual(self.cursor_set_calls, [])
 
-    def test_background_swipe_failure_releases_button_and_restores_activation(self):
-        self.raise_after_down = True
+    def test_swipe_failure_after_bring_releases_real_button_and_restores_cursor(self):
+        self.raise_after_real_down = True
         with self.assertLogs(cursor_sync.logger.logger, level="WARNING"):
             self.assertFalse(self.interaction.swipe(150, 260, 850, 660, duration=100))
 
-        self.assertEqual(len(self.messages_of(win32con.WM_LBUTTONDOWN)), 1)
-        self.assertEqual(len(self.messages_of(win32con.WM_LBUTTONUP)), 1)
-        self.assertEqual(len(self.messages_of(WM_ACTIVATEAPP)), 2)
-        self.assertEqual(self.messages[-1][1], WM_ACTIVATEAPP)
-        self.assertEqual(self.messages[-1][2], 0)
+        self.assertEqual(self.bring_calls, 1)
+        self.assertEqual(self.real_buttons, [(True, "left"), (False, "left")])
+        self.assertEqual(self.cursor, [(10, 10)])
         self.assertEqual(self.interaction.input_ownership().mouse, frozenset())
 
 

@@ -56,7 +56,10 @@ Slate 误以为窗口已经激活（并清掉“激活时重新捕获鼠标”�
 已知边界（沿用并记录实测结论）：
 
 - 后台状态下的纯窗口消息（本后端的键盘、长按、滚轮）不会移动光标；需要光标
-  同步的 UMG 点击由 ``click`` 负责。
+  同步的 UMG 点击由 ``click`` 负责。拖动（``swipe``）与导航一样强制切回真实
+  前台后再用真实鼠标/光标完成：游戏不在前台时先撤销伪造激活并
+  ``bring_to_front()``，切不回前台直接返回 False，不再投递后台拖动消息
+  （实测发报选稿等拖动在后台消息下不会生效）。
 - 历练界面点击（``src/foreground_click.py``）对本后端放行：后台分支只检查
   任务停止、用户占用输入与窗口可见，不再要求游戏位于 OS 前台或把窗口提到
   前台，然后经框架 ``task.move`` + ``task.click`` 完成一次点击（游戏在前台
@@ -93,6 +96,8 @@ from ok.util.logger import Logger
 logger = Logger.get_logger(__name__)
 
 WM_ACTIVATEAPP = 0x001C
+# 拖动切回前台后等待窗口真正激活的时间（秒），与 navigation.FOREGROUND_SETTLE_SECONDS 一致。
+SWIPE_FOREGROUND_SETTLE_SECONDS = 0.10
 
 #: 同步投递伪造激活/撤销消息时的等待上限（毫秒）。游戏在后台被节流时，
 #: 一帧可能要几十到几百毫秒才处理一次消息。
@@ -727,15 +732,18 @@ class CursorSyncBackground(PostMessageInteraction):
                 self._restore_cursor(old, goal)
 
     def swipe(self, x1, y1, x2, y2, duration=500, settle_time=0):
-        """前台拖动走真实按住并移动光标；后台在伪造应用激活后投递消息。
+        """拖动统一强制切回真实前台后用真实左键与光标完成。
 
-        游戏只认真实光标拖动。``PostMessage`` 的按住移动只会让地图动一帧，
-        随后的点击就会落在空处。导航任务在调用前已把游戏切回真实前台；这里
-        逐点检查前景、遮挡与用户接管，并由 ``perform_drag`` 保证释放。
-        返回 True 表示拖动已完整发送；False 表示被守卫拒绝或发送失败。
+        游戏只认真实前台光标拖动：窗口消息（即使伪造应用激活）不会让发报
+        选稿、卡牌重排等拖动生效，地图拖动也只会动一帧。因此游戏不在前台时
+        先撤销后台伪造激活并 ``bring_to_front()``，切不回前台就返回 False，
+        不再投递后台拖动消息。真实拖动前逐点检查前景、遮挡与用户接管，并由
+        ``perform_drag`` 保证释放。返回 True 表示拖动已完整发送；False 表示
+        无法切回前台、被守卫拒绝或发送失败。
         """
-        if not self._game_is_foreground():
-            return self._background_swipe(x1, y1, x2, y2, duration, settle_time)
+        if not self._game_is_foreground() and not self._bring_to_front_for_swipe():
+            logger.warning("swipe skipped: game window is not in the foreground")
+            return False
         try:
             _long, start, base = self._client_screen_point(x1, y1, activate=False)
             _long, end, end_base = self._client_screen_point(x2, y2, activate=False)
@@ -797,69 +805,19 @@ class CursorSyncBackground(PostMessageInteraction):
                     self._release_owned_real("left")
                 self._restore_cursor(old, held["last"])
 
-    def _background_swipe(self, x1, y1, x2, y2, duration=500, settle_time=0):
-        """后台拖动：投递前伪装应用激活，并在 finally 释放左键与激活状态。
-
-        与 ``click``/``mouse_down`` 相同，游戏只接受处于应用激活状态的后台鼠标
-        消息；继承的 ``PostMessageInteraction.swipe`` 不伪装 ``WM_ACTIVATEAPP``，
-        游戏失活时整段拖动会被丢弃。逐条检查投递结果，窗口不可用时不发送并
-        返回 False。
-        """
-        if not self._window_accepts_input():
-            logger.warning("background swipe skipped: window is not shown")
-            return False
-        long_position = self.update_mouse_pos(x1, y1, activate=False)
-        if long_position is None:
-            return False
-        with self._cursor_lock:
-            held = {"down": False, "last": long_position}
-
-            def move(x, y, down_btn=0):
-                pos = self.update_mouse_pos(x, y, activate=False)
-                if pos is None or not self.post(win32con.WM_MOUSEMOVE, down_btn, pos):
-                    raise RuntimeError("background swipe move was not posted")
-                held["last"] = pos
-
-            def move_held(x, y):
-                move(x, y, win32con.MK_LBUTTON)
-
-            def down(x, y):
-                pos = self.update_mouse_pos(x, y, activate=False)
-                if pos is None or not self.post(win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, pos):
-                    raise RuntimeError("background swipe press was not posted")
-                held["last"] = pos
-                with self._state_lock:
-                    self._note_pressed("left", real=False)
-                held["down"] = True
-
-            def up(_x, _y):
-                if not held["down"]:
-                    return
-                with self._state_lock:
-                    self._lift_posted_button("left", held["last"])
-                held["down"] = False
-
-            with self._state_lock:
-                if "left" in self._held_mouse_keys:
-                    logger.warning("background swipe skipped: left button is already held")
-                    return False
-                self._app_state_enter()
-            try:
-                perform_drag(
-                    x1, y1, x2, y2,
-                    max(0.0, float(duration) / 1000.0),
-                    down=down, up=up, move=move, move_held=move_held,
-                    settle_time=max(0.0, float(settle_time)), sleep=time.sleep,
-                )
-                return True
-            except Exception as exc:
-                logger.warning(f"background swipe ended early ({type(exc).__name__}: {exc})")
+    def _bring_to_front_for_swipe(self):
+        """撤销伪造激活并把游戏窗口切回真实前台，供拖动使用。"""
+        try:
+            self.release_spoofed_activation()
+            bring = getattr(self.hwnd_window, "bring_to_front", None)
+            if not callable(bring):
                 return False
-            finally:
-                if held["down"]:
-                    with self._state_lock:
-                        self._lift_posted_button("left", held["last"])
-                self._app_state_exit()
+            brought = bring()
+            time.sleep(SWIPE_FOREGROUND_SETTLE_SECONDS)
+            return bool(brought) and self._game_is_foreground()
+        except Exception as exc:
+            logger.warning(f"swipe bring-to-front failed ({type(exc).__name__}: {exc})")
+            return False
 
     def mouse_down(self, x=-1, y=-1, name=None, key="left"):
         if key not in _BUTTONS:
