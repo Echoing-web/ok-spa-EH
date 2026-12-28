@@ -239,6 +239,17 @@ DOOR_GAIN_DIRTY_LIMIT = 3
 
 
 @dataclass(frozen=True)
+class HotelRoomDetail:
+    """Confirmed timing and stamina facts for one hotel room progress row."""
+
+    progress: tuple[int, int] | None
+    seconds: float | None = None
+    door_seconds: float | None = None
+    renew_seconds: float | None = None
+    stamina: int | None = None
+
+
+@dataclass(frozen=True)
 class HotelResult:
     ok: bool
     message: str
@@ -246,6 +257,8 @@ class HotelResult:
     actions: int = 0
     stamina_spent: int = 0
     next_run_allowed: bool = True
+    room_details: tuple[HotelRoomDetail, ...] = ()
+    unattributed_stamina: int = 0
 
 
 def _same_action(left: HotelAction | None, right: HotelAction | None) -> bool:
@@ -435,6 +448,9 @@ class HotelEngine:
         self._training_enter_presses = 0
         self.last_progress: tuple[int, int] | None = None
         self.rooms: list[tuple[int, int]] = []
+        self._room_timing_history: list[dict] = []
+        self._room_timing_active: dict | None = None
+        self._timing_unattributed_stamina = 0
         self.actions = 0
         self._pending: HotelAction | None = None
         self._walk_stop_frame = None
@@ -540,6 +556,100 @@ class HotelEngine:
         except Exception:
             pass
 
+    def _timing_now(self):
+        try:
+            return float(self.clock())
+        except Exception:
+            return None
+
+    def _timing_pause_door(self, now):
+        active = self._room_timing_active
+        if active is not None and active["door_started"] is not None:
+            active["door"] += max(0.0, now - active["door_started"])
+            active["door_started"] = None
+
+    def _timing_pause_renew(self, now):
+        active = self._room_timing_active
+        if active is not None and active["renew_started"] is not None:
+            active["renew"] += max(0.0, now - active["renew_started"])
+            active["renew_started"] = None
+
+    def _timing_start_door(self, now=None):
+        if now is None:
+            now = self._timing_now()
+        active = self._room_timing_active
+        if active is None or now is None:
+            return
+        active["door_seen"] = True
+        if active["door_started"] is None:
+            active["door_started"] = now
+
+    def _timing_start_renew(self, now=None):
+        if now is None:
+            now = self._timing_now()
+        active = self._room_timing_active
+        if active is None or now is None:
+            return
+        active["renew_seen"] = True
+        if active["renew_started"] is None:
+            active["renew_started"] = now
+
+    def _timing_row(self, active, now):
+        if now is None:
+            now = active["started"]
+        door = active["door"]
+        if active["door_started"] is not None:
+            door += max(0.0, now - active["door_started"])
+        renew = active["renew"]
+        if active["renew_started"] is not None:
+            renew += max(0.0, now - active["renew_started"])
+        return HotelRoomDetail(
+            progress=active["progress"],
+            seconds=round(max(0.0, now - active["started"]), 3),
+            door_seconds=round(door, 3) if active["door_seen"] else None,
+            renew_seconds=round(renew, 3) if active["renew_seen"] else None,
+            stamina=active.get("stamina"),
+        )
+
+    def _timing_start_room(self, room):
+        now = self._timing_now()
+        active = self._room_timing_active
+        if active is not None and tuple(active["progress"]) == tuple(room):
+            return
+        if active is not None:
+            self._timing_pause_door(now)
+            self._timing_pause_renew(now)
+            self._room_timing_history.append(self._timing_row(active, now))
+            self._room_timing_active = None
+        if now is None:
+            return
+        self._room_timing_active = {
+            "progress": tuple(room),
+            "started": now,
+            "door_started": None,
+            "door": 0.0,
+            "door_seen": False,
+            "renew_started": None,
+            "renew": 0.0,
+            "renew_seen": False,
+            "stamina": 0,
+        }
+
+    def _timing_details(self):
+        now = self._timing_now()
+        rows = [
+            item if isinstance(item, HotelRoomDetail) else HotelRoomDetail(
+                progress=item["progress"], seconds=item.get("seconds"),
+                door_seconds=item.get("door_seconds"),
+                renew_seconds=item.get("renew_seconds"),
+                stamina=item.get("stamina"),
+            )
+            for item in self._room_timing_history
+        ]
+        if self._room_timing_active is not None:
+            rows.append(self._timing_row(self._room_timing_active, now))
+        return tuple(rows)
+
     def _stop(self, message: str, frame=None) -> HotelResult:
         self._info("旅馆停止", message)
         self._log(message)
@@ -553,6 +663,8 @@ class HotelEngine:
         return HotelResult(
             False, message, tuple(self.rooms), self.actions,
             stamina_spent=self._budget.spent,
+            room_details=self._timing_details(),
+            unattributed_stamina=self._timing_unattributed_stamina,
         )
 
     # ---- pending-charge ledger -------------------------------------------
@@ -923,6 +1035,7 @@ class HotelEngine:
         self, room: tuple[int, int], label: str, now: float,
     ) -> HotelAction:
         """Blind turn-sweep; recover the run when it finds nothing for too long."""
+        self._timing_start_door(now)
         if self._search_since is None or self._search_room != room:
             self._search_since = now
             self._search_room = room
@@ -944,6 +1057,7 @@ class HotelEngine:
         self._search_recoveries += 1
         self._recovery_active = True
         self._recovery_started_at = now
+        self._timing_start_renew(now)
         self._recovery_reason = reason
         self._recovery_esc_at = None
         self._recovery_esc_presses = 0
@@ -1020,6 +1134,7 @@ class HotelEngine:
         return None
 
     def _finish_recovery(self, now: float, room: tuple[int, int]):
+        self._timing_pause_renew(now)
         self._recovery_active = False
         self._recovery_started_at = None
         self._recovery_reason = ""
@@ -1344,6 +1459,8 @@ class HotelEngine:
             True, message, tuple(self.rooms), self.actions,
             stamina_spent=self._budget.spent,
             next_run_allowed=next_run_allowed,
+            room_details=self._timing_details(),
+            unattributed_stamina=self._timing_unattributed_stamina,
         )
 
     def _completion_message(self) -> str:
@@ -1669,6 +1786,12 @@ class HotelEngine:
                     self._budget.record(cost)
                 except ValueError as exc:
                     return f"住宿激励：无法记录本轮精力预算（{exc}），已停止。"
+                if self._room_timing_active is not None:
+                    self._room_timing_active["stamina"] = int(
+                        self._room_timing_active.get("stamina") or 0
+                    ) + cost
+                else:
+                    self._timing_unattributed_stamina += cost
                 self._reward_choice_used = choice
         return None
 
@@ -1710,6 +1833,7 @@ class HotelEngine:
             self._reshape_pressed_at = None
             self._reshape_presses = 0
         if kind in ("battle", "combat"):
+            self._timing_pause_door(self.clock())
             self._reset_approach()
             if kind == "battle":
                 if not action.key:
@@ -1862,6 +1986,7 @@ class HotelEngine:
             elif action.label == "续订客房":
                 self._rebook_at = now
                 self._rebook_clicks += 1
+                self._timing_start_renew(now)
             elif action.label == "终止并结算":
                 # 只点一次：结算过程可能仍有过渡帧，重复点击可能误触其它按钮。
                 self._abandon_clicked_at = now
@@ -2305,6 +2430,7 @@ class HotelEngine:
         if not final and not bonus and self._approach_started_at is None:
             self._approach_started_at = self.clock()
             self._approach_room = self.last_progress
+            self._timing_start_door(self._approach_started_at)
         if not final and not bonus and self._approach_walk_blind:
             self._approach_blind_walks += 1
             self._approach_walk_blind = False
@@ -2423,6 +2549,7 @@ class HotelEngine:
         self.actions += 1
         self._pending = None
         self._walk_stop_frame = None
+        self._timing_start_door(self._timing_now())
         self._info("旅馆阶段", "斜向后撤寻找战斗门图标")
         self._log(f"按住 S+{side.upper()} 斜向后撤寻找战斗门图标")
         outcome = self._hold_walk(
@@ -2530,6 +2657,7 @@ class HotelEngine:
         self.last_progress = room
         if not self.rooms or self.rooms[-1] != room:
             self.rooms.append(room)
+        self._timing_start_room(room)
         self._info("旅馆房间", f"{room[0]}/{room[1]}")
         self._log(f"已确认房间 {room[0]}/{room[1]}")
         return True

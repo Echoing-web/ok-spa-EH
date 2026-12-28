@@ -16,6 +16,7 @@ claim the single 60-stamina reward and stop when the weekly attempt count is
 exhausted.
 """
 from dataclasses import dataclass, field
+import time
 
 from src.daily_rewards import (STOPPED_MESSAGE, DailyRewardsRunner, RewardsError,
                                RewardsReport)
@@ -47,6 +48,7 @@ class TrainingReport(RewardsReport):
     reserved_stamina: int = 0
     started_battles: int = 0
     stabilizers_used: int = 0
+    elapsed_seconds: float | None = None
     notes: list[str] = field(default_factory=list)
 
 
@@ -88,6 +90,59 @@ def training_report_text(report):
             f"Queue plan: {estimate.get('planned_runs', 0)} run(s), estimated stamina "
             f"{span} (planning range only; actual receipts decide).")
     return "\n".join(lines + list(report.notes))
+
+
+def record_training_details(task, report):
+    """Record confirmed training dungeon/material rows on the active run record.
+
+    Material counts are not observed by the training receipt reader, so they
+    are recorded as unknown instead of being estimated.  Failure or
+    interruption keeps every confirmed entry gathered before the stop.
+    """
+    recorder = getattr(task, "record_detail", None)
+    if not callable(recorder) or report is None:
+        return
+    try:
+        entries = list(getattr(report, "queue_items", None) or ())
+        if entries:
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                category = str(entry.get("category") or "").strip()
+                dungeon = str(entry.get("dungeon") or "").strip()
+                name = f"{category}/{dungeon}" if category and dungeon else dungeon
+                if not name:
+                    continue
+                runs = entry.get("confirmed_runs")
+                recorder(
+                    "training_dungeon", name,
+                    count=runs if type(runs) is int else None,
+                    unit="runs",
+                    seconds=entry.get("seconds"),
+                )
+                recorder("training_material", name, count=None, unit="items")
+            return
+        dungeon = str(getattr(report, "dungeon", "") or "").strip()
+        if not dungeon:
+            scope = getattr(task, "run_scope", None)
+            if callable(scope):
+                try:
+                    dungeon = str(scope() or "").strip()
+                except Exception:
+                    dungeon = ""
+        runs = getattr(report, "confirmed_runs", None)
+        if not dungeon and not (type(runs) is int and runs > 0):
+            return
+        name = dungeon or "Training"
+        recorder(
+            "training_dungeon", name,
+            count=runs if type(runs) is int else None,
+            unit="runs",
+            seconds=getattr(report, "elapsed_seconds", None),
+        )
+        recorder("training_material", name, count=None, unit="items")
+    except Exception:
+        pass
 
 
 class TrainingRunner(DailyRewardsRunner):
@@ -470,6 +525,7 @@ class TrainingRunner(DailyRewardsRunner):
         return details
 
     def run(self):
+        started_clock = time.monotonic()
         self.report = TrainingReport(
             mode=self.budget.mode,
             requested_runs=self.budget.limit_runs if self.budget.mode == "fixed" else 0,
@@ -800,4 +856,5 @@ class TrainingRunner(DailyRewardsRunner):
                     self.report.notes.append(
                         f"Could not save the failure diagnostic for training: "
                         f"{type(exc).__name__}: {exc}")
+        self.report.elapsed_seconds = round(max(0.0, time.monotonic() - started_clock), 3)
         return self.report

@@ -158,9 +158,58 @@ The Notification page groups delivery providers into separate cards: system tray
 
 ## Scheduled runs {#scheduled-runs}
 
-The **Scheduled** page in the sidebar is provided by ok-script and uses Windows Task Scheduler to launch ok-spa and run the selected one-time task at a chosen time, even when the app is not open. City Estate Income, Daily Automation (the hidden engine behind Daily Tasks; Auto Training is also available), Auto Training, Redvine Card Game, and Coffee Workshop can currently be scheduled. Auto Redeem Codes and background trigger tasks do not appear in the schedule picker.
+The **Scheduled** page in the sidebar is provided by ok-script and uses Windows Task Scheduler to launch ok-spa and run the selected one-time task at a chosen time, even when the app is not open. City Estate Income, Daily Tasks (the hidden Daily Automation engine; Auto Training is also available), Auto Training, Redvine Card Game, Coffee Workshop, Coffee Idle Cleanup, Hilbert Hotel, Auto Bounty, Auto Street Hunt, Task Profiles, Daily Assistance, Inspection Report (Read-Only), Daily Newspaper and Trade Port Exchange can currently be scheduled. Auto Redeem Codes and background trigger tasks do not appear in the schedule picker. Auto Street Hunt, Hilbert Hotel and similar tasks remain subject to their own live-verification or source-dev-build limits.
 
-A schedule can run daily, weekly, monthly, once, or at a custom interval, with a start time, timeout, custom period, and an option to exit the app after the task finishes. Scheduled runs use the same task settings and foreground requirements as manual runs: keep the game window visible and operable while the task runs. If the game needs to be launched automatically, configure game startup in the task settings first. ok-spa does not retry failed runs or catch up on missed schedules after game updates, network issues, or OCR changes; pending Auto Training charge records or a damaged record also block training under the normal rules until you verify and archive them. Scheduling is available only on Windows; edit or delete schedules on the same page.
+Creating or modifying a schedule captures that task's relevant whitelisted settings (for example coffee mode, claim limit and reserve; Redvine runs, mode and claims; daily plan and queue; training dungeon and budget; hotel reward and budget; and Bounty Scope) in `configs/schedule_snapshots.json` and appends `--schedule-snapshot <token>` to the generated Windows scheduled-task command. When it fires, the run applies the snapshot as an ephemeral override without writing it back, so the original configuration stays unchanged after exit. If the snapshot is missing, damaged, belongs to another task, contains unknown keys or fails validation, the run fails closed with exit code `1` instead of using the current configuration. Deleting the schedule removes its snapshot. Older schedules created without a snapshot token keep the original `-t ... -e` behaviour and use the currently saved task settings.
+
+A schedule can run daily, weekly, monthly, once, or at a custom interval, with a start time, timeout, custom period, and an option to exit the app after the task finishes. Scheduled runs use the same resource authorization, foreground requirements and pending-charge ledger rules as manual runs: keep the game window visible and operable while the task runs. If the game needs to be launched automatically, configure game startup in the task settings first. Schedules run one round through the windowless one-shot command-line lifecycle; overrides never relax claim authorization and never clear, rewrite or bypass the pending-charge ledger. Pending Auto Training charge records or a damaged ledger still block training under the normal rules until you verify and archive them. ok-spa does not retry failed runs or catch up on missed schedules after game updates, network issues, or OCR changes. Scheduling is available only on Windows; edit or delete schedules on the same page.
+
+## Command line and butler options {#cli}
+
+`main.py` keeps ok-script's normal launch arguments: without extended options, `-t <n> -e` and similar arguments still use the original GUI path. When any extended option below is present, it enters the windowless one-shot command-line (butler) flow: resolve the task, inspect configuration read-only, build ephemeral overrides and run the task once through ok-script's headless lifecycle, after which the process exits.
+
+### Task selection
+
+Exactly one of `-t/--task`, `--daily` or `--coffee` is required. `-t` accepts the 1-based registered one-time task index, a full `module.Class`, a unique class name or an alias such as `daily`, `training`, `estate`, `redvine`/`cardgame`, `coffee`, `coffee_idle`, `hotel`, `bounty`, `street`, `profile`/`queue`, `inspect`, `newspaper`, `tradeport`, `assist` or `redeem`. An out-of-range index, ambiguous class name or unknown task is refused with exit code `2`.
+
+### Common options
+
+| Option | Meaning |
+| --- | --- |
+| `-e`, `--exit` | After the task finishes, exits the game and app using ok-script's `-e` behaviour; the plain GUI path is unchanged |
+| `-h`, `--headless` | Explicitly runs without the main window. The extended CLI already uses the one-shot headless lifecycle; this flag also satisfies the early-exit requirement for `--dispatch` / `--close-game` |
+| `-r`, `--resize WIDTHxHEIGHT` | Validates the format and passes ok-script's window-size argument through, resizing the game client area after launch (for example `1920x1080`) |
+| `--check-config` | Read-only check of task mapping, saved configuration JSON, defaults and overrides, an optional schedule snapshot and the pending-charge ledger. It starts no task, creates no missing configuration file, does not rewrite or back up a damaged file, and does not modify the ledger |
+| `--schedule-snapshot TOKEN` | Used by schedules: loads the matching snapshot as an ephemeral override for this run. A missing token, damaged file, task mismatch or failed validation exits with code `1` (fails closed without running the task) |
+
+### Override options
+
+Every override applies only to the in-process configuration dictionary passed to the task for this run, and the original configuration object is restored afterwards. Nothing is written to `<TaskId>.json`, nothing clears or bypasses the pending-charge ledger, and no claim or authorization check is relaxed. The task's own `validate_config` still validates the final effective values; unsupported combinations are refused with exit code `2`.
+
+| Option | Tasks and mapping |
+| --- | --- |
+| `--budget N`, `--coffee-budget N` | Mutually exclusive. Coffee Workshop (`--coffee` or `-t coffee`): `0–99`, mapped to `Reward Claim Limit`; Auto Training: `0–480`, mapped to `Training Total Stamina Budget`, where `0` skips the task with exit code `0` without starting the runtime or spending stamina; Daily Tasks (`--daily`): `0–480`, mapped to `Training Total Stamina Budget`, where `0` also turns `Run Auto Training` off and disables the built-in training row and any `task:AutoTrainingTask` queue row without changing read-only or claim authorization; Redvine Card Game: `0–99`, mapped to `Reward Claim Limit` (confirmed claims, 5 travel passes each) without changing `Claim Rewards` or advice mode; Hilbert Hotel: only `0/60/120/240`, with `60/120/240` setting `Stamina Budget` and `0` setting `Stamina Budget=60` plus `Final Reward=Decline (Free)`; any other task refuses `--budget` |
+| `--coffee-mode daily\|fast\|peak` | Coffee Workshop only; maps to `Mode` as `Daily`/`Fast`/`Peak` |
+| `--coffee-rounds N` | Coffee Workshop only; `1–99`, mapped to `Max Runs`; when the effective `Reward Claim Limit` is 0 (no claiming) the maximum is `15` |
+| `--no-shop` | Redvine Card Game only; sets `Shop Enabled=False` and `Refresh Shop=False` without changing `Claim Rewards` |
+| `--dispatch` | Daily Tasks only and requires `-e` or `--headless`; turns `Run Estate Assistance` on and enables the built-in estate assistance row in the daily queue; refuses if the queue cannot be parsed |
+| `--close-game` | Daily Tasks only and requires `-e` or `--headless`; turns `Close Game After Daily Tasks` on |
+
+### Exit codes
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The task succeeded, a standalone training run with budget `0` was skipped, or `--check-config` passed |
+| `1` | The task failed, was stopped or raised an error; a configuration JSON was damaged or failed validation; a schedule snapshot was missing, damaged or mismatched; the pending ledger blocked the run or was damaged; or the daily queue could not be parsed |
+| `2` | Missing, conflicting or malformed arguments, an unknown or ambiguous task, an unsupported option combination, or another ok-spa instance from the same project is already running (concurrent start is refused; the existing instance is never terminated) |
+
+The read-only pending-ledger result in `--check-config` is an early diagnostic: a damaged ledger or a pending record matching the spend group this run could use is reported as an error with code `1`; read-only previews or tasks that will not actually spend or claim are not blocked by unrelated pending records, but a damaged ledger always fails closed.
+
+```powershell
+.\.venv\Scripts\python.exe main.py --daily --check-config --budget 60 --dispatch -e
+.\.venv\Scripts\python.exe main.py --coffee --budget 5 --coffee-mode fast --coffee-rounds 3 -e
+.\.venv\Scripts\python.exe main.py -t hotel --budget 0 -e
+```
 
 ## Screenshot and notification privacy mask
 

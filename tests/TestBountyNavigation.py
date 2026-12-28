@@ -378,3 +378,160 @@ class BountySessionClickTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _PickNav(BountyNavigator):
+    def __init__(self, obs):
+        self.obs = obs
+        self.notes = []
+
+    def wait(self, check, seconds, missing=None):
+        return check(self.obs)
+
+    def note(self, text):
+        self.notes.append(text)
+
+    def guard(self):
+        pass
+
+
+class _ChooseNav(BountyNavigator):
+    def __init__(self, *, leads=(), target=None, panels=None, updated=None):
+        self.leads = tuple(leads)
+        self.target = target
+        self.panels = dict(panels or {})
+        self.updated = updated
+        self.looked = []
+        self.closed = 0
+
+    def close_panel(self):
+        self.closed += 1
+
+    def wait(self, check, seconds, missing=None):
+        if self.leads:
+            value = check(BountyObservation(page=Page.CASE, leads=self.leads))
+            if value:
+                return value
+        else:
+            check(BountyObservation(page=Page.CASE))
+        value = check(
+            BountyObservation(
+                page=Page.CASE,
+                target_name=self.target,
+                panel=self.updated,
+            )
+        )
+        return value
+
+    def look_at(self, point):
+        self.looked.append(tuple(point))
+        return self.panels[tuple(point)]
+
+
+class BountyScopeSelectionTests(unittest.TestCase):
+    def test_small_only_board_skips_uncertain_posters_and_logs_reason(self):
+        from src.bounty.model import BoardSlot
+        from src.bounty.rules import BountyPlan, SCOPE_SMALL_ONLY
+
+        obs = BountyObservation(
+            page=Page.BOARD,
+            slots=(
+                BoardSlot(0, "？？？"),
+                BoardSlot(1, "银刃…"),
+                BoardSlot(2, "正常悬赏"),
+            ),
+        )
+        nav = _PickNav(obs)
+        picked = nav.pick_slot(BountyPlan(scope=SCOPE_SMALL_ONLY))
+        self.assertEqual(picked[:2], (2, "正常悬赏"))
+        self.assertEqual(len(nav.notes), 2)
+        self.assertIn("？？？", nav.notes[0])
+        self.assertIn("银刃…", nav.notes[1])
+
+    def test_small_only_board_with_only_uncertain_posters_returns_none(self):
+        from src.bounty.model import BoardSlot
+        from src.bounty.rules import BountyPlan, SCOPE_SMALL_ONLY
+
+        obs = BountyObservation(
+            page=Page.BOARD,
+            slots=(BoardSlot(0, "？？？"), BoardSlot(1, "银刃…"), BoardSlot(2, "未知…")),
+        )
+        nav = _PickNav(obs)
+        plan = BountyPlan(wait_for_refill=False, scope=SCOPE_SMALL_ONLY)
+        self.assertIsNone(nav.pick_slot(plan))
+        self.assertEqual(len(nav.notes), 3)
+
+    def test_all_scope_still_accepts_progress_named_poster(self):
+        from src.bounty.model import BoardSlot
+        from src.bounty.rules import BountyPlan
+
+        obs = BountyObservation(
+            page=Page.BOARD,
+            slots=(BoardSlot(0, "？？？"), BoardSlot(1, "正常悬赏"), BoardSlot(2, None, wait_seconds=5)),
+        )
+        nav = _PickNav(obs)
+        picked = nav.pick_slot(BountyPlan(wait_for_refill=False))
+        self.assertEqual(picked[:2], (0, "？？？"))
+        self.assertEqual(nav.notes, [])
+
+    def test_small_only_never_looks_at_big_target_and_picks_small_lead(self):
+        from src.bounty.model import Lead, TargetPanel
+        from src.bounty.navigation import BIG_TARGET, BountyScopeStop
+
+        lead = Lead(0, 500, 400, big=False, completed=False)
+        panel = TargetPanel("小悬赏", ready=True, locked=False, fight=True)
+        nav = _ChooseNav(
+            leads=(lead,),
+            target="大目标",
+            panels={(500.0, 400.0): panel},
+        )
+        chosen = nav.choose(scope="Small Only")
+        self.assertEqual(chosen, panel)
+        self.assertEqual(nav.looked, [(500.0, 400.0)])
+        self.assertNotIn(BIG_TARGET, nav.looked)
+
+    def test_small_only_without_readable_leads_stops_safely(self):
+        from src.bounty.navigation import BountyScopeStop
+
+        nav = _ChooseNav(leads=(), target="大目标")
+        with self.assertRaises(BountyScopeStop) as raised:
+            nav.choose(scope="Small Only")
+        self.assertIn("无法判断", str(raised.exception))
+        self.assertEqual(nav.looked, [])
+
+    def test_small_only_with_only_completed_small_leads_stops_before_big(self):
+        from src.bounty.model import Lead
+        from src.bounty.navigation import BountyScopeStop
+
+        done = Lead(0, 500, 400, big=False, completed=True)
+        nav = _ChooseNav(leads=(done,), target="大目标")
+        with self.assertRaises(BountyScopeStop) as raised:
+            nav.choose(scope="Small Only")
+        self.assertIn("不追踪中央大悬赏", str(raised.exception))
+        self.assertEqual(nav.looked, [])
+
+    def test_small_only_locked_leads_stop_safely(self):
+        from src.bounty.model import Lead, TargetPanel
+        from src.bounty.navigation import BountyScopeStop
+
+        lead = Lead(0, 500, 400, big=False, completed=False)
+        locked = TargetPanel("小悬赏", ready=False, locked=True, fight=False)
+        nav = _ChooseNav(leads=(lead,), panels={(500.0, 400.0): locked})
+        with self.assertRaises(BountyScopeStop) as raised:
+            nav.choose(scope="Small Only")
+        self.assertIn("尚未解锁或无法确认", str(raised.exception))
+        self.assertEqual(nav.looked, [(500.0, 400.0)])
+
+    def test_default_all_scope_still_tracks_known_big_target(self):
+        from src.bounty.model import Lead, TargetPanel
+        from src.bounty.navigation import BIG_TARGET
+
+        lead = Lead(0, 500, 400, big=False, completed=True)
+        panel = TargetPanel("大目标", ready=True, locked=False, fight=True)
+        nav = _ChooseNav(
+            leads=(lead,),
+            target="大目标",
+            panels={BIG_TARGET: panel},
+        )
+        self.assertEqual(nav.choose(), panel)
+        self.assertEqual(nav.looked, [BIG_TARGET])

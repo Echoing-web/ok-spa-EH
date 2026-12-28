@@ -21,6 +21,7 @@ class AutoTradePortTask(ForegroundGuard, MyBaseTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.support_schedule_task = True
         self.icon = task_icon("tradeport")
         self.name = "Trade Port Exchange (Silver)"
         self.description = (

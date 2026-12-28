@@ -73,11 +73,63 @@ _PAID_REWARD_CHOICES = (
 )
 
 
+def record_hotel_details(task, result):
+    """Record confirmed hotel room, door, renewal and stamina rows best-effort."""
+
+    recorder = getattr(task, "record_detail", None)
+    if not callable(recorder) or result is None:
+        return
+    try:
+        details = tuple(getattr(result, "room_details", ()) or ())
+        if details:
+            for detail in details:
+                progress = getattr(detail, "progress", None)
+                if isinstance(progress, (tuple, list)) and len(progress) == 2:
+                    name = f"{progress[0]}/{progress[1]}"
+                else:
+                    name = "unknown"
+                recorder(
+                    "hotel_room", name, count=1, unit="rooms",
+                    seconds=getattr(detail, "seconds", None),
+                )
+                door = getattr(detail, "door_seconds", None)
+                if door is not None:
+                    recorder(
+                        "hotel_door", name, count=1, unit="times", seconds=door,
+                    )
+                renew = getattr(detail, "renew_seconds", None)
+                if renew is not None:
+                    recorder(
+                        "hotel_renew", name, count=1, unit="times", seconds=renew,
+                    )
+                stamina = getattr(detail, "stamina", None)
+                if stamina is not None:
+                    recorder(
+                        "hotel_stamina", name, count=stamina, unit="points",
+                    )
+            unattributed = getattr(result, "unattributed_stamina", 0) or 0
+            if unattributed:
+                recorder(
+                    "hotel_stamina", "unattributed", count=unattributed,
+                    unit="points",
+                )
+            return
+        for room in getattr(result, "rooms", ()) or ():
+            if isinstance(room, (tuple, list)) and len(room) >= 2:
+                name = f"{room[0]}/{room[1]}"
+            else:
+                name = str(room)
+            recorder("hotel_room", name, count=1, unit="rooms", seconds=None)
+    except Exception:
+        pass
+
+
 class AutoHotelTask(ForegroundGuard, MyBaseTask):
     """One foreground-only Hilbert Hotel run."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.support_schedule_task = True
         self.icon = task_icon("hotel")
         self.name = "Hilbert Hotel"
         self.description = (
@@ -434,6 +486,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
                     stamina_budget=stamina_budget, weekly_free=weekly_free,
                     perks=perks, ledger=ledger,
                 ).run()
+                record_hotel_details(self, result)
                 total_rooms.extend(result.rooms)
                 total_actions += result.actions
                 total_spent += int(getattr(result, "stamina_spent", 0) or 0)

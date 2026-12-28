@@ -5,6 +5,7 @@ from ok import Logger
 
 from src.bounty.navigation import BountyNavigator, BountySession
 from src.bounty.runner import BountyRunner
+from src.bounty.rules import SCOPE_ALL, SCOPE_SMALL_ONLY, SCOPES
 from src.bounty.vision import BountyVision
 from src.task_icons import task_icon
 from src.tasks.foreground import ForegroundGuard
@@ -18,6 +19,7 @@ class AutoBountyTask(ForegroundGuard, MyBaseTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.support_schedule_task = True
         self.icon = task_icon("bounty")
         self.name = "Auto Bounty"
         self.description = (
@@ -25,8 +27,9 @@ class AutoBountyTask(ForegroundGuard, MyBaseTask):
             "game UI. From a bounty case file with no held target, it tracks and "
             "clears accepted targets by teleporting, walking to the objective, "
             "fighting simplified combat or finding observation clues and finishing "
-            "the dialogue, then picks another bounty from the board. It does not "
-            "consume the daily training allowance or touch training settings. "
+            "the dialogue, then picks another bounty from the board. The Bounty "
+            "Scope setting can limit a run to prerequisite small nodes only. It "
+            "does not consume the daily training allowance or touch training settings. "
             "Keep the game visible and unobstructed; pause or stop the task to "
             "interrupt it safely."
         )
@@ -34,6 +37,7 @@ class AutoBountyTask(ForegroundGuard, MyBaseTask):
             "Max Bounties": 0,
             "Wait for Board Refresh": True,
             "Skip Bounties": "",
+            "Bounty Scope": SCOPE_ALL,
             "Combat Timeout (seconds)": 600,
         })
         self.config_description.update({
@@ -50,10 +54,19 @@ class AutoBountyTask(ForegroundGuard, MyBaseTask):
                 "Comma-, semicolon- or space-separated words in bounty names to "
                 "skip when choosing a poster. Leave empty to accept any bounty."
             ),
+            "Bounty Scope": (
+                "All clears prerequisite nodes and then the central big bounty. "
+                "Small Only clears prerequisite small nodes only, never tracks "
+                "the central big target, and safely skips posters or nodes whose "
+                "scope cannot be determined."
+            ),
             "Combat Timeout (seconds)": (
                 "Maximum time for one simplified combat, from 10 to 900 seconds. "
                 "When it expires the task stops fighting and releases attack keys."
             ),
+        })
+        self.config_type.update({
+            "Bounty Scope": {"options": [SCOPE_ALL, SCOPE_SMALL_ONLY]},
         })
         self.last_result = None
         self.last_error = None
@@ -65,6 +78,10 @@ class AutoBountyTask(ForegroundGuard, MyBaseTask):
                 setter("Task Result", message)
             except Exception:
                 pass
+    def validate_config(self, key, value):
+        if key == "Bounty Scope" and value not in SCOPES:
+            return "Bounty Scope must be All or Small Only."
+        return None
 
     def run(self):
         self.last_result = None

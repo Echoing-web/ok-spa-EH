@@ -9,7 +9,7 @@ ok-spa turns repetitive in-game actions into tasks you can start, pause, and sto
 | Guide | What it covers |
 | --- | --- |
 | [Quick Start](getting-started.md) | Installation, your first run, and how to pause or stop a task |
-| [Settings and Configuration](configuration.md) | Game path, display requirements, shortcuts, template groups, and updates |
+| [Settings and Configuration](configuration.md) | Game path, display requirements, shortcuts, template groups, scheduled runs, command-line options, and updates |
 | [Tasks at a Glance](tasks.md) | Every task, where to start it, its default behavior, and important notes |
 
 ## Task guides
@@ -21,6 +21,9 @@ ok-spa turns repetitive in-game actions into tasks you can start, pause, and sto
 - [Hilbert Hotel](hotel.md) (experimental): completes one hotel run — from the open world, opens 待办事项 with `F2`, switches to the 希尔伯特旅馆 tab, clicks the hotel card, and presses `F` at the entrance; chooses the configured difficulty, registers, finds battle doors room by room, finishes simplified combat and post-battle card selection, then claims, declines, or takes the configured final lodging reward (Double x120 by default, Single x60, or Decline), closes reward popups, and exits from the settlement summary. It always selects the fixed middle card with the number key `2` (never clicking the card face), never buys items or stamina; on a failed battle it clicks 「终止并结算」 (Terminate and settle) and automatically retries (up to 3 times), and when sweeping for a target makes no progress for about 30 seconds it presses Esc, chooses 「保留进度」 (Keep progress), then clicks 「续订客房」 (Renew room) on the difficulty page to re-enter and search again (up to 3 times). It stops and saves a screenshot on untrusted pages or unclear screens. Offline tests and recording annotations only; not yet verified end to end in an interactive live run.
 - [Combat assistance, auto login, story skip, and clue collection](tasks.md#combat-assistance): resident helpers that can be enabled separately on the Tasks page.
 - [Quest Follow and Prologue Assist](quest-follow.md) (experimental, off by default): follows the tracked objective and answers matching interaction prompts, reuses existing story/combat logic, turns tutorial pages and handles grapple prompts; risky and unknown pages stop conservatively, and marker, tutorial and prompt recognition are not yet calibrated on live screenshots.
+- [Daily Newspaper](newspaper.md): manually opens the newspaper page, drags candidate news into the four layout slots with the `auto_synergy` or `quick_fill` strategy, delivers the plate and confirms publication. It writes a pending record first and settles it only after explicit published/reward evidence; unconfirmed results are never retried. Offline tests only; not verified in the live game.
+- [Trade Port Exchange (Silver)](tradeport.md): checks materials and gifts by whitelist preset. It previews read-only by default and never clicks Confirm; purchases with Silver require explicit opt-in and are guarded by the paid-currency red line, Silver reserve, stock and pending records. Offline tests only; not verified in the live game.
+- [Run Stats and command line](tasks.md#run-stats): read-only run summaries plus the latest 500 dungeon / room / income detail rows with CSV export; the command line supports `--check-config`, ephemeral budget overrides, windowless one-shot runs and schedule settings snapshots. Overrides never write back configuration or bypass authorization and the pending-charge ledger; see [Command line and butler options](configuration.md#cli).
 
 ## Development
 

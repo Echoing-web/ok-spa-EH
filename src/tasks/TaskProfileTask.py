@@ -49,6 +49,7 @@ def _store_config_values(config, values):
 class TaskProfileTask(ForegroundGuard, MyBaseTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.support_schedule_task = True
         self.name = "Task Profiles"
         self.description = "Experimental. Enter task names separated by commas. Check interrupted steps before skipping."
         self.icon = task_icon("profile")

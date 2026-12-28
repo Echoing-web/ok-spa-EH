@@ -455,3 +455,59 @@ class RunnerFailureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BountyScopeRunnerTests(unittest.TestCase):
+    def test_small_only_scope_is_passed_and_scope_stop_finishes_as_result(self):
+        from src.bounty.navigation import BountyScopeStop
+        from src.bounty.rules import SCOPE_SMALL_ONLY
+
+        class StopNavigator(FakeNavigator):
+            def __init__(self):
+                super().__init__(waits=[held_case()])
+                self.scopes = []
+
+            def choose(self, scope=None):
+                self.scopes.append(scope)
+                raise BountyScopeStop("没有识别到悬赏详情节点，已安全结束")
+
+        nav = StopNavigator()
+        runner = BountyRunner(
+            nav,
+            plan=BountyPlan(scope=SCOPE_SMALL_ONLY),
+            approach_factory=FakeApproach,
+            observation_driver_factory=FakeDialogueDriver,
+            combat_session_factory=FakeCombat,
+        )
+        result = runner.run()
+        self.assertIsInstance(result, BountyRunResult)
+        self.assertIn("没有识别到悬赏详情节点", result.reason)
+        self.assertEqual(nav.scopes, [SCOPE_SMALL_ONLY])
+        self.assertEqual(nav.calls[0], ("leave",))
+        self.assertEqual(nav.calls[-1], ("leave",))
+        self.assertIn("没有识别到悬赏详情节点，已安全结束", nav.said)
+
+    def test_default_all_scope_keeps_no_argument_choose_contract(self):
+        panel = TargetPanel("放贷者哈曼特", ready=True, locked=False, fight=True)
+        nav = FakeNavigator(
+            waits=[
+                empty_case(),
+                BountyObservation(page=Page.BOARD, words=(word("接取悬赏令", 1095, 712),)),
+                held_case(),
+                held_case(),
+                BountyObservation(page=Page.COMBAT),
+                success_result(),
+                BountyObservation(page=Page.CASE),
+            ],
+            panels=[panel],
+            observations=[held_case()],
+        )
+        runner = BountyRunner(
+            nav,
+            plan=BountyPlan(max_bounties=1),
+            approach_factory=FakeApproach,
+            combat_session_factory=FakeCombat,
+        )
+        result = runner.run()
+        self.assertEqual(result.completed, ("放贷者哈曼特",))
+        self.assertIn(("choose",), nav.calls)

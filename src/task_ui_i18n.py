@@ -63,6 +63,7 @@ _FIELD_ZH = {
     "Top": "上边界",
     "Bottom": "下边界",
     "Read Only (No Claim)": "只读预览（不领取）",
+    "Bounty Scope": "悬赏范围",
     "Accept One Extra Column": "接受多一栏收益",
     "Claim Rewards": "领取奖励",
     "Custom Codes": "补充兑换码",

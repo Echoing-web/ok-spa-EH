@@ -41,7 +41,9 @@ from src.game_close import (
     CLOSE_AFTER_DAILY_KEY, FORCE_CLOSE_AFTER_TIMEOUT_KEY, close_game_after_daily, close_message,
 )
 from src import gift_rules, training_options, training_queue
-from src.training import TrainingReport, TrainingRunner, training_report_text
+from src.training import (
+    TrainingReport, TrainingRunner, record_training_details, training_report_text,
+)
 from src.task_icons import task_icon
 from src.task_control import task_is_disabled
 from src.task_failure_diagnostics import _recently_captured_by_task
@@ -625,6 +627,7 @@ class AutoDailyTask(AutoEstateTask):
                 stabilizer_max=energy["stabilizer_max"],
             )
         report = runner.run()
+        record_training_details(self, report)
         if report.outcome in ("not_applicable", "skipped"):
             return report, None
         status = ("failed" if report.outcome == "failed"

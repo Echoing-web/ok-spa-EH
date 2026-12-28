@@ -469,6 +469,7 @@ class TrainingQueueRunner:
                 "rounds": item.rounds,
                 "confirmed_runs": int(part.confirmed_runs or 0),
                 "confirmed_points": int(part.confirmed_points or 0),
+                "seconds": getattr(part, "elapsed_seconds", None),
                 "outcome": part.outcome,
                 "reason": part.reason,
                 "returned_home": bool(part.returned_home),

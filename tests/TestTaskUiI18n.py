@@ -9,6 +9,7 @@ import src.task_ui_i18n as task_ui_i18n
 from src.task_ui_i18n import localize_task_text
 from src.axis.loop import AxisLoopTask
 from src.tasks.AutoBattleTask import AutoBattleTask
+from src.tasks.AutoBountyTask import AutoBountyTask
 from src.tasks.AutoCardGameTask import AutoCardGameTask
 from src.tasks.AutoCoffeeTask import AutoCoffeeTask
 from src.tasks.AutoCoffeeIdleTask import AutoCoffeeIdleTask
@@ -32,6 +33,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TASKS = (
     AxisLoopTask,
     AutoBattleTask,
+    AutoBountyTask,
     AutoCardGameTask,
     AutoCoffeeTask,
     AutoCoffeeIdleTask,
@@ -113,6 +115,10 @@ class TestTaskUiI18n(unittest.TestCase):
     def test_static_labels_and_dynamic_notifications(self):
         cases = {
             "Task Result": "任务结果",
+            "Bounty Scope": "悬赏范围",
+            "Small Only": "仅小悬赏",
+            "Bounty Scope must be All or Small Only.":
+                "悬赏范围必须是「全部」或「仅小悬赏」。",
             "Warning": "警告",
             "Error": "错误",
             "Log": "日志",
