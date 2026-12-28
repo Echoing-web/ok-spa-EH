@@ -34,6 +34,7 @@ TASK_ICON_KEYS = {
     "AutoInspectTask": "inspect",
     "AutoNewspaperTask": "newspaper",
     "AutoTradePortTask": "tradeport",
+    "GachaTask": "gacha",
 }
 
 

@@ -3332,34 +3332,26 @@ msgstr ""
 msgid "Auto Skill"
 msgstr "Auto Skill"
 
-
 msgid "Skill Key"
 msgstr "Skill Key"
-
 
 msgid "Skill Hold (s)"
 msgstr "Skill Hold (s)"
 
-
 msgid "Skill Cooldown (s)"
 msgstr "Skill Cooldown (s)"
-
 
 msgid "Auto Ultimate"
 msgstr "Auto Ultimate"
 
-
 msgid "Ultimate Key"
 msgstr "Ultimate Key"
-
 
 msgid "Ultimate Hold (s)"
 msgstr "Ultimate Hold (s)"
 
-
 msgid "Ultimate Cooldown (s)"
 msgstr "Ultimate Cooldown (s)"
-
 
 msgid ""
 "Press Skill Key when the E skill icon is confirmed ready for two fresh "
@@ -3369,21 +3361,17 @@ msgstr ""
 "Press Skill Key when the E skill icon is confirmed ready for two fresh "
 "combat frames and has been dark again since the last press. Off: use the "
 "skill yourself."
-
 
 msgid "Key to press when the E skill icon is ready (default: e)."
 msgstr "Key to press when the E skill icon is ready (default: e)."
 
-
 msgid "How long to hold the skill key down, in seconds (0-1; default 0.05)."
 msgstr "How long to hold the skill key down, in seconds (0-1; default 0.05)."
 
-
 msgid ""
 "Minimum seconds between two automatic E skill presses (0-10; default 0.45)."
 msgstr ""
 "Minimum seconds between two automatic E skill presses (0-10; default 0.45)."
-
 
 msgid ""
 "Press Ultimate Key when the Q ultimate icon is confirmed ready for two fresh"
@@ -3393,17 +3381,14 @@ msgstr ""
 "Press Ultimate Key when the Q ultimate icon is confirmed ready for two fresh"
 " combat frames and has reset since the last press. Off: use the ultimate "
 "yourself."
-
 
 msgid "Key to press when the Q ultimate icon is ready (default: q)."
 msgstr "Key to press when the Q ultimate icon is ready (default: q)."
 
-
 msgid ""
 "How long to hold the ultimate key down, in seconds (0-1; default 0.05)."
 msgstr ""
 "How long to hold the ultimate key down, in seconds (0-1; default 0.05)."
-
 
 msgid ""
 "Minimum seconds between two automatic Q ultimate presses (0-10; default "
@@ -3411,7 +3396,6 @@ msgid ""
 msgstr ""
 "Minimum seconds between two automatic Q ultimate presses (0-10; default "
 "0.45)."
-
 
 msgid ""
 "For in-game simplified combat with offensive assistance enabled: when the "
@@ -3435,7 +3419,6 @@ msgstr ""
 "two consecutive frames; the held attack is chained back afterwards. Turn "
 "Auto Resolve, Auto Dodge, Auto Skill or Auto Ultimate off to handle that "
 "input yourself."
-
 
 msgid ""
 "Automatically select and clear a training dungeon and claim its rewards. "
@@ -3484,7 +3467,6 @@ msgstr ""
 "experimental CursorSyncBackground backend for background clicks. Simplified "
 "Chinese UI and 16:9 only."
 
-
 msgid ""
 "Choose the dungeon to clear automatically in this category. The task selects"
 " this card in the game's training list and takes the highest unlocked "
@@ -3506,7 +3488,6 @@ msgstr ""
 "team, and stop when this week's reward count is used up. It never buys "
 "stamina or changes your team."
 
-
 msgid ""
 "Auto and 2x claim the doubled reward whenever the current stamina and "
 "remaining budget can pay 60; when only 30 can be paid they automatically "
@@ -3517,7 +3498,6 @@ msgstr ""
 "remaining budget can pay 60; when only 30 can be paid they automatically "
 "fall back to a single claim. Explicit 1x always claims 30. Weekly 重案回顾 "
 "dungeons always claim the single 60-stamina reward."
-
 
 msgid ""
 "Explicitly allow consuming stabilizer bottles when the current stamina "
@@ -3531,7 +3511,6 @@ msgstr ""
 "authorization no item is opened or used. Each use is verified by its bottle-"
 "count and stamina receipt and stops without retrying if the outcome is "
 "uncertain. The training queue never uses stabilizers."
-
 
 msgid ""
 "Maximum stabilizer bottles this run may consume (0-10); 0 disables use even "
@@ -4613,3 +4592,53 @@ msgstr ""
 msgid "Check and claim ordinary income, verify the receipt, then return home."
 msgstr ""
 "Check and claim ordinary income, verify the receipt, then return home."
+
+msgid "Import Gacha Records"
+msgstr "Import Gacha Records"
+
+msgid ""
+"Opens the in-game Break Records page, selects each banner, reads records "
+"page by page and merges them into the local Gacha Analysis account records. "
+"It never pulls, spends currency or clicks purchase/confirm buttons. Rows "
+"that cannot be read completely are kept and marked as incomplete for the "
+"next import to finish. Requires the foreground game window, Simplified "
+"Chinese UI and a 16:9 client; an unrecognized page or focus loss stops input"
+" immediately."
+msgstr ""
+"Opens the in-game Break Records page, selects each banner, reads records "
+"page by page and merges them into the local Gacha Analysis account records. "
+"It never pulls, spends currency or clicks purchase/confirm buttons. Rows "
+"that cannot be read completely are kept and marked as incomplete for the "
+"next import to finish. Requires the foreground game window, Simplified "
+"Chinese UI and a 16:9 client; an unrecognized page or focus loss stops input"
+" immediately."
+
+msgid "Page Timeout (s)"
+msgstr "Page Timeout (s)"
+
+msgid "Page Interval (s)"
+msgstr "Page Interval (s)"
+
+msgid "Max Pages per Pool"
+msgstr "Max Pages per Pool"
+
+msgid "Minimum OCR confidence (0.5-1.0) for Break Records text."
+msgstr "Minimum OCR confidence (0.5-1.0) for Break Records text."
+
+msgid "Seconds allowed for opening the in-game Break Records page."
+msgstr "Seconds allowed for opening the in-game Break Records page."
+
+msgid "Seconds allowed for one record page or page turn to become readable."
+msgstr "Seconds allowed for one record page or page turn to become readable."
+
+msgid "Minimum delay between page turns; raise it if the game reports busy."
+msgstr "Minimum delay between page turns; raise it if the game reports busy."
+
+msgid "Safety cap on pages read for one banner."
+msgstr "Safety cap on pages read for one banner."
+
+msgid "Max Pages per Pool must be a whole number."
+msgstr "Max Pages per Pool must be a whole number."
+
+msgid "Max Pages per Pool must be a number between {low} and {high}."
+msgstr "Max Pages per Pool must be a number between {low} and {high}."

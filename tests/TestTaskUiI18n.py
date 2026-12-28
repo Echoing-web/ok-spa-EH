@@ -22,6 +22,7 @@ from src.tasks.AutoTradePortTask import AutoTradePortTask
 from src.tasks.AutoTrainingTask import AutoTrainingTask
 from src.tasks.TaskProfileTask import TaskProfileTask
 from src.tasks.DailyAssistanceTask import DailyAssistanceTask
+from src.tasks.GachaTask import GachaTask
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,6 +42,7 @@ TASKS = (
     AutoTrainingTask,
     TaskProfileTask,
     DailyAssistanceTask,
+    GachaTask,
 )
 
 

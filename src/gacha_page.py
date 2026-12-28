@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import unicodedata
 from collections.abc import Callable
 from dataclasses import is_dataclass
@@ -40,7 +41,11 @@ from src.gacha_history_ui import (
     ElidedLabel,
     GachaHistoryView,
 )
+from src.gacha_import import (
+    GachaImportResult, POOL_NAMES as _IMPORT_POOL_NAMES, run_game_import,
+)
 from src.gacha_odds_ui import GachaOddsPanel
+from src.gacha_poster import GachaImageError, render_summary_image, save_summary_image
 from src.gacha_preferences import GachaPreferences
 from src.gacha_visuals import (
     GachaEmptyState, GachaEventRow, GachaIconTile, GachaMetricCard,
@@ -335,6 +340,59 @@ class _SyncWorker(QThread):
             if not self.isInterruptionRequested():
                 self.completed.emit(result)
 
+
+
+class _GameImportWorker(QThread):
+    progress = Signal(str)
+    completed = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, store, importer=None):
+        super().__init__()
+        self.store = store
+        self.importer = importer or run_game_import
+        self.stop_event = threading.Event()
+
+    def run(self):  # noqa: D401 - QThread entry point
+        def report(pool_id, page, count):
+            name = _IMPORT_POOL_NAMES.get(str(pool_id), str(pool_id))
+            self.progress.emit(_tr(
+                "正在读取{pool} · 第 {page} 页 · 已读 {count} 条",
+                "Reading {pool} · page {page} · {count} read",
+            ).format(pool=name, page=int(page), count=int(count)))
+
+        try:
+            result = self.importer(self.store, report, self.stop_event)
+        except TypeError:
+            # Injected test importers may accept only the store and progress.
+            try:
+                result = self.importer(self.store, progress=report, stop=self.stop_event)
+            except Exception:
+                if self.stop_event.is_set() or self.isInterruptionRequested():
+                    return
+                self.failed.emit(_tr(
+                    "游戏内导入发生意外错误，本机已有记录未改动。",
+                    "Unexpected in-game import error. Existing local records were left unchanged.",
+                ))
+                return
+        except Exception:
+            if self.stop_event.is_set() or self.isInterruptionRequested():
+                return
+            self.failed.emit(_tr(
+                "游戏内导入发生意外错误，本机已有记录未改动。",
+                "Unexpected in-game import error. Existing local records were left unchanged.",
+            ))
+            return
+        if isinstance(result, dict):
+            result = GachaImportResult(**{
+                key: result[key] for key in GachaImportResult.__dataclass_fields__ if key in result
+            })
+        if not self.stop_event.is_set() and not self.isInterruptionRequested():
+            self.completed.emit(result)
+
+    def cancel(self):
+        self.stop_event.set()
+        self.requestInterruption()
 
 
 class LatestDrawChip(QFrame):
@@ -1026,12 +1084,13 @@ class GachaPage(CustomTab):
         return _tr("抽卡分析", "Gacha Analysis")
 
     def __init__(self, store: GachaStore | None = None, *, settings=None, preferences=None,
-                 art_bridge=None):
+                 art_bridge=None, game_importer=None):
         super().__init__()
         self.store = store if store is not None else GachaStore()
         self.preferences = preferences if preferences is not None else GachaPreferences()
         self.settings = settings if settings is not None else QSettings("ok-spa", "gacha")
         self.art_bridge = art_bridge
+        self._game_importer = game_importer
         if self.art_bridge is None:
             try:
                 self.art_bridge = GachaArtBridge(None, self, online=bool(self.preferences.art_network))
@@ -1041,8 +1100,12 @@ class GachaPage(CustomTab):
         self._loaded = False
         self._sync_worker: _SyncWorker | None = None
         self._sync_cancelled = False
+        self._game_worker: _GameImportWorker | None = None
+        self._game_import_cancelled = False
+        self._game_import_finished_with_result = False
         self._summary: dict = gacha_analysis.summarise([])
         self._records: list[dict] = []
+        self._partial: dict = {}
         self._all_cards: list[gi.SilverCard] = []
         self._cards: list[gi.SilverCard] = []
         self._card_by_name: dict[str, gi.SilverCard] = {}
@@ -1110,6 +1173,24 @@ class GachaPage(CustomTab):
         # sync/import/removal and by tests.
         self.refresh_button.clicked.connect(self.start_sync)
         bar.addWidget(self.refresh_button)
+        self.game_import_button = QToolButton(controls)
+        self.game_import_button.setObjectName("gachaGameImport")
+        self.game_import_button.setText(_tr("一键导入", "One-click import"))
+        self.game_import_button.setToolTip(_tr(
+            "打开游戏内「破幕记录」逐页读取并合并到本机；不抽卡、不消耗资源",
+            "Open in-game Break Records, read page by page and merge into local records; no pulls or spending",
+        ))
+        self.game_import_button.clicked.connect(self.start_game_import)
+        bar.addWidget(self.game_import_button)
+        self.save_image_button = QToolButton(controls)
+        self.save_image_button.setObjectName("gachaSaveImage")
+        self.save_image_button.setText(_tr("保存图片", "Save image"))
+        self.save_image_button.setToolTip(_tr(
+            "将当前统计与卡池卡片保存为 PNG 图片（不含 UID 与本机路径）",
+            "Save current statistics and pool cards as a PNG image (no UID or local paths)",
+        ))
+        self.save_image_button.clicked.connect(self.save_image_prompt)
+        bar.addWidget(self.save_image_button)
         self.settings_button = QToolButton(controls)
         self.settings_button.setObjectName("gachaSettings")
         # Let Qt draw the InstantPopup indicator: appending a "▾" glyph as well
@@ -1132,6 +1213,15 @@ class GachaPage(CustomTab):
         self.reduced_motion_action.toggled.connect(self._set_reduced_motion)
         menu.addAction(self.reduced_motion_action)
         menu.addSeparator()
+        self.save_image_action = QAction(_tr("保存图片…", "Save image…"), menu)
+        self.save_image_action.setObjectName("gachaSaveImageAction")
+        self.save_image_action.triggered.connect(self.save_image_prompt)
+        menu.addAction(self.save_image_action)
+        self.import_game_action = QAction(
+            _tr("从游戏内「破幕记录」导入…", "Import from in-game Break Records…"), menu)
+        self.import_game_action.setObjectName("gachaGameImportAction")
+        self.import_game_action.triggered.connect(self.start_game_import)
+        menu.addAction(self.import_game_action)
         self.import_action = QAction(_tr("导入 JSON…", "Import JSON…"), menu)
         self.import_action.setObjectName("gachaImportAction")
         self.import_action.triggered.connect(self.import_records)
@@ -1151,8 +1241,9 @@ class GachaPage(CustomTab):
 
         self.status = Label(
             _tr(
-                "尚未读取本机记录。可同步官方记录，或导入 NekoGame / UIGF 风格的 JSON。",
-                "No local records loaded yet. Sync official records or import NekoGame / UIGF-style JSON.",
+                "尚未读取本机记录。可点击「一键导入」读取游戏内破幕记录，或同步官方记录 / 导入 JSON。",
+                "No local records loaded yet. Use One-click import for in-game Break Records, "
+                "sync official records, or import JSON.",
             ),
             "secondary", self.content, word_wrap=True,
         )
@@ -1533,6 +1624,12 @@ class GachaPage(CustomTab):
                 card, selected=name == self._selected_pool, expanded=name == self._expanded_pool,
                 bridge=self.art_bridge, parent=self.pool_card)
             widget.clicked.connect(self._select_pool)
+            if str(getattr(card, "pool_id", "")) in (self._partial or {}):
+                gap = (self._partial.get(str(card.pool_id)) or {}).get("gap", {})
+                widget.setToolTip(_tr(
+                    "没读全：停在第 {page}/{total} 页，已暂存读到的记录，下次导入会补全",
+                    "Incomplete: stopped on page {page}/{total}; read rows are staged for the next import",
+                ).format(page=int(gap.get("page") or 1), total=int(gap.get("total") or 0)))
             self._pool_cards.append(widget)
         self.pool_card.setVisible(bool(cards))
         self.pools_header.setVisible(bool(cards))
@@ -2093,6 +2190,7 @@ class GachaPage(CustomTab):
             button.setStyleSheet(tab_style)
         for button in (self.history_five_button, self.history_all_button, self.history_zoom_button):
             button.setStyleSheet(tab_style)
+        # Keep the top-bar tool buttons on the same paper palette.
         self.history_title.setStyleSheet(
             f"color: {secondary}; font-size: 12px; font-weight: 600; background: transparent;")
         self.history_view.set_surface_palette(theme.palette(), overlay=overlay)
@@ -2108,8 +2206,12 @@ class GachaPage(CustomTab):
             f" QToolButton:focus {{ border: 1px solid {palette['violet']}; }}"
             " QToolButton::menu-indicator { subcontrol-position: right center; right: 5px; }"
         )
-        for button in (self.refresh_button, self.settings_button):
-            button.setStyleSheet(style)
+        for button in (
+            self.refresh_button, self.settings_button,
+            getattr(self, "game_import_button", None), getattr(self, "save_image_button", None),
+        ):
+            if button is not None:
+                button.setStyleSheet(style)
 
     def _style_page_surface(self) -> None:
         """Give the page one coherent paper / ink / indigo stationery scheme."""
@@ -2158,6 +2260,13 @@ class GachaPage(CustomTab):
         compact = width < 720
         self.overview.set_compact(compact)
         self.range_bar.set_compact(compact)
+        # Narrow windows keep the top bar within the viewport; import/save
+        # remain available from the Display settings menu.
+        show_toolbar_actions = width >= 1080
+        for name in ("game_import_button", "save_image_button"):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setVisible(show_toolbar_actions)
         if hasattr(self, "content"):
             self.content.layout().invalidate()
             self.content.updateGeometry()
@@ -2186,10 +2295,15 @@ class GachaPage(CustomTab):
             self._expanded_pool = None
             self._last_rendered_uid = uid
         records: list[dict] = []
+        partial: dict = {}
         error = ""
         if uid:
             try:
-                records = self.store.load(uid)
+                loader = getattr(self.store, "load_with_partial", None)
+                if callable(loader):
+                    records, partial = loader(uid)
+                else:
+                    records = self.store.load(uid)
             except GachaStoreError as exc:
                 error = str(exc)
         if error:
@@ -2197,21 +2311,46 @@ class GachaPage(CustomTab):
             self._loaded = True
             self.status.setText(error)
             return
+        self._partial = partial if isinstance(partial, dict) else {}
         self._records = list(records or [])
         self._render(gacha_analysis.summarise(records))
         self._loaded = True
         if not uid:
             self.status.setText(_tr(
-                "暂无本机记录。点击「同步官方记录」或「导入 JSON」开始。",
-                "No local records yet. Use Sync official records or Import JSON.",
+                "暂无本机记录。点击「一键导入」读取游戏内破幕记录，或「刷新数据」同步官方记录 / 「导入 JSON」。",
+                "No local records yet. Use One-click import for in-game Break Records, Refresh to sync, or Import JSON.",
             ))
-        elif not records:
+        elif not records and not self._partial:
             self.status.setText(_tr(
-                "这个账号还没有本机记录。同步官方记录或导入 JSON 后会在此分析。",
-                "No local records for this account yet. Sync or import JSON to analyse them here.",
+                "这个账号还没有本机记录。点击「一键导入」或同步官方记录后会在此分析。",
+                "No local records for this account yet. Use One-click import or sync to analyse them here.",
             ))
         else:
-            self.status.setText(_tr("已读取 {n} 条本机记录。", "{n} local record(s) loaded.").format(n=len(records)))
+            text = _tr("已读取 {n} 条本机记录。", "{n} local record(s) loaded.").format(n=len(records))
+            marker = self._partial_marker()
+            if marker:
+                text += " " + marker
+            self.status.setText(text)
+
+    def _partial_marker(self) -> str:
+        if not self._partial:
+            return ""
+        parts = []
+        for pool_id, entry in self._partial.items():
+            name = _IMPORT_POOL_NAMES.get(str(pool_id), str(pool_id))
+            gap = entry.get("gap", {}) if isinstance(entry, dict) else {}
+            if gap:
+                parts.append(_tr(
+                    "{pool}（第 {page}/{total} 页）",
+                    "{pool} (page {page}/{total})",
+                ).format(pool=name, page=int(gap.get("page") or 1),
+                         total=int(gap.get("total") or 0)))
+            else:
+                parts.append(name)
+        return _tr(
+            "没读全：{pools}（已暂存，下次导入会补全）。",
+            "Incomplete: {pools} (kept locally; the next import will finish them).",
+        ).format(pools="、".join(parts))
 
     def _render(self, summary: dict) -> None:
         self.error_state.hide()
@@ -2224,19 +2363,28 @@ class GachaPage(CustomTab):
         self._apply_range()
 
     def _refresh_control_states(self) -> None:
-        busy = self._sync_worker is not None
+        busy = self._sync_worker is not None or self._game_worker is not None
         for action, enabled in (
             (self.import_action, not busy),
+            (getattr(self, "import_game_action", None), not busy),
             (self.export_action, self._has_exportable and not busy),
+            (getattr(self, "save_image_action", None), self._has_exportable and not busy),
             (self.remove_action, bool(self.current_uid()) and not busy),
             (self.hide_pools_action, bool(self._all_cards) and not busy),
         ):
-            action.setEnabled(enabled)
+            if action is not None:
+                action.setEnabled(enabled)
+        for button, enabled in (
+            (getattr(self, "save_image_button", None), self._has_exportable and not busy),
+        ):
+            if button is not None:
+                button.setEnabled(enabled)
 
     def _render_read_error(self) -> None:
         """Show a dedicated error state instead of misreporting an empty account."""
         self._summary = gacha_analysis.summarise([])
         self._records = []
+        self._partial = {}
         self._all_cards = []
         self._cards = []
         self._card_by_name = {}
@@ -2256,7 +2404,10 @@ class GachaPage(CustomTab):
         for widget in self._data_widgets:
             widget.hide()
         self.import_action.setEnabled(self._sync_worker is None)
+        self.import_game_action.setEnabled(self._sync_worker is None)
         self.export_action.setEnabled(False)
+        self.save_image_action.setEnabled(False)
+        self.save_image_button.setEnabled(False)
         self.remove_action.setEnabled(bool(self.current_uid()) and self._sync_worker is None)
         self.hide_pools_action.setEnabled(False)
 
@@ -2286,8 +2437,12 @@ class GachaPage(CustomTab):
         self.refresh_button.setText(
             _tr("取消同步", "Cancel sync") if busy else _tr("刷新数据", "Refresh")
         )
+        self.game_import_button.setEnabled(not busy)
+        self.import_game_action.setEnabled(not busy)
         self.import_action.setEnabled(not busy)
         self.export_action.setEnabled(not busy and self._has_exportable)
+        self.save_image_action.setEnabled(not busy and self._has_exportable)
+        self.save_image_button.setEnabled(not busy and self._has_exportable)
         self.remove_action.setEnabled(not busy and bool(self.current_uid()))
         self.hide_pools_action.setEnabled(not busy and bool(self._all_cards))
 
@@ -2356,6 +2511,93 @@ class GachaPage(CustomTab):
         if cancelled:
             self.status.setText(_tr("同步已取消，本机记录未改动。", "Sync cancelled; local records were unchanged."))
 
+    # -- in-game page-by-page import -----------------------------------------
+    def _set_game_import_controls(self, busy: bool) -> None:
+        self.account_box.setEnabled(not busy)
+        self.refresh_button.setEnabled(not busy)
+        self.game_import_button.setEnabled(True)
+        self.game_import_button.setText(
+            _tr("取消导入", "Cancel import") if busy else _tr("一键导入", "One-click import")
+        )
+        self.import_game_action.setEnabled(not busy)
+        self.import_action.setEnabled(not busy)
+        self.export_action.setEnabled(not busy and self._has_exportable)
+        self.save_image_action.setEnabled(not busy and self._has_exportable)
+        self.save_image_button.setEnabled(not busy and self._has_exportable)
+        self.remove_action.setEnabled(not busy and bool(self.current_uid()))
+        self.hide_pools_action.setEnabled(not busy and bool(self._all_cards))
+
+    def start_game_import(self):
+        if self._game_worker is not None:
+            self.cancel_game_import()
+            return self._game_worker
+        if self._sync_worker is not None:
+            return None
+        worker = _GameImportWorker(self.store, self._game_importer)
+        worker.progress.connect(self.status.setText)
+        worker.completed.connect(self._on_game_import_completed)
+        worker.failed.connect(self._on_game_import_failed)
+        worker.finished.connect(self._on_game_import_finished)
+        self._game_worker = worker
+        self._game_import_cancelled = False
+        self._game_import_finished_with_result = False
+        self._set_game_import_controls(True)
+        self.status.setText(_tr(
+            "正在打开游戏内「破幕记录」…", "Opening in-game Break Records…",
+        ))
+        worker.start()
+        return worker
+
+    def cancel_game_import(self) -> bool:
+        worker = self._game_worker
+        if worker is None or not worker.isRunning():
+            return False
+        if not worker.stop_event.is_set():
+            worker.cancel()
+            self._game_import_cancelled = True
+            self.status.setText(_tr(
+                "正在取消导入，已读到的内容会保留…",
+                "Cancelling import; content read so far is kept…",
+            ))
+        return True
+
+    def _on_game_import_completed(self, result) -> None:
+        self._game_import_finished_with_result = True
+        uid = str(getattr(result, "uid", "") or "")
+        if uid:
+            self._refresh_accounts(uid)
+            self.refresh()
+        message = str(getattr(result, "message", "") or "")
+        status = str(getattr(result, "status", "") or "")
+        partial = getattr(result, "partial", None) or {}
+        if status == "partial" or partial:
+            marker = self._partial_marker()
+            if marker and marker not in message:
+                message = f"{message} {marker}".strip()
+            if "没读全" not in message:
+                message = (message + " " + _tr("有卡池没读全，下次导入会补全。", "Some pools are incomplete; the next import will finish them.")).strip()
+        if not message:
+            message = _tr("游戏内导入已结束。", "In-game import finished.")
+        self.status.setText(message)
+
+    def _on_game_import_failed(self, message: str) -> None:
+        self._game_import_finished_with_result = True
+        self.status.setText(_tr("游戏内导入失败：", "In-game import failed: ") + str(message))
+
+    def _on_game_import_finished(self) -> None:
+        worker = self._game_worker
+        cancelled = self._game_import_cancelled
+        had_result = self._game_import_finished_with_result
+        self._game_import_cancelled = False
+        self._game_worker = None
+        if worker is not None:
+            worker.deleteLater()
+        self._set_game_import_controls(False)
+        if cancelled and not had_result:
+            self.status.setText(_tr(
+                "已取消导入，已读到的内容会保留。", "Import cancelled; content read so far is kept.",
+            ))
+
     def shutdown(self) -> None:
         """Stop sync and pending motion before the page or application is destroyed."""
         self._clear_pool_motion()
@@ -2365,6 +2607,11 @@ class GachaPage(CustomTab):
             self._sync_cancelled = True
             # Network calls have a bounded timeout and check the flag after returning.
             worker.wait()
+        game_worker = self._game_worker
+        if game_worker is not None and game_worker.isRunning():
+            game_worker.cancel()
+            self._game_import_cancelled = True
+            game_worker.wait(3000)
         bridge = self.art_bridge
         if bridge is not None and hasattr(bridge, "close"):
             bridge.close()
@@ -2430,6 +2677,54 @@ class GachaPage(CustomTab):
             return None
         self.status.setText(_tr("已导出 {name}", "Exported {name}").format(name=Path(target).name))
         return target
+
+    def render_image(self, *, dark: bool | None = None):
+        """Render current statistics and pool cards to an offscreen QImage."""
+        if not self._records:
+            return None
+        return render_summary_image(
+            self._summary, dark=theme.is_dark() if dark is None else bool(dark),
+            partial=self._partial,
+        )
+
+    def save_image(self, target=None):
+        """Save the summary poster as PNG without UID or local paths."""
+        if not self._records:
+            self.status.setText(_tr(
+                "还没有可保存的抽卡记录。", "No gacha records to save yet.",
+            ))
+            return None
+        if target is None:
+            return self.save_image_prompt()
+        path = Path(target)
+        try:
+            saved = save_summary_image(
+                self._summary, path, dark=theme.is_dark(), partial=self._partial,
+            )
+        except (GachaImageError, OSError) as exc:
+            self.status.setText(_tr("保存图片失败：", "Save image failed: ") + str(exc))
+            return None
+        self.status.setText(
+            _tr("已保存图片：{name}", "Image saved: {name}").format(name=Path(saved).name)
+        )
+        return saved
+
+    def save_image_prompt(self):
+        if not self._records:
+            self.status.setText(_tr(
+                "还没有可保存的抽卡记录。", "No gacha records to save yet.",
+            ))
+            return None
+        documents = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        folder = Path(documents) if documents else Path.home()
+        path, _ = QFileDialog.getSaveFileName(
+            self, _tr("保存抽卡图片", "Save gacha image"),
+            str(folder / "gacha_summary.png"),
+            _tr("PNG 图片 (*.png)", "PNG image (*.png)"),
+        )
+        if not path:
+            return None
+        return self.save_image(path)
 
     def remove_records(self):
         uid = self.current_uid()

@@ -28,6 +28,7 @@ from src.combat_input import (
 from src.diagnostic_log import record_diagnostic
 from src.held_inputs import register_pause_listener
 from src.runtime_clock import active_monotonic
+from src.sound_observer import mark_active_prompt
 from src.task_diagnostics import describe_box, record_poll
 from src.tasks.GameTriggerTask import GameTriggerTask
 from src.tasks.fresh_frame import FreshFrameMixin
@@ -979,6 +980,9 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                 f"Prompt icon detected: kind={kind} conf={match.confidence:.2f} "
                 f"at ({match.x}, {match.y}) size={match.width}x{match.height}"
             )
+            # Observation-only sample mark; never raises, sends no input and
+            # does not change the prompt response decision below.
+            mark_active_prompt(kind)
             return kind, match, threshold, region
         return None
 

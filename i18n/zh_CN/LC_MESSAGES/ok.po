@@ -3904,3 +3904,48 @@ msgstr "已停用的合并活动开关的旧版兼容收纳键。仅在迁移时
 
 msgid "Check and claim ordinary income, verify the receipt, then return home."
 msgstr "核对并领取普通收益，确认收款后返回主界面。"
+
+msgid "Import Gacha Records"
+msgstr "导入抽卡记录"
+
+msgid ""
+"Opens the in-game Break Records page, selects each banner, reads records "
+"page by page and merges them into the local Gacha Analysis account records. "
+"It never pulls, spends currency or clicks purchase/confirm buttons. Rows "
+"that cannot be read completely are kept and marked as incomplete for the "
+"next import to finish. Requires the foreground game window, Simplified "
+"Chinese UI and a 16:9 client; an unrecognized page or focus loss stops input"
+" immediately."
+msgstr ""
+"打开游戏内「破幕记录」，逐个选择卡池、逐页读取记录并合并到本机「抽卡分析」的账号记录中。不会抽卡、消耗货币或点击购买/确认按钮。没能读全的行会先保留并标注「没读全」，下次导入继续补全。需要前台游戏窗口、简体中文界面和"
+" 16:9 客户端；遇到无法识别的画面或失焦时立即停止输入。"
+
+msgid "Page Timeout (s)"
+msgstr "每页超时（秒）"
+
+msgid "Page Interval (s)"
+msgstr "翻页间隔（秒）"
+
+msgid "Max Pages per Pool"
+msgstr "每个卡池最多页数"
+
+msgid "Minimum OCR confidence (0.5-1.0) for Break Records text."
+msgstr "识别破幕记录文字所需的最低 OCR 置信度（0.5-1.0）。"
+
+msgid "Seconds allowed for opening the in-game Break Records page."
+msgstr "打开游戏内「破幕记录」页面允许的秒数。"
+
+msgid "Seconds allowed for one record page or page turn to become readable."
+msgstr "一页记录或一次翻页变为可读允许的秒数。"
+
+msgid "Minimum delay between page turns; raise it if the game reports busy."
+msgstr "两次翻页之间的最短间隔秒数；游戏提示「网络繁忙」时可调大。"
+
+msgid "Safety cap on pages read for one banner."
+msgstr "单个卡池最多读取的页数上限。"
+
+msgid "Max Pages per Pool must be a whole number."
+msgstr "每个卡池最多页数必须是整数。"
+
+msgid "Max Pages per Pool must be a number between {low} and {high}."
+msgstr "每个卡池最多页数必须是 {low} 到 {high} 之间的数字。"

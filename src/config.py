@@ -140,6 +140,7 @@ config = {
         ['src.daily_tasks_page', 'DailyTasksPage'],
         ['src.run_stats_page', 'RunStatsPage'],
         ['src.gacha_page', 'GachaPage'],
+        ['src.sound_page', 'SoundPage'],
         ['src.accounts_page', 'AccountsPage'],
         ['src.keybindings_page', 'KeybindingsPage'],
         ['src.axis.page', 'AxisPage'],
@@ -161,6 +162,7 @@ config = {
         ['src.tasks.AutoInspectTask', 'AutoInspectTask'],
         ['src.tasks.AutoNewspaperTask', 'AutoNewspaperTask'],
         ['src.tasks.AutoTradePortTask', 'AutoTradePortTask'],
+        ['src.tasks.GachaTask', 'GachaTask'],  # 隐藏任务：仅由「抽卡分析」页的游戏内逐页导入启动
     ],
     'trigger_tasks': [
         ['src.tasks.AutoLoginTask', 'AutoLoginTask'],  # 触发任务：识别到登录界面时点击屏幕进入游戏
