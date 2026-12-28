@@ -13,8 +13,9 @@ from src.daily_rewards import RewardsError, TaskRewardsSession
 from src.manual_flow import ManualFlowRunner
 from src.newspaper import NewspaperRunner
 from src.newspaper_rules import (
-    CANDIDATE_CARD, CLOSE_X, DROP_SLOTS, MENU_NEXT_PAGE, OVERLAY_DISMISS,
-    classify_rows, normalize_strategy, slot_sequence,
+    CANDIDATE_CARD, CandidateCard, CLOSE_X, DROP_SLOTS, MENU_NEXT_PAGE,
+    OVERLAY_DISMISS, classify_rows, normalize_strategy, parse_candidates,
+    plan_drag, slot_sequence,
 )
 from src.pending_charges import PendingChargeLedger
 from src.tasks.AutoNewspaperTask import AutoNewspaperTask
@@ -77,7 +78,7 @@ class NewspaperDriver:
     """A deterministic page-state machine and OCR reader for runner tests."""
 
     def __init__(self, initial="world", *, fail_after_slots=None,
-                 no_publish_receipt=False):
+                 no_publish_receipt=False, candidates=()):
         self.state = initial
         self.frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         self.clock = FakeClock()
@@ -88,6 +89,7 @@ class NewspaperDriver:
         self.slot = 0
         self.fail_after_slots = fail_after_slots
         self.no_publish_receipt = no_publish_receipt
+        self.candidates = tuple(candidates)
 
     def _point(self):
         return {
@@ -105,6 +107,7 @@ class NewspaperDriver:
             confirm_point=(754, 428) if modal else None,
             cancel_point=(524, 428) if modal else None,
             texts=(self.state,),
+            candidates=self.candidates if self.state == "ready" else (),
         )
 
     def swipe_relative(self, from_x, from_y, to_x, to_y, duration=0.5, settle_time=0):
@@ -220,6 +223,72 @@ class TestNewspaperRules(unittest.TestCase):
         ])
         self.assertEqual(both.state, "publish_ready")
 
+    def test_strategy_selection_differs_and_falls_back_with_basis(self):
+        cards = (
+            CandidateCard("普通讯息", point=CANDIDATE_CARD, score=1),
+            CandidateCard("高协同讯息", point=None, score=5),
+        )
+        quick = plan_drag("quick_fill", candidates=cards, slot_index=0)
+        self.assertEqual(quick.action, "drag")
+        self.assertEqual(quick.source, "quick_fill")
+        self.assertEqual(quick.origin, CANDIDATE_CARD)
+        self.assertEqual(quick.selected_score, None)
+        self.assertEqual(quick.slot, DROP_SLOTS[0])
+
+        # Auto Synergy sees an explicit higher score on an uncalibrated
+        # lower card and refuses to guess its drag origin.
+        blocked = plan_drag("auto_synergy", candidates=cards, slot_index=0)
+        self.assertEqual(blocked.action, "block")
+        self.assertEqual(blocked.source, "auto_synergy_uncalibrated")
+        self.assertIsNone(blocked.origin)
+        self.assertEqual(blocked.selected_score, 5)
+
+        # With calibrated origins, Auto Synergy picks the higher score while
+        # Quick Fill still drags the top candidate.
+        calibrated = (
+            CandidateCard("普通讯息", point=(1110, 145), score=1),
+            CandidateCard("高协同讯息", point=(1110, 300), score=5),
+        )
+        auto = plan_drag("auto_synergy", candidates=calibrated, slot_index=1)
+        self.assertEqual(auto.action, "drag")
+        self.assertEqual(auto.source, "auto_synergy")
+        self.assertEqual(auto.origin, (1110, 300))
+        self.assertEqual(auto.selected_score, 5)
+        self.assertEqual(auto.slot, DROP_SLOTS[1])
+        self.assertIn("高协同讯息", auto.reason)
+        quick_calibrated = plan_drag(
+            "quick_fill", candidates=calibrated, slot_index=1)
+        self.assertEqual(quick_calibrated.source, "quick_fill")
+        self.assertEqual(quick_calibrated.origin, CANDIDATE_CARD)
+
+        # No explicit distinct scores: automatic fallback to the verified
+        # four-slot top-candidate sequence, with the reason recorded.
+        fallback = plan_drag(
+            "auto_synergy",
+            candidates=(CandidateCard("普通讯息", point=CANDIDATE_CARD),),
+            slot_index=2,
+        )
+        self.assertEqual(fallback.action, "drag")
+        self.assertTrue(fallback.fallback)
+        self.assertEqual(fallback.origin, CANDIDATE_CARD)
+        self.assertEqual(fallback.slot, DROP_SLOTS[2])
+        self.assertIn("回退已验证", fallback.reason)
+        self.assertIn("依据", fallback.reason)
+
+        # Parser retains explicit synergy markers and only marks the top row
+        # with the calibrated drag origin.
+        parsed = parse_candidates([
+            ("待选讯息", 1020, 50),
+            ("普通讯息 协同+2", 1080, 120),
+            ("高协同讯息 协同：7", 1080, 220),
+            ("暂无讯息", 1120, 400),
+        ])
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0].point, CANDIDATE_CARD)
+        self.assertEqual(parsed[0].score, 2)
+        self.assertIsNone(parsed[1].point)
+        self.assertEqual(parsed[1].score, 7)
+
     def test_modals_overlay_published_and_menu_states(self):
         leave = classify_rows([
             ("离开印版", 640, 260), ("是否确认离开本期印版", 640, 300),
@@ -283,6 +352,17 @@ class TestNewspaperRules(unittest.TestCase):
         reading = reader.read(frame)
         self.assertEqual(reading.state, "ready")
         self.assertEqual(task.calls, 1)
+        self.assertEqual(reading.candidates, ())
+        task = OcrTask([
+            task_box("发报", 100, 40), task_box("待选讯息", 1020, 52),
+            task_box("协同+6", 1080, 140),
+        ])
+        reader = NewspaperReader(task=task)
+        reading = reader.read(frame)
+        self.assertEqual(reading.state, "ready")
+        self.assertEqual(len(reading.candidates), 1)
+        self.assertEqual(reading.candidates[0].score, 6)
+        self.assertEqual(reading.candidates[0].point, CANDIDATE_CARD)
 
         task = OcrTask([])
         reader = NewspaperReader(task=task)
@@ -415,9 +495,19 @@ class TestAutoNewspaperTask(unittest.TestCase):
         self.assertEqual(len(snapshot.archives), 1)
         self.assertEqual(snapshot.archives[0]["kind"], "newspaper_publish")
         self.assertEqual(snapshot.archives[0]["resolution"], "confirmed")
+        self.assertEqual(result["layout_source"], "verified_fallback")
+        self.assertTrue(any("回退已验证" in note for note in result["notes"]))
+        detail = snapshot.archives[0]["detail"]
+        self.assertEqual(detail["strategy"], "auto_synergy")
+        self.assertEqual(detail["layout_source"], "verified_fallback")
+        self.assertEqual(len(detail["layout_steps"]), 4)
 
-    def test_quick_fill_strategy_uses_the_same_verified_sequence(self):
-        driver = NewspaperDriver("world")
+    def test_quick_fill_strategy_ignores_scores_and_drags_top_candidates(self):
+        cards = (
+            CandidateCard("普通讯息", point=CANDIDATE_CARD, score=1),
+            CandidateCard("高协同讯息", point=None, score=9),
+        )
+        driver = NewspaperDriver("world", candidates=cards)
         session = FakeSession(driver)
         runner = NewspaperRunner(
             session, reader=driver, ledger=PendingChargeLedger(),
@@ -428,7 +518,64 @@ class TestAutoNewspaperTask(unittest.TestCase):
         result = runner.run()
         self.assertEqual(result["outcome"], "published")
         self.assertEqual(result["strategy"], "quick_fill")
+        self.assertEqual(result["layout_source"], "quick_fill")
         self.assertEqual(len(driver.swipes), 4)
+        self.assertTrue(all(swipe[0] == CANDIDATE_CARD[0] / 1280
+                            for swipe in driver.swipes))
+        self.assertTrue(any("不读取候选协同分值" in note
+                            for note in result["notes"]))
+
+    def test_auto_synergy_uses_explicit_highest_score_when_calibrated(self):
+        cards = (
+            CandidateCard("高协同讯息", point=CANDIDATE_CARD, score=8),
+            CandidateCard("普通讯息", point=None, score=2),
+        )
+        driver = NewspaperDriver("world", candidates=cards)
+        session = FakeSession(driver)
+        ledger = PendingChargeLedger()
+        runner = NewspaperRunner(
+            session, reader=driver, ledger=ledger,
+            strategy="auto_synergy", clock=driver.clock,
+            navigation_timeout=4.0, transition_timeout=2.0, publish_timeout=2.0,
+            poll=0.1,
+        )
+        result = runner.run()
+        self.assertEqual(result["outcome"], "published")
+        self.assertEqual(result["layout_source"], "auto_synergy")
+        self.assertEqual(len(driver.swipes), 4)
+        self.assertTrue(any("协同分值 8" in note for note in result["notes"]))
+        detail = ledger.snapshot().archives[0]["detail"]
+        self.assertEqual(detail["layout_source"], "auto_synergy")
+        self.assertTrue(all(step["source"] == "auto_synergy"
+                            for step in detail["layout_steps"]))
+        self.assertTrue(all(step["selected_score"] == 8
+                            for step in detail["layout_steps"]))
+
+    def test_auto_synergy_blocks_when_best_candidate_origin_uncalibrated(self):
+        cards = (
+            CandidateCard("普通讯息", point=CANDIDATE_CARD, score=1),
+            CandidateCard("高协同讯息", point=None, score=9),
+        )
+        driver = NewspaperDriver("world", candidates=cards)
+        session = FakeSession(driver)
+        ledger = PendingChargeLedger()
+        runner = NewspaperRunner(
+            session, reader=driver, ledger=ledger,
+            strategy="auto_synergy", clock=driver.clock,
+            navigation_timeout=4.0, transition_timeout=2.0, publish_timeout=2.0,
+            poll=0.1,
+        )
+        result = runner.run()
+        self.assertEqual(result["outcome"], "blocked")
+        self.assertFalse(result["published"])
+        self.assertTrue(result["returned_home"])
+        self.assertEqual(driver.swipes, [])
+        self.assertNotIn((1080, 668), driver.clicks)
+        self.assertEqual(result["layout_source"], "auto_synergy_uncalibrated")
+        self.assertTrue(any("没有已校准拖拽起点" in note
+                            for note in result["notes"]))
+        self.assertFalse(ledger.snapshot().pending)
+        self.assertFalse(ledger.snapshot().archives)
 
     def test_no_messages_stops_without_publish_and_confirms_leave(self):
         driver = NewspaperDriver("world", fail_after_slots=1)

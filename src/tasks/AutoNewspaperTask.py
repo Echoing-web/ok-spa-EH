@@ -25,26 +25,39 @@ class AutoNewspaperTask(ForegroundGuard, MyBaseTask):
             "Open the Newspaper (发报) page from the Esc menu, drag up to four "
             "candidate news cards into the four blank layout slots, deliver the "
             "plate, confirm publication and return to the world after receiving "
-            "the free daily reward. The default Auto Synergy strategy follows "
-            "the verified four-slot main-first drag order; Quick Top Fill uses "
-            "the same verified top-candidate drag sequence. Requires the "
-            "Simplified Chinese UI, a 16:9 foreground game window and manual "
-            "start. The task stops without further input on unrecognized pages, "
-            "when no news is available, when the publish button is not uniquely "
-            "recognized, or when a result is unconfirmed. The publish click is "
-            "recorded in the pending-charge ledger first and an unconfirmed "
-            "publication is never retried automatically."
+            "the free daily reward. Auto Synergy Fill reads explicit candidate "
+            "synergy score markers and selects the highest-scoring candidate "
+            "only when its drag origin is calibrated; when the best candidate "
+            "has no calibrated origin it stops without dragging, and when no "
+            "clear score difference is visible it falls back to the verified "
+            "four-slot main-first top-candidate order and records the basis in "
+            "the log and pending record. Quick Top Fill ignores candidate "
+            "scores and always drags the verified top candidate through the "
+            "four-slot order. Requires the Simplified Chinese UI, a 16:9 "
+            "foreground game window and manual start. The task stops without "
+            "further input on unrecognized pages, when no news is available, "
+            "when the publish button is not uniquely recognized, or when a "
+            "result is unconfirmed. The publish click is recorded in the "
+            "pending-charge ledger first with the strategy, layout source and "
+            "selected steps, and an unconfirmed publication is never retried "
+            "automatically."
         )
         self.default_config.update({
             "Newspaper Strategy": "auto_synergy",
         })
         self.config_description.update({
             "Newspaper Strategy": (
-                "auto_synergy (Auto Synergy Fill) is the default and follows the "
-                "verified four-slot main-first drag order. quick_fill (Quick Top "
-                "Fill) uses the same verified top-candidate drag sequence. Both "
-                "stop immediately when the candidate panel shows no more news "
-                "and never click an unconfirmed publish button."
+                "auto_synergy (Auto Synergy Fill) is the default: it picks the "
+                "highest-scoring visible candidate when explicit distinct "
+                "synergy score markers exist and every chosen drag origin is "
+                "calibrated; it stops without dragging if the highest-scoring "
+                "candidate has no calibrated origin, and falls back to the "
+                "verified four-slot main-first top-candidate order with a "
+                "logged reason when no clear score difference is visible. "
+                "quick_fill (Quick Top Fill) ignores candidate scores and "
+                "always drags the verified top candidate through the four-slot "
+                "order. Both stop immediately when the candidate panel shows "
+                "no more news and never click an unconfirmed publish button."
             ),
         })
         self.config_type.update({

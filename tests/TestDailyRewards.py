@@ -1007,7 +1007,7 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
         self.assertEqual(len(report["modules"]), 1)
         self.assertIn(
             "Disabled daily steps: roam, pass, plan, monthly, reputation, achievement, "
-            "signin, forecast, mail, training, gifts, estate_assist, coffee_topup, "
+            "exploration, signin, forecast, mail, training, gifts, estate_assist, coffee_topup, "
             "consumable_topup.",
             report["message"],
         )

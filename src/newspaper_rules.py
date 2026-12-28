@@ -23,6 +23,7 @@ TITLE_ROI = (40, 15, 180, 65)
 ENTRY_ROI = (140, 260, 1160, 560)
 MENU_PAGE1_ROI = (220, 285, 370, 350)
 CANDIDATE_HEADER_ROI = (945, 32, 1105, 72)
+CANDIDATE_PANEL_ROI = (945, 80, 1270, 630)
 PUBLISH_CTA_ROI = (945, 642, 1270, 690)
 COMPLETE_WORK_ROI = (945, 620, 1270, 700)
 NO_MESSAGES_ROI = (1030, 370, 1210, 430)
@@ -68,6 +69,45 @@ BOARD_STATES = frozenset({
 MODAL_STATES = frozenset({"leave_modal", "publish_confirm"})
 
 
+CANDIDATE_SKIP_WORDS = (
+    "待选讯息", "candidates", "暂无讯息", "未完成版面选稿",
+    "交付印版", "完成工作", "发报", "newspaper", "telegraph",
+)
+SYNERGY_SCORE_PATTERN = re.compile(r"(?:协同|联动|synergy)[:+]?(\d{1,2})")
+
+# Only the top candidate card's drag origin has been calibrated upstream.
+# Lower candidates are still observed for explicit synergy scores, but their
+# origins stay uncalibrated until live evidence supplies them.
+CALIBRATED_CANDIDATE_ORIGINS = (CANDIDATE_CARD,)
+
+
+@dataclass(frozen=True)
+class CandidateCard:
+    """One visible candidate news card used by the selection strategies."""
+
+    text: str
+    point: tuple[int, int] | None = None
+    score: int | None = None
+
+
+@dataclass(frozen=True)
+class DragPlan:
+    """Pure decision for one newspaper drag step."""
+
+    strategy: str
+    source: str
+    action: str
+    origin: tuple[int, int] | None
+    slot: tuple[int, int] | None
+    reason: str
+    selected_text: str = ""
+    selected_score: int | None = None
+
+    @property
+    def fallback(self) -> bool:
+        return self.source == "verified_fallback"
+
+
 @dataclass(frozen=True)
 class NewspaperReading:
     """One decoded newspaper flow observation."""
@@ -77,6 +117,7 @@ class NewspaperReading:
     confirm_point: tuple[int, int] | None = None
     cancel_point: tuple[int, int] | None = None
     texts: tuple[str, ...] = ()
+    candidates: tuple[CandidateCard, ...] = ()
 
 
 def normalize_text(value) -> str:
@@ -92,18 +133,114 @@ def normalize_strategy(value) -> str | None:
 
 
 def slot_sequence(strategy) -> tuple[tuple[int, int], ...]:
-    """Slot order used for a validated strategy.
+    """Verified four-slot fill order shared as the default/fallback sequence.
 
-    The live client accepts any collected message in any blank slot and only
-    the top candidate card has a calibrated drag origin, so both upstream
-    strategies share the same verified four-slot sequence.  Keeping the
-    strategy explicit still rejects unknown values and preserves upstream
-    configuration compatibility.
+    Candidate selection is independent per step through :func:`plan_drag`;
+    this sequence stays the calibrated main-slot-first schedule that both
+    strategies fall back to when no explicit candidate difference exists.
     """
     canonical = normalize_strategy(strategy)
     if canonical is None:
         raise ValueError(f"unsupported newspaper strategy: {strategy!r}")
     return DROP_SLOTS
+
+
+def parse_candidates(rows, *, point=CANDIDATE_CARD) -> tuple[CandidateCard, ...]:
+    """Read visible candidate cards inside the right-hand candidate panel.
+
+    Only the top-most observed row receives the calibrated top-card drag
+    point; lower rows are kept with ``point=None`` so selection can notice an
+    explicit higher-synergy card without inventing uncalibrated drag origins.
+    """
+    panel = []
+    for raw in rows or ():
+        if not raw:
+            continue
+        text, x, y = raw[0], raw[1], raw[2]
+        folded = normalize_text(text)
+        if not folded or not _inside(CANDIDATE_PANEL_ROI, int(x), int(y)):
+            continue
+        if any(word in folded for word in CANDIDATE_SKIP_WORDS):
+            continue
+        panel.append((int(y), int(x), str(text), folded))
+    panel.sort(key=lambda item: (item[0], item[1]))
+    result = []
+    for index, (_, _, raw_text, folded) in enumerate(panel):
+        match = SYNERGY_SCORE_PATTERN.search(folded)
+        score = int(match.group(1)) if match else None
+        result.append(CandidateCard(
+            text=raw_text, point=point if index == 0 else None, score=score))
+    return tuple(result)
+
+
+def plan_drag(strategy, *, candidates=(), slot=None, slot_index=0,
+              fallback_origin=CANDIDATE_CARD) -> DragPlan:
+    """Choose the origin and slot for one fill step without sending input.
+
+    ``quick_fill`` never inspects candidate scores and always drags from the
+    verified top-candidate origin.  ``auto_synergy`` uses explicit distinct
+    synergy score markers on visible candidates: it picks the highest-scoring
+    candidate whose drag origin is calibrated, blocks safely when the best
+    candidate has no calibrated origin, and falls back to the verified
+    top-candidate four-slot order with an explicit reason when no distinct
+    score difference is visible.
+    """
+    canonical = normalize_strategy(strategy)
+    if canonical is None:
+        raise ValueError(f"unsupported newspaper strategy: {strategy!r}")
+    if slot is None:
+        if slot_index < 0 or slot_index >= len(DROP_SLOTS):
+            raise ValueError(f"slot index out of range: {slot_index!r}")
+        slot = DROP_SLOTS[slot_index]
+    slot = (int(slot[0]), int(slot[1]))
+    index_label = slot_index + 1
+    cards = tuple(candidates or ())
+    origin = (int(fallback_origin[0]), int(fallback_origin[1]))
+
+    if canonical == STRATEGY_QUICK:
+        top_text = cards[0].text if cards else ""
+        return DragPlan(
+            strategy=canonical, source="quick_fill", action="drag",
+            origin=origin, slot=slot,
+            reason=(
+                f"quick_fill：第 {index_label} 栏直接拖拽已验证顶部候选卡，"
+                "不读取候选协同分值。"),
+            selected_text=top_text, selected_score=None,
+        )
+
+    scored = [card for card in cards if card.score is not None]
+    distinct = sorted({card.score for card in scored})
+    if len(distinct) < 2:
+        return DragPlan(
+            strategy=canonical, source="verified_fallback", action="drag",
+            origin=origin, slot=slot,
+            reason=(
+                f"auto_synergy：第 {index_label} 栏未读到可区分的候选协同分值，"
+                "回退已验证的顶部候选卡四槽顺序（依据：上游仅校准顶部候选卡"
+                "拖拽起点，且客户端接受任意讯息进入任意空白栏位）。"),
+            selected_text=cards[0].text if cards else "", selected_score=None,
+        )
+
+    best_score = max(distinct)
+    best = next(card for card in scored if card.score == best_score)
+    if best.point is None:
+        return DragPlan(
+            strategy=canonical, source="auto_synergy_uncalibrated",
+            action="block", origin=None, slot=slot,
+            reason=(
+                f"auto_synergy：第 {index_label} 栏明确协同分值最高的候选"
+                f"（{best_score}）没有已校准拖拽起点；未拖放并停止。"),
+            selected_text=best.text, selected_score=best_score,
+        )
+    best_origin = (int(best.point[0]), int(best.point[1]))
+    return DragPlan(
+        strategy=canonical, source="auto_synergy", action="drag",
+        origin=best_origin, slot=slot,
+        reason=(
+            f"auto_synergy：第 {index_label} 栏按明确协同分值 {best_score} "
+            f"选择候选「{best.text}」。"),
+        selected_text=best.text, selected_score=best_score,
+    )
 
 
 def _inside(roi, x, y):
@@ -200,11 +337,14 @@ def classify_rows(rows) -> NewspaperReading:
 
 
 __all__ = [
-    "BOARD_STATES", "CANDIDATE_CARD", "COMPLETE_WORK_BUTTON",
-    "COMPLETE_WORK_ROI", "CLOSE_X", "CANDIDATE_HEADER_ROI", "DRAG_DURATION",
-    "DRAG_SETTLE", "DROP_SLOTS", "ENTRY_ROI", "INCOMPLETE_CTA_WORDS",
-    "LEAVE_MODAL_ROI", "MENU_NEXT_PAGE", "MODAL_STATES", "NO_MESSAGES_ROI",
-    "NewspaperReading", "OVERLAY_DISMISS", "PUBLISHED_ROI", "PUBLISH_BUTTON",
-    "PUBLISH_CTA_ROI", "STRATEGIES", "STRATEGY_AUTO", "STRATEGY_QUICK",
-    "classify_rows", "normalize_strategy", "normalize_text", "slot_sequence",
+    "BOARD_STATES", "CALIBRATED_CANDIDATE_ORIGINS", "CANDIDATE_CARD",
+    "CANDIDATE_HEADER_ROI", "CANDIDATE_PANEL_ROI", "CANDIDATE_SKIP_WORDS",
+    "CandidateCard", "COMPLETE_WORK_BUTTON", "COMPLETE_WORK_ROI", "CLOSE_X",
+    "DRAG_DURATION", "DRAG_SETTLE", "DROP_SLOTS", "DragPlan", "ENTRY_ROI",
+    "INCOMPLETE_CTA_WORDS", "LEAVE_MODAL_ROI", "MENU_NEXT_PAGE", "MODAL_STATES",
+    "NO_MESSAGES_ROI", "NewspaperReading", "OVERLAY_DISMISS", "PUBLISH_BUTTON",
+    "PUBLISHED_ROI", "PUBLISH_CTA_ROI", "STRATEGIES", "STRATEGY_AUTO",
+    "STRATEGY_QUICK", "SYNERGY_SCORE_PATTERN", "classify_rows",
+    "normalize_strategy", "normalize_text", "parse_candidates", "plan_drag",
+    "slot_sequence",
 ]

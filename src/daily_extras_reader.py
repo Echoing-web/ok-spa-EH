@@ -74,6 +74,23 @@ MONTHLY_BLOCKED = ("续订", "续费", "购买", "充值", "支付", "确认")
 ACHIEVEMENT_FORBIDDEN = ("商城", "破幕", "购买", "消耗", "确认", "取消")
 ACHIEVEMENT_CLAIM_ALL = ("全部领取", "一键领取")
 
+# 城区探索 (district exploration milestones/chests).  These OCR regions are
+# converted from the upstream 1280x720 flow to the project's 1920x1080
+# canonical space.  They are deliberately prompt/region based: no live-game
+# capture has confirmed the chest ready-state highlight yet, so a missing or
+# ambiguous reading must stop instead of clicking.
+EXPLORATION_HEADER_REGION = (55, 18, 310, 105)
+EXPLORATION_DISTRICTS_REGION = (40, 115, 390, 970)
+EXPLORATION_SUBDISTRICTS_REGION = (385, 115, 1840, 455)
+EXPLORATION_OVERVIEW_REGION = (45, 120, 225, 200)
+EXPLORATION_CHEST_REGION = (105, 760, 835, 1055)
+EXPLORATION_MENU_REGION = (200, 380, 1750, 790)
+EXPLORATION_CLAIM_PROMPTS = ("待领取", "可领取")
+EXPLORATION_DONE_PROMPTS = ("已领取", "已开启", "已领取奖励")
+EXPLORATION_DISTRICTS = ("莫戈街", "四冠街", "白日大道")
+EXPLORATION_SUBDISTRICTS = ("临河区", "福荣区", "丰草区", "桥前区")
+EXPLORATION_FORBIDDEN = ("商城", "购买", "充值", "支付", "扣费", "消耗", "价格")
+
 # Single envelope shortcut in the top bar of the Esc menu: 1920x1080 crop.
 MAIL_ENTRY_TEMPLATE = (
     Path(__file__).resolve().parent.parent
@@ -281,6 +298,26 @@ class AchievementSnapshot:
     label: str = ""
 
 
+@dataclass(frozen=True)
+class ExplorationSnapshot:
+    """Conservative 城区探索 chest reading.
+
+    ``ready_points`` contains only OCR targets whose visible prompt explicitly
+    says claimable.  ``done_points`` records explicit already-claimed prompts.
+    No prompt, conflicting prompts or duplicated overlapping targets classify
+    the page as ``unknown`` and never authorize a click.
+    """
+
+    kind: str
+    ready_points: tuple[tuple[int, int], ...] = field(default=(), compare=False)
+    done_points: tuple[tuple[int, int], ...] = field(default=(), compare=False)
+    labels: tuple[str, ...] = ()
+
+    @property
+    def point(self):
+        return self.ready_points[0] if self.ready_points else None
+
+
 def _activity_cells(labels):
     """Group identical done labels only when every pair fits the same cell."""
     cells = []
@@ -329,6 +366,34 @@ class MailSnapshot:
 
 class DailyExtrasReader(RewardsReader):
     """Read the activity page by OCR and the mailbox by calibrated visual evidence."""
+
+    def __init__(self, task=None, templates=None, templates_path=None, *,
+                 exploration_claim_prompts=None, exploration_done_prompts=None,
+                 exploration_districts=None, exploration_subdistricts=None):
+        kwargs = {"task": task, "templates": templates}
+        if templates_path is not None:
+            kwargs["templates_path"] = templates_path
+        super().__init__(**kwargs)
+        config = getattr(task, "config", None)
+        if not isinstance(config, dict):
+            config = {}
+
+        def _prompts(explicit, key, default):
+            value = explicit if explicit is not None else config.get(key, default)
+            if isinstance(value, str):
+                value = [item.strip() for item in value.replace("，", ",").split(",")]
+            if not isinstance(value, (list, tuple)):
+                value = default
+            return tuple(str(item).strip() for item in value if str(item).strip())
+
+        self.exploration_claim_prompts = _prompts(
+            exploration_claim_prompts, "Exploration Claim Prompts", EXPLORATION_CLAIM_PROMPTS)
+        self.exploration_done_prompts = _prompts(
+            exploration_done_prompts, "Exploration Done Prompts", EXPLORATION_DONE_PROMPTS)
+        self.exploration_districts = _prompts(
+            exploration_districts, "Exploration Districts", EXPLORATION_DISTRICTS)
+        self.exploration_subdistricts = _prompts(
+            exploration_subdistricts, "Exploration Subdistricts", EXPLORATION_SUBDISTRICTS)
 
     def full_rows(self, image):
         return self.words(image, 0, 0, WIDTH, HEIGHT, .76, 1.0)
@@ -596,6 +661,101 @@ class DailyExtrasReader(RewardsReader):
         height, width = image.shape[:2]
         return AchievementSnapshot("ready", point=_scaled_point(width, height, x, y), label=text)
 
+    def _exploration_forbidden(self, rows):
+        return any(term in text for text, _, _ in rows for term in EXPLORATION_FORBIDDEN)
+
+    def exploration_page(self, image):
+        """Classify 城区探索 as ``overview``, ``inner``, ``unknown`` or ``None``.
+
+        The page header must be a unique visible 城区探索 label.  The districts
+        list identifies the overview and 进度总览 identifies a subdistrict chest
+        page.  A header without either marker is reported as unknown so the
+        runner stops instead of treating it as some other page.
+        """
+        header = words_1920(self, image, EXPLORATION_HEADER_REGION, threshold=.75)
+        if not any(text == "城区探索" for text, _, _ in header):
+            return None
+        if self._exploration_forbidden(header):
+            return "unknown"
+        inner = words_1920(self, image, EXPLORATION_OVERVIEW_REGION, threshold=.75)
+        if any("进度总览" in text for text, _, _ in inner):
+            return "inner" if not self._exploration_forbidden(inner) else "unknown"
+        districts = words_1920(self, image, EXPLORATION_DISTRICTS_REGION, threshold=.75)
+        if any(any(name in text for name in self.exploration_districts)
+               for text, _, _ in districts):
+            return "overview" if not self._exploration_forbidden(districts) else "unknown"
+        return "unknown"
+
+    def exploration(self, image):
+        """Read explicit 城区探索 chest prompts on the current inner page."""
+        if self.exploration_page(image) != "inner":
+            return None
+        rows = words_1920(self, image, EXPLORATION_CHEST_REGION, threshold=.75)
+        if self._exploration_forbidden(rows):
+            return ExplorationSnapshot("unknown")
+        ready, done, labels = [], [], []
+        for text, x, y in rows:
+            claim = any(prompt in text for prompt in self.exploration_claim_prompts)
+            finished = any(prompt in text for prompt in self.exploration_done_prompts)
+            if claim and finished:
+                return ExplorationSnapshot("unknown")
+            if claim:
+                ready.append((x, y))
+                labels.append(text)
+            elif finished:
+                done.append((x, y))
+                labels.append(text)
+        if not labels:
+            return ExplorationSnapshot("unknown")
+        for index, point in enumerate(ready):
+            if any(same_activity_cell(point, other) for other in ready[index + 1:]):
+                return ExplorationSnapshot("unknown")
+            if any(same_activity_cell(point, other) for other in done):
+                return ExplorationSnapshot("unknown")
+        if ready:
+            return ExplorationSnapshot("ready", ready_points=tuple(ready),
+                                       done_points=tuple(done), labels=tuple(labels))
+        # Collapse duplicate OCR boxes for the same already-claimed prompt.
+        unique_done = []
+        for point in done:
+            if not any(same_activity_cell(point, other) for other in unique_done):
+                unique_done.append(point)
+        return ExplorationSnapshot("done", done_points=tuple(unique_done),
+                                   labels=tuple(labels))
+
+    def menu_exploration_point(self, image):
+        """Locate the unique 城区探索 tile on the Esc menu's second page."""
+        if not self.is_menu(gray(image)):
+            return None
+        rows = words_1920(self, image, EXPLORATION_MENU_REGION, threshold=.75)
+        if self._exploration_forbidden(rows):
+            return None
+        hits = [(x, y) for text, x, y in rows if text == "城区探索"]
+        if len(hits) != 1:
+            return None
+        height, width = image.shape[:2]
+        return _scaled_point(width, height, *hits[0])
+
+    def exploration_subdistrict_point(self, image):
+        """Return the unique visible subdistrict card centre on the overview."""
+        if self.exploration_page(image) != "overview":
+            return None
+        rows = words_1920(self, image, EXPLORATION_SUBDISTRICTS_REGION, threshold=.75)
+        if self._exploration_forbidden(rows):
+            return None
+        hits = []
+        for text, x, y in rows:
+            names = [name for name in self.exploration_subdistricts if name in text]
+            if len(names) == 1:
+                hits.append((names[0], x, y))
+            elif len(names) > 1:
+                return None
+        if len(hits) != 1:
+            return None
+        _, x, y = hits[0]
+        height, width = image.shape[:2]
+        return _scaled_point(width, height, x, y)
+
     def mail(self, image):
         """Read the mailbox from its header/footer templates and claim-all tone."""
         if not _hit(image, "mail_anchor", (48, 22, 222, 115), .88):
@@ -620,11 +780,13 @@ class DailyExtrasReader(RewardsReader):
         return MailSnapshot("unknown")
 
     def menu_entry(self, image, kind):
-        """Locate an unambiguous 城中大事 or mailbox entry in the Esc menu.
+        """Locate an unambiguous activity, mailbox or exploration menu entry.
 
         The real Esc menu labels the activity hub 城中大事.  Generic 活动 /
         活动中心 guesses could match an unrelated entry and are not accepted.
         """
+        if kind == "exploration" and self.is_menu(gray(image)):
+            return self.menu_exploration_point(image)
         if kind not in ("activity", "mail") or not self.is_menu(gray(image)):
             return None
         rows = self.full_rows(image)

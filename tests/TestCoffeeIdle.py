@@ -13,7 +13,16 @@ from src.claim_budget import ClaimBudget
 from src.coffee import options as coffee_options
 from src.coffee.adapter import CoffeeSession
 from src.coffee.engine import CoffeeEngine, CoffeeExit, _RunState
-from src.coffee.refill import RefillResult, verify_refill
+from src.coffee.refill import (
+    RefillLayout,
+    RefillModalView,
+    RefillResult,
+    decide_refill_modal,
+    parse_inventory_count,
+    parse_modal_words,
+    parse_refill_receipt,
+    verify_refill,
+)
 from src.coffee.reward import (
     RewardView,
     parse_balance,
@@ -254,6 +263,114 @@ class TestCoffeeRefillPolicy(unittest.TestCase):
         ):
             with self.subTest(result=result):
                 self.assertFalse(verify_refill(result)[0])
+
+    def test_refill_modal_parser_and_decision_require_explicit_safe_evidence(self):
+        good = parse_modal_words(
+            title_words=("空闲行程补充",),
+            desc_words=("消耗 1 行程计划表 补充 60 空闲行程",),
+            cancel_words=("取消",),
+            confirm_words=("确认",),
+            count_words=("行程计划表 拥有 2",),
+            energy_words=("空闲行程 50/300",),
+        )
+        self.assertEqual(good.screen, "select")
+        self.assertEqual(good.consume_count, 1)
+        self.assertEqual(good.count_before, 2)
+        self.assertEqual(good.energy_before, 50)
+        self.assertEqual(decide_refill_modal(good, energy_before=50), ("confirm", ""))
+        self.assertEqual(decide_refill_modal(good, energy_before=60)[0], "cancel")
+
+        exchange = parse_modal_words(
+            title_words=("空闲行程补充",),
+            desc_words=("行程计划表 兑换次数：1",),
+            cancel_words=("取消",),
+            confirm_words=("确认",),
+            count_words=("拥有2",),
+            energy_words=("50/300",),
+        )
+        self.assertEqual(exchange.screen, "exchange")
+        self.assertEqual(exchange.exchange_count, 1)
+        self.assertEqual(decide_refill_modal(exchange), ("confirm", ""))
+
+        forbidden = parse_modal_words(
+            title_words=("空闲行程补充",),
+            desc_words=("消耗 1 反应釜晶体 补充 60 空闲行程",),
+            cancel_words=("取消",),
+            confirm_words=("确认",),
+            count_words=("拥有2",),
+            energy_words=("50/300",),
+        )
+        action, why = decide_refill_modal(forbidden)
+        self.assertEqual(action, "cancel")
+        self.assertIn("禁用词", why)
+
+        for desc, words in (
+            ("当前空闲行程已满", "已满"),
+            ("说明未知", "未命中行程计划表"),
+            ("消耗 2 行程计划表 补充 60 空闲行程", "消耗数量"),
+        ):
+            view = parse_modal_words(
+                title_words=("空闲行程补充",),
+                desc_words=(desc,),
+                cancel_words=("取消",),
+                confirm_words=("确认",),
+                count_words=("拥有2",),
+                energy_words=("50/300",),
+            )
+            action, why = decide_refill_modal(view)
+            self.assertEqual(action, "cancel", desc)
+            self.assertIn(words, why)
+
+        for kwargs, expected in (
+            ({"count_words": ("行程计划表",)}, "库存数量"),
+            ({"count_words": ("拥有0",)}, "库存中没有"),
+            ({"confirm_words": ()}, "确认按钮"),
+            ({"cancel_words": ()}, "取消按钮"),
+            ({"energy_words": ()}, "补体前空闲行程"),
+        ):
+            base = dict(
+                title_words=("空闲行程补充",),
+                desc_words=("消耗 1 行程计划表 补充 60 空闲行程",),
+                cancel_words=("取消",),
+                confirm_words=("确认",),
+                count_words=("拥有2",),
+                energy_words=("50/300",),
+            )
+            base.update(kwargs)
+            action, why = decide_refill_modal(parse_modal_words(**base))
+            self.assertEqual(action, "cancel", kwargs)
+            self.assertIn(expected, why)
+
+        self.assertEqual(
+            parse_inventory_count(("库存：3",),
+                                  (r"库存[:：]?(\d+)",)),
+            3,
+        )
+        self.assertIsNone(parse_inventory_count(("库存：3", "拥有4")))
+
+    def test_refill_receipt_requires_count_drop_energy_gain_and_receipt(self):
+        good = parse_refill_receipt(
+            count_before=2, energy_before=50,
+            receipt_words=("获得道具 行程计划表",),
+            count_words=("拥有1",),
+            energy_words=("110/300",),
+        )
+        self.assertEqual(good, RefillResult("行程计划表", 2, 1, 50, 110, "获得道具"))
+        for kwargs in (
+            dict(receipt_words=("获得道具 银币",)),
+            dict(receipt_words=("行程计划表",)),
+            dict(count_words=("拥有2",)),
+            dict(energy_words=("50/300",)),
+            dict(energy_words=()),
+        ):
+            base = dict(
+                count_before=2, energy_before=50,
+                receipt_words=("补充成功 空闲行程",),
+                count_words=("拥有1",),
+                energy_words=("110/300",),
+            )
+            base.update(kwargs)
+            self.assertIsNone(parse_refill_receipt(**base), kwargs)
 
     def test_uncalibrated_refill_stops_with_cancel_and_no_claim(self):
         session = RuleSession("refill", rules={"refill": 0.99})

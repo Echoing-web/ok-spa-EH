@@ -21,7 +21,7 @@ both; other sections have separate blocking groups.
 
 from src import keybindings
 from src.daily_extras_reader import (
-    ActivitySnapshot, DailyExtrasReader, same_activity_cell,
+    ActivitySnapshot, DailyExtrasReader, ExplorationSnapshot, same_activity_cell,
 )
 from src.daily_rewards import (
     STOPPED_MESSAGE, DailyRewardsRunner, RewardsError, _is_stopped_error,
@@ -47,7 +47,16 @@ def _same_cells(first, second, match=same_activity_cell):
 
 def _stable_extra(current, previous):
     if current != previous:
-        return False
+        # Exploration snapshots' OCR label text may jitter harmlessly; compare
+        # the classified state and target cells instead.
+        if not (isinstance(current, ExplorationSnapshot)
+                and isinstance(previous, ExplorationSnapshot)):
+            return False
+        if current.kind != previous.kind:
+            return False
+        if not (_same_cells(current.ready_points, previous.ready_points)
+                and _same_cells(current.done_points, previous.done_points)):
+            return False
     return not isinstance(current, ActivitySnapshot) or (
         _same_cells(current.ready_points, previous.ready_points)
         and _same_cells(current.done_cells, previous.done_cells, _same_done_cell)
@@ -72,10 +81,13 @@ def _activity_updated(before, after, receipt):
 class DailyExtrasRunner(DailyRewardsRunner):
     """Claim explicit free rewards from optional daily pages."""
 
-    SECTIONS = ("signin", "forecast", "reputation", "achievement", "monthly", "mail")
+    SECTIONS = (
+        "signin", "forecast", "reputation", "achievement", "exploration",
+        "monthly", "mail",
+    )
     SECTION_LABELS = {
         "signin": "开幕签到", "forecast": "十四日推演",
-        "reputation": "声望", "achievement": "成就",
+        "reputation": "声望", "achievement": "成就", "exploration": "城区探索",
         "monthly": "小月卡", "mail": "邮件",
     }
     CLAIM_KINDS = {
@@ -83,6 +95,7 @@ class DailyExtrasRunner(DailyRewardsRunner):
         "forecast": "daily_activity",
         "reputation": "daily_reputation",
         "achievement": "daily_achievement",
+        "exploration": "daily_exploration",
         "monthly": "daily_monthly",
         "mail": "daily_mail",
     }
@@ -91,17 +104,20 @@ class DailyExtrasRunner(DailyRewardsRunner):
         "forecast": "十四日推演领取：已获得浮层，或连续两帧确认目标卡从待领取变为已领取或已签到",
         "reputation": "声望奖励领取：已获得浮层，或连续两帧确认同一等级从可领取变为已领取",
         "achievement": "成就奖励领取：已获得浮层，或连续两帧确认全部领取按钮变灰/消失",
+        "exploration": "城区探索宝箱领取：已获得浮层，或连续两帧确认目标宝箱的可领取提示消失/变为已领取",
         "monthly": "小月卡每日奖励：已获得浮层，或连续两帧确认卡面翻为点击空白区域关闭",
         "mail": "邮件一键领取：已获得浮层，或领取按钮连续两帧保持不可领取",
     }
     ENTRY_NAMES = {
         "signin": "activity", "forecast": "activity",
         "reputation": "reputation", "achievement": "achievement",
+        "exploration": "exploration",
         "monthly": "monthly", "mail": "mail",
     }
     PAGE_NAMES = {
         "signin": "开幕签到", "forecast": "十四日推演",
         "reputation": "履迹声望", "achievement": "成就",
+        "exploration": "城区探索",
         "monthly": "小月卡", "mail": "邮件",
     }
 
@@ -139,8 +155,12 @@ class DailyExtrasRunner(DailyRewardsRunner):
         raise RewardsError(reason, code="extras_unknown")
 
     def _open_menu_page(self, kind):
-        """Open 履迹 or 成就 from the Esc menu's first/second page."""
-        detect = self.reader.reputation if kind == "reputation" else self.reader.achievement
+        """Open 履迹, 成就 or 城区探索 from the Esc menu's first/second page."""
+        detect = {
+            "reputation": self.reader.reputation,
+            "achievement": self.reader.achievement,
+            "exploration": self.reader.exploration_page,
+        }[kind]
         deadline = self._clock() + self.navigation_timeout
         entry_clicked = False
         back_sent = False
@@ -192,6 +212,16 @@ class DailyExtrasRunner(DailyRewardsRunner):
                 else:
                     point = None
                     action = ""
+            elif kind == "exploration":
+                if state == "first":
+                    action = "menu_next"
+                    point = self.reader.menu_next_point(image)
+                elif state == "second":
+                    action = "exploration_entry"
+                    point = self.reader.menu_exploration_point(image)
+                else:
+                    point = None
+                    action = ""
             else:
                 if state == "first":
                     action = "menu_next"
@@ -217,7 +247,7 @@ class DailyExtrasRunner(DailyRewardsRunner):
                 continue
             self._click(*point)
             clicked_actions.add(key)
-            if action in ("rep_entry", "achievement_entry"):
+            if action in ("rep_entry", "achievement_entry", "exploration_entry"):
                 entry_clicked = True
             self._wait(.6)
         raise RewardsError(
@@ -238,7 +268,7 @@ class DailyExtrasRunner(DailyRewardsRunner):
         the menu's 城中大事 entry and switch views through their calibrated
         side entries.  ``mail`` keeps its Esc-menu envelope shortcut.
         """
-        if kind in ("reputation", "achievement"):
+        if kind in ("reputation", "achievement", "exploration"):
             return self._open_menu_page(kind)
         nav_kind = "activity" if kind in ("signin", "forecast") else kind
         detect = {
@@ -750,6 +780,119 @@ class DailyExtrasRunner(DailyRewardsRunner):
             f"成就奖励领取结果未确认：待核记录 {record_id} 保持待核；未重试、未再次点击，"
             "请先人工核对。",
             code="achievement_unconfirmed",
+        )
+
+    # ---- 城区探索 ---------------------------------------------------
+    def _exploration_page(self, expected=None):
+        deadline = self._clock() + self.timeout
+        previous = None
+        while self._clock() < deadline:
+            self._check()
+            page = self.reader.exploration_page(self._capture())
+            if page in ("overview", "inner") and (expected is None or page == expected):
+                if page == previous:
+                    return page
+                previous = page
+            else:
+                previous = None
+            self._wait(self.poll)
+        target = expected or "城区探索"
+        raise RewardsError(
+            f"{target} 页面状态未连续确认；未点击。", code="exploration_page")
+
+    def _exploration(self):
+        self._check_pending("exploration")
+        self._note("Daily extras · 城区探索 (district exploration chests)")
+        self._open_extra("exploration")
+        page = self._exploration_page()
+        if page == "overview":
+            image = self._capture()
+            point = self.reader.exploration_subdistrict_point(image)
+            if point is None:
+                raise RewardsError(
+                    "城区探索子城区卡片未唯一确认；未点击。", code="exploration_target")
+            self._click(*point)
+            page = self._exploration_page(expected="inner")
+        if page != "inner":
+            raise RewardsError(
+                "城区探索未进入已确认的子城区宝箱页；未点击。", code="exploration_page")
+        before = self._confirmed_extra(
+            self.reader.exploration,
+            "城区探索宝箱状态未连续确认；未领取。",
+        )
+        claimed = 0
+        partial = False
+        while before is not None and before.kind == "ready":
+            if claimed >= 8:
+                partial = True
+                break
+            point = before.ready_points[0]
+            self._note(f"城区探索 · 宝箱 #{claimed + 1} ({point[0]}, {point[1]})")
+            self._claim("exploration", f"城区探索宝箱 #{claimed + 1}", *point)
+            record_id = (self._active_claim or {}).get("record_id", "")
+            after = self._finish_exploration_claim(before, point, record_id)
+            claimed += 1
+            if after is None:
+                break
+            before = after
+        outcome = ("claimed" if claimed and not partial else
+                   "partial" if partial else
+                   "already_done" if before is not None and before.kind == "done" else
+                   "nothing_ready")
+        self.report.sections["exploration"] = outcome
+        if partial:
+            self.report.notes.append("城区探索已领取 8 个宝箱，仍有可领取提示未处理。")
+        self._ensure_home()
+
+    def _finish_exploration_claim(self, before, target, record_id):
+        deadline = self._clock() + max(self.timeout, 10.0)
+        previous = None
+        receipt = False
+        while self._clock() < deadline:
+            self._check()
+            image = self._capture()
+            if self.reader.scene(image) == "got":
+                if not receipt:
+                    self._verified(
+                        "receipt_overlay",
+                        "已获得 shown after claiming an exploration chest",
+                    )
+                    self._note("城区探索 · 宝箱 → receipt")
+                    receipt = True
+                self._dismiss_got()
+                previous = None
+                self._wait(.3)
+                continue
+            if receipt and self._is_world(image):
+                return None
+            after = self.reader.exploration(image)
+            if (after is not None and after.kind in ("ready", "done")
+                    and all(not same_activity_cell(target, other)
+                            for other in after.ready_points)):
+                if _stable_extra(after, previous):
+                    if not receipt:
+                        self._check()
+                        self._verified(
+                            "exploration_state_changed",
+                            "the targeted exploration chest prompt disappeared or changed to claimed",
+                        )
+                        self._note("城区探索 · 宝箱 → claimed")
+                    return after
+                previous = after
+            elif receipt and after is None:
+                return None
+            else:
+                previous = None
+            self._wait(self.poll)
+        if receipt:
+            raise RewardsError(
+                "城区探索宝箱已确认本次领取，但未确认刷新后的页面；未继续点击。",
+                code="exploration_refresh",
+            )
+        raise RewardsError(
+            f"城区探索宝箱领取结果未确认：待核记录 {record_id} 保持待核；未重试、未再次点击，"
+            "请先人工核对。",
+            code="exploration_unconfirmed",
         )
 
     # ---- 邮件 -------------------------------------------------------

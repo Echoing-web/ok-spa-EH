@@ -95,7 +95,7 @@ class TestDailyQueueUi(unittest.TestCase):
                                   'target': 'AutoCoffeeTask', 'enabled': True}
                 assert task.config[daily_queue.QUEUE_KEY] == page._rows
                 assert task.config[daily_queue.QUEUE_VERSION_KEY] == daily_queue.QUEUE_VERSION
-                assert page.count_label.text() == '已启用 6 / 16'
+                assert page.count_label.text() == '已启用 6 / 17'
                 assert page.reset_button.isEnabled()
                 assert '已添加' not in page.queue_error_label.text()
                 assert page.queue_error_label.isHidden()
@@ -151,7 +151,7 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert [row['key'] for row in page._rows] == reordered_keys
                 assert next(row for row in task.config[daily_queue.QUEUE_KEY]
                             if row['key'] == coffee_key)['enabled'] is False
-                assert page.count_label.text() == '已启用 5 / 16'
+                assert page.count_label.text() == '已启用 5 / 17'
                 page._row_widgets[coffee_key].switch.click()
                 app.processEvents()
                 assert next(row for row in task.config[daily_queue.QUEUE_KEY]
@@ -394,13 +394,13 @@ class TestDailyQueueUi(unittest.TestCase):
                     page.select_all_checkbox.click()
                     app.processEvents()
                     assert all(row['enabled'] for row in task.config[daily_queue.QUEUE_KEY])
-                    assert page.count_label.text() == '已启用 16 / 16'
+                    assert page.count_label.text() == '已启用 17 / 17'
                     assert not page.run_button.isEnabled()
                     assert '还没选好副本' in page.run_button.toolTip()
                     page.select_all_checkbox.click()
                     app.processEvents()
                     assert not any(row['enabled'] for row in task.config[daily_queue.QUEUE_KEY])
-                    assert page.count_label.text() == '已启用 0 / 16'
+                    assert page.count_label.text() == '已启用 0 / 17'
                     assert not page.run_button.isEnabled()
                     assert '没有启用' in page.run_button.toolTip()
 
@@ -588,7 +588,7 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert list(page._row_widgets)[0] == 'task:AutoCoffeeTask'
                 assert page._row_widgets['task:AutoCoffeeTask'].title_label.text() == '咖啡工坊'
                 assert page._row_widgets['builtin:estate'] is not estate
-                assert page.count_label.text() == '已启用 6 / 16'
+                assert page.count_label.text() == '已启用 6 / 17'
                 assert page.reset_button.isEnabled()
                 # A still-present selected row stays selected across the rebuild.
                 assert page._selected_key == 'builtin:estate'
@@ -726,7 +726,7 @@ class TestDailyQueueUi(unittest.TestCase):
                 # on / all off; the partial state is distinct from checked.
                 checkbox = page.select_all_checkbox
                 assert checkbox.checkState() == Qt.CheckState.PartiallyChecked
-                assert page.count_label.text() == '已启用 5 / 15'
+                assert page.count_label.text() == '已启用 5 / 16'
                 checkbox.click()
                 app.processEvents()
                 assert checkbox.checkState() == Qt.CheckState.Checked

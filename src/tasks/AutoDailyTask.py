@@ -69,8 +69,8 @@ class AutoDailyTask(AutoEstateTask):
             "steps on or off and drag them into the order you want: City Estate ordinary "
             "income, optional estate assistance (claim, re-send teams, fill free estates; "
             "off by default), 城中漫游 rewards, 侦探行令 rewards, 阶段计划 rewards, the "
-            "independent 开幕签到 and 十四日推演 activity steps, monthly card, reputation, "
-            "achievement and mailbox claim-all. The activity views open with F1 from the "
+            "independent 开幕签到, 十四日推演 and 城区探索 activity steps, monthly card, "
+            "reputation, achievement and mailbox claim-all. The activity views open with F1 from the "
             "world or 城中大事 from the menu and switch only through their calibrated side "
             "entries; each claims explicit ready rewards. Optional activity top-up runs "
             "either one Peak coffee shift or one green consumable only while activity < 100, "
@@ -178,14 +178,24 @@ class AutoDailyTask(AutoEstateTask):
                                      "to re-send the same teams, then assign two characters to "
                                      "each free estate. Every commit click is ledgered and "
                                      "verified; 召回 is never clicked.",
-            "Top Up Activity with Coffee": "Off by default. Only while activity < 100, daily "
-                                           "energy spent < 150 and 空闲行程 progress < 10: run "
-                                           "one Peak Service shift with a one-claim budget; "
-                                           "never switches to Daily Service or buys stamina.",
-            "Top Up Activity with Consumable": "Off by default. Only while activity < 100, "
-                                               "daily energy spent < 150 and the consumable "
-                                               "task is 0/1: use one visible green-quality item "
-                                               "and verify its stack decreases by one.",
+            "Top Up Activity with Coffee": "Off by default. Only when activity < 100, "
+                                           "daily energy spent < 150 and the idle-schedule "
+                                           "task is incomplete, runs one Peak Service shift "
+                                           "and verifies one claim; the idle-schedule cost is "
+                                           "lowered in 2-point steps between 10 and 30 to fit "
+                                           "the remaining activity and budget (default top-up "
+                                           "priority: consumable → coffee → training, one use "
+                                           "per path). Skips or stops without consuming when "
+                                           "readings are unknown or insufficient; never "
+                                           "switches to Daily Service.",
+            "Top Up Activity with Consumable": "Off by default. Only when activity < 100, "
+                                               "daily energy spent < 150 and 使用任意 1 个消耗品 "
+                                               "is 0/1, uses one visible green-quality item and "
+                                               "verifies inventory drops by one (default top-up "
+                                               "priority: consumable → coffee → training, one "
+                                               "use per path). Unknown readings or path limits "
+                                               "stop without consuming; never buys or repeats "
+                                               "confirmation.",
             "Claim Mail Rewards": "Opt-in OCR step: use only the single visible 领取全部 / "
                                   "一键领取 button. Single attachments are left alone; never "
                                   "selects, deletes, or reads mail content.",

@@ -34,9 +34,11 @@ _RESERVE_HELP = (
 )
 _REFILL_HELP = (
     "Explicit opt-in to use owned 行程计划表 items only when idle stamina is "
-    "short. Default off. The built-in session has no calibrated backpack/modal "
-    "adapter, so unverifiable inventory, count or receipt stops without "
-    "spending; stamina is never bought and crystals are never used."
+    "short. Default off. The built-in session checks the 空闲行程补充 modal text, "
+    "buttons, owned count, stamina before/after and receipt; any unknown page, "
+    "forbidden item (反应釜晶体/哲人石/paid), ambiguous quantity or missing "
+    "receipt cancels and stops without spending. OCR regions and guard text "
+    "are configurable and still need live calibration; stamina is never bought."
 )
 _NAV_HELP = (
     "Enter and Stay navigates to the workshop if needed and stops on the final "
@@ -63,7 +65,9 @@ class AutoCoffeeTask(ForegroundGuard, MyBaseTask):
             "16:9 at 1920x1080 reference). Daily finishes every unstarred Daily Service "
             "level; Fast repeats the quick Daily clear; Peak repeats the full Peak "
             "Service shift. Supports automatic or fixed level selection, a round limit, "
-            "a verified idle-stamina reserve, explicit opt-in travel-plan refill policy, "
+            "a verified idle-stamina reserve, explicit opt-in travel-plan refill policy "
+            "(conservative 空闲行程补充 modal adapter with configurable OCR regions, "
+            "item/count/button/receipt checks and fail-closed cancel), "
             "auto navigation/exit modes and a total timeout. Never buys stamina; an "
             "insufficient-stamina prompt is cancelled and the task stops."
         )

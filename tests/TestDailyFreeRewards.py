@@ -17,7 +17,7 @@ from src.daily_plan import (
 from src.daily_extras import DailyExtrasRunner
 from src.daily_extras_reader import (
     MONTHLY_BUTTON_REGION, MONTHLY_DAYS_REGION, ActivitySnapshot, DailyExtrasReader,
-    ReputationSnapshot, AchievementSnapshot, MonthlySnapshot,
+    ReputationSnapshot, AchievementSnapshot, ExplorationSnapshot, MonthlySnapshot,
 )
 from src.daily_estate_assist import (
     AssistDone, AssistOverview, AssistReport, AssistRow, AssistTeam,
@@ -60,6 +60,9 @@ class StubExtrasReader(DailyExtrasReader):
     def menu_achievement_point(self, image):
         return (700, 300) if self.state.get("menu_state") == "second" else None
 
+    def menu_exploration_point(self, image):
+        return (850, 300) if self.state.get("menu_state") == "second" else None
+
     def signin_switch_point(self, image):
         return (200, 220)
 
@@ -82,6 +85,17 @@ class StubExtrasReader(DailyExtrasReader):
     def achievement(self, image):
         return self.state.get("achievement") if self._visible("achievement") else None
 
+    def exploration_page(self, image):
+        if not self._visible("exploration"):
+            return None
+        return self.state.get("exploration_page", "inner")
+
+    def exploration_subdistrict_point(self, image):
+        return self.state.get("subdistrict_point")
+
+    def exploration(self, image):
+        return self.state.get("exploration") if self._visible("exploration") else None
+
     def mail(self, image):
         return self.state.get("mail") if self._visible("mail") else None
 
@@ -89,9 +103,9 @@ class StubExtrasReader(DailyExtrasReader):
 class TestDailyPlanMigration(unittest.TestCase):
     def test_step_definitions_and_defaults(self):
         ids = [step.id for step in DAILY_STEPS]
-        self.assertEqual(len(ids), 15)
+        self.assertEqual(len(ids), 16)
         self.assertEqual(set(ids), set(DEFAULT_PLAN_ORDER))
-        self.assertEqual(len(DEFAULT_PLAN_ORDER), 15)
+        self.assertEqual(len(DEFAULT_PLAN_ORDER), 16)
         self.assertIn("estate_assist", STEP_BY_ID)
         self.assertEqual(STEP_BY_ID["estate_assist"].group, "assist")
         self.assertEqual(STEP_BY_ID["coffee_topup"].group, "topup")
@@ -101,6 +115,7 @@ class TestDailyPlanMigration(unittest.TestCase):
         self.assertFalse(STEP_BY_ID["consumable_topup"].default_enabled)
         self.assertFalse(STEP_BY_ID["signin"].default_enabled)
         self.assertFalse(STEP_BY_ID["forecast"].default_enabled)
+        self.assertFalse(STEP_BY_ID["exploration"].default_enabled)
         self.assertTrue(STEP_BY_ID["monthly"].default_enabled)
         config = {step.config_key: step.default_enabled for step in DAILY_STEPS}
         config.update({ORDER_KEY: list(DEFAULT_PLAN_ORDER), VERSION_KEY: 0})
@@ -123,7 +138,7 @@ class TestDailyPlanMigration(unittest.TestCase):
         order = config[ORDER_KEY]
         self.assertEqual(config[VERSION_KEY], PLAN_VERSION)
         self.assertNotIn("activity", order)
-        self.assertEqual(len(order), 15)
+        self.assertEqual(len(order), 16)
         split = order.index("signin")
         self.assertEqual(order[split + 1], "forecast")
         kept_original = [x for x in v8 if x != "activity"]
@@ -360,6 +375,71 @@ class TestDailyExtrasReaderNewPages(unittest.TestCase):
 
         with patch("src.daily_extras_reader.template_point", return_value=None):
             self.assertIsNone(reader.achievement(blank()))
+
+    def test_exploration_reads_prompt_based_chests_and_fails_closed(self):
+        reader = DailyExtrasReader(task=FakeOcrTask([]))
+
+        def rows(header=(), overview=(), districts=(), chest=()):
+            def words(r, image, region, threshold=.75, scale=1.0):
+                if region == (55, 18, 310, 105):
+                    return list(header)
+                if region == (45, 120, 225, 200):
+                    return list(overview)
+                if region == (40, 115, 390, 970):
+                    return list(districts)
+                if region == (105, 760, 835, 1055):
+                    return list(chest)
+                if region == (200, 380, 1750, 790):
+                    return [("城区探索", 600, 500)]
+                return []
+            return words
+
+        with patch("src.daily_extras_reader.words_1920", side_effect=rows()):
+            self.assertIsNone(reader.exploration_page(blank()))
+        with patch("src.daily_extras_reader.words_1920",
+                   side_effect=rows(header=[("城区探索", 120, 50)],
+                                    districts=[("莫戈街", 120, 300)])):
+            self.assertEqual(reader.exploration_page(blank()), "overview")
+        with patch("src.daily_extras_reader.words_1920",
+                   side_effect=rows(header=[("城区探索", 120, 50)],
+                                    overview=[("进度总览", 100, 150)])):
+            self.assertEqual(reader.exploration_page(blank()), "inner")
+        with patch("src.daily_extras_reader.words_1920",
+                   side_effect=rows(header=[("城区探索", 120, 50)])):
+            self.assertEqual(reader.exploration_page(blank()), "unknown")
+        with patch("src.daily_extras_reader.words_1920",
+                   side_effect=rows(header=[("城区探索", 120, 50)],
+                                    overview=[("进度总览", 100, 150)],
+                                    chest=[("待领取", 300, 900), ("已领取", 450, 900)])):
+            snap = reader.exploration(blank())
+            self.assertEqual(snap.kind, "ready")
+            self.assertEqual(snap.ready_points, ((300, 900),))
+            self.assertEqual(snap.point, (300, 900))
+        with patch("src.daily_extras_reader.words_1920",
+                   side_effect=rows(header=[("城区探索", 120, 50)],
+                                    overview=[("进度总览", 100, 150)],
+                                    chest=[("已领取", 450, 900), ("已开启", 550, 900)])):
+            snap = reader.exploration(blank())
+            self.assertEqual(snap.kind, "done")
+            self.assertEqual(len(snap.done_points), 2)
+        for bad_chest in (
+            [],
+            [("进度总览", 100, 150)],
+            [("待领取", 300, 900), ("可领取", 303, 902)],
+            [("待领取", 300, 900), ("已领取", 302, 901)],
+            [("待领取", 300, 900), ("购买", 600, 900)],
+        ):
+            with patch("src.daily_extras_reader.words_1920",
+                       side_effect=rows(header=[("城区探索", 120, 50)],
+                                        overview=[("进度总览", 100, 150)],
+                                        chest=bad_chest)):
+                self.assertEqual(reader.exploration(blank()).kind, "unknown", bad_chest)
+
+        with patch("src.daily_extras_reader.words_1920",
+                   side_effect=rows(header=[("城区探索", 120, 50)],
+                                    overview=[("进度总览", 100, 150)])), \
+                patch.object(reader, "is_menu", return_value=True):
+            self.assertIsNotNone(reader.menu_exploration_point(blank()))
 
 
 class ExtrasRunnerBase(unittest.TestCase):
@@ -643,6 +723,58 @@ class TestDailyExtrasRunners(ExtrasRunnerBase):
         self.assertEqual(self.ledger.snapshot().confirmed_count("daily_achievement"), 1)
         self.assertEqual(self.ledger.snapshot().pending, ())
 
+    def test_exploration_claims_chest_with_ledger_and_verifies_prompt_gone(self):
+        state = {"page": "world", "menu": False, "menu_state": "first"}
+
+        def on_click(session, x, y):
+            if state.get("menu") and (x, y) == (800, 300):
+                state["menu_state"] = "second"
+            elif state.get("menu") and (x, y) == (850, 300):
+                state["menu"] = False
+                state["page"] = "exploration"
+                state["exploration_page"] = "overview"
+                state["subdistrict_point"] = (520, 320)
+            elif state.get("page") == "exploration" and (x, y) == (520, 320):
+                state["exploration_page"] = "inner"
+                state["exploration"] = ExplorationSnapshot(
+                    "ready", ((300, 900),), (), ("待领取",))
+            elif state.get("page") == "exploration" and (x, y) == (300, 900):
+                state["got"] = True
+                state["pending_exploration"] = ExplorationSnapshot(
+                    "done", (), ((300, 900),), ("已领取",))
+            elif state.get("got") and (x, y) == (640, 661):
+                state["got"] = False
+                state["exploration"] = state["pending_exploration"]
+
+        state["on_click"] = on_click
+        runner, session = self.make_runner(state, ["exploration"])
+        report = runner.run()
+        self.assertEqual(report.outcome, "completed", report.reason)
+        self.assertEqual(report.sections, {"exploration": "claimed"})
+        self.assertEqual(session.clicks.count((300, 900)), 1)
+        self.assertEqual(self.ledger.snapshot().confirmed_count("daily_exploration"), 1)
+        self.assertEqual(self.ledger.snapshot().pending, ())
+
+    def test_exploration_unknown_prompt_stops_without_claim_click(self):
+        state = {"page": "world", "menu": False, "menu_state": "first"}
+
+        def on_click(session, x, y):
+            if state.get("menu") and (x, y) == (800, 300):
+                state["menu_state"] = "second"
+            elif state.get("menu") and (x, y) == (850, 300):
+                state["menu"] = False
+                state["page"] = "exploration"
+                state["exploration_page"] = "inner"
+                state["exploration"] = ExplorationSnapshot("unknown")
+
+        state["on_click"] = on_click
+        runner, session = self.make_runner(state, ["exploration"])
+        report = runner.run()
+        self.assertEqual(report.outcome, "failed")
+        self.assertEqual(report.sections, {"exploration": "failed"})
+        self.assertEqual(self.ledger.snapshot().archives, ())
+        self.assertEqual(self.ledger.snapshot().pending, ())
+
     def test_signin_claims_single_ready_day_and_verifies_state(self):
         before = ActivitySnapshot("ready", ((803, 515),), (
             "已领取", "已领取", "已领取", "待领取", "待签到", "待签到", "待签到"))
@@ -887,7 +1019,7 @@ class TopupStubReader(DailyTopupReader):
 
 
 class TestDailyTopupRunner(ExtrasRunnerBase):
-    def make_topup(self, state, sections, coffee_hook=None):
+    def make_topup(self, state, sections, coffee_hook=None, **runner_kwargs):
         clock = FakeClock()
 
         def on_press(session, key):
@@ -907,7 +1039,7 @@ class TestDailyTopupRunner(ExtrasRunnerBase):
             session, reader=TopupStubReader(state), stability_timeout=1.5,
             poll=.2, sections=sections, clock=clock, ledger=self.ledger,
             report_unselected=False, navigation_timeout=8.0,
-            coffee_hook=coffee_hook)
+            coffee_hook=coffee_hook, **runner_kwargs)
         return runner, session
 
     def test_consumable_gate_not_needed_when_activity_or_energy_or_task_done(self):
@@ -1026,6 +1158,7 @@ class TestDailyTopupRunner(ExtrasRunnerBase):
         self.assertEqual(len(seen), 1)
         self.assertEqual(seen[0].leisure, 0)
         self.assertEqual(seen[0].energy, 50)
+        self.assertEqual(seen[0].target_cost, 30)
 
         for tasks in (
             TopupTasks(99, 50, 10, 0, None),
@@ -1038,6 +1171,41 @@ class TestDailyTopupRunner(ExtrasRunnerBase):
             report = runner.run()
             self.assertEqual(report.sections, {"coffee_topup": "not_needed"}, tasks)
             self.assertEqual(seen, [])
+
+    def test_coffee_target_cost_follows_remaining_activity_and_budget(self):
+        seen = []
+        state = {"phase": "roam", "tasks": TopupTasks(76, 50, 0, 0, (1027, 300))}
+        runner, session = self.make_topup(
+            state, ["coffee_topup"],
+            coffee_hook=lambda item: seen.append(item) or True,
+            peak_budget=24)
+        report = runner.run()
+        self.assertEqual(report.sections, {"coffee_topup": "claimed"})
+        self.assertEqual(seen[0].target_cost, 24)
+
+        seen.clear()
+        state = {"phase": "roam", "tasks": TopupTasks(76, 50, 0, 0, (1027, 300))}
+        runner, session = self.make_topup(
+            state, ["coffee_topup"],
+            coffee_hook=lambda item: seen.append(item) or True,
+            peak_budget=18)
+        report = runner.run()
+        self.assertEqual(report.sections, {"coffee_topup": "claimed"})
+        self.assertEqual(seen[0].target_cost, 18)
+
+    def test_coffee_budget_below_minimum_stops_without_hook_or_click(self):
+        seen = []
+        state = {"phase": "roam", "tasks": TopupTasks(40, 50, 0, 0, None)}
+        runner, session = self.make_topup(
+            state, ["coffee_topup"],
+            coffee_hook=lambda item: seen.append(item) or True,
+            peak_budget=8)
+        report = runner.run()
+        self.assertEqual(report.sections, {"coffee_topup": "failed"})
+        self.assertIn("预算", report.reason)
+        self.assertEqual(seen, [])
+        self.assertEqual(state.get("clicks", []), [])
+        self.assertEqual(self.ledger.snapshot().pending, ())
 
     def test_coffee_unknown_leisure_fails_without_hook(self):
         seen = []

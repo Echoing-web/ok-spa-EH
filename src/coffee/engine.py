@@ -20,6 +20,10 @@ import numpy as np
 
 from . import vision
 from .options import IDLE_COST
+from .bill import (
+    PEAK_COST_PER_SHARE, PEAK_MAX_COST, PEAK_MIN_COST, PEAK_MINUS_POINT,
+    PeakBill, verify_peak_receipt,
+)
 from .refill import verify_refill
 from .reward import COSTS, verify_paid
 from src import keybindings
@@ -96,6 +100,12 @@ class CoffeeEngine:
         self.expected_cost = None
         self.allow_refill = False
         self.total_timeout = 0
+        # Daily-activity Peak top-up: target/cap idle-schedule cost (10-30,
+        # even).  None keeps the original unchecked Peak flow for manual runs.
+        self.peak_target_cost = None
+        self.peak_budget = None
+        self.peak_min_cost = PEAK_MIN_COST
+        self.peak_max_cost = PEAK_MAX_COST
         self.idle_clear = False
         self._frame = None
         self._match_cache = {}
@@ -301,20 +311,153 @@ class CoffeeEngine:
     def _verification_required(self):
         return bool(self.reserve or self.verify_cost or self.allow_refill)
 
-    def _read_reward_view(self, frame, two_buttons, expected_cost=None):
+    def _read_reward_view(self, frame, two_buttons, expected_cost=None,
+                          allow_peak_cost=False):
         reader = getattr(self.session, "read_reward", None)
         if not callable(reader):
             return None
+        kwargs = {"two_buttons": two_buttons, "expected_cost": expected_cost}
+        if allow_peak_cost:
+            kwargs["allow_peak_cost"] = True
         try:
-            return reader(
-                frame, two_buttons=two_buttons, expected_cost=expected_cost
-            )
+            return reader(frame, **kwargs)
         except CoffeeExit:
             raise
         except Exception as exc:
             if is_task_cancel(exc):
                 raise
             return None
+
+    def _peak_bill_required(self):
+        return self.peak_target_cost is not None or self.peak_budget is not None
+
+    def _read_peak_bill(self, frame):
+        reader = getattr(self.session, "read_peak_bill", None)
+        if not callable(reader):
+            return None
+        try:
+            return reader(frame)
+        except CoffeeExit:
+            raise
+        except Exception as exc:
+            if is_task_cancel(exc):
+                raise
+            return None
+
+    def _stable_peak_bill(self, frame=None, timeout=5.0):
+        deadline = self.session.now() + timeout
+        previous = None
+        while True:
+            current = self._read_peak_bill(frame if frame is not None else self._screen())
+            frame = None
+            if isinstance(current, PeakBill):
+                if current == previous:
+                    return current
+                previous = current
+            else:
+                previous = None
+            if self.session.now() >= deadline:
+                return None
+            self.session.sleep(0.085)
+
+    def _wait_peak_bill_after_adjust(self, previous_bill, timeout=5.0):
+        deadline = self.session.now() + timeout
+        previous = None
+        while True:
+            current = self._read_peak_bill(self._screen())
+            expected_change = (
+                isinstance(current, PeakBill)
+                and current.maximum == previous_bill.maximum
+                and current.balance == previous_bill.balance
+                and current.count == previous_bill.count - 1
+                and current.cost == previous_bill.cost - PEAK_COST_PER_SHARE
+                and current.coins == current.cost * 1000
+            )
+            if expected_change and current == previous:
+                return current
+            previous = current if expected_change else None
+            if self.session.now() >= deadline:
+                return None
+            self.session.sleep(0.085)
+
+    def _prepare_peak_bill(self, state, frame):
+        """Verify and optionally lower the Peak share count before claiming."""
+        bill = self._stable_peak_bill(frame)
+        if not isinstance(bill, PeakBill):
+            self._stop_claim(
+                "无法核对峰值营业份数、银币与空闲行程消耗，已停止，未领取奖励")
+        min_cost = self.peak_min_cost
+        max_cost = self.peak_max_cost
+        if type(min_cost) is not int or type(max_cost) is not int                 or min_cost < 2 or max_cost < min_cost or min_cost % 2 or max_cost % 2:
+            self._stop_claim("峰值补活跃消耗范围配置无效，已停止，未领取奖励")
+        allowed = self.peak_target_cost
+        if allowed is None:
+            allowed = self.peak_budget if self.peak_budget is not None else max_cost
+        if type(allowed) is not int or allowed < min_cost or allowed > max_cost or allowed % 2:
+            self._stop_claim(
+                f"峰值补活跃目标消耗应为 {min_cost}–{max_cost} 的偶数，"
+                "配置无效，已停止，未领取奖励")
+        if self.peak_budget is not None:
+            if (type(self.peak_budget) is not int or self.peak_budget < min_cost
+                    or self.peak_budget > max_cost or self.peak_budget % 2):
+                self._stop_claim("峰值补活跃预算配置无效，已停止，未领取奖励")
+            allowed = min(allowed, self.peak_budget)
+        if self.reserve:
+            allowed = min(allowed, bill.balance - self.reserve)
+        allowed = min(allowed, bill.balance)
+        allowed -= allowed % PEAK_COST_PER_SHARE
+        if allowed < min_cost or bill.balance < min_cost:
+            self._stop_claim(
+                f"峰值营业可用空闲行程不足 {min_cost} 点（余额 {bill.balance}，"
+                f"目标 {allowed}），已停止，未领取奖励")
+        if bill.maximum > 100:
+            self._stop_claim("峰值营业份数上限超过 100，未确认，已停止，未领取奖励")
+        adjustments = 0
+        while bill.cost > allowed:
+            if not bill.adjustable or bill.count < 2:
+                self._stop_claim(
+                    "峰值营业扣减按钮或份数未确认，无法下调到预算内，"
+                    "已停止，未领取奖励")
+            if bill.count - 1 < max(1, min_cost // PEAK_COST_PER_SHARE):
+                self._stop_claim(
+                    f"继续下调峰值营业份数将低于 {min_cost} 点，已停止，未领取奖励")
+            adjustments += 1
+            if adjustments > 20:
+                self._stop_claim("峰值营业份数下调次数超限，已停止，未领取奖励")
+            self._log(
+                "峰值营业下调份数", bill.count, "->", bill.count - 1,
+                "消耗", bill.cost, "->", bill.cost - PEAK_COST_PER_SHARE,
+                "目标", allowed,
+            )
+            self.session.click(*PEAK_MINUS_POINT)
+            self.session.sleep(0.22)
+            next_bill = self._wait_peak_bill_after_adjust(bill)
+            if not isinstance(next_bill, PeakBill):
+                self._stop_claim(
+                    "份数调整后账单与预期不符或未确认，已停止，未领取奖励")
+            bill = next_bill
+        if not (
+            min_cost <= bill.cost <= allowed <= max_cost
+            and bill.cost == bill.count * PEAK_COST_PER_SHARE
+            and bill.coins == bill.cost * 1000
+            and bill.balance - bill.cost >= self.reserve
+        ):
+            self._stop_claim(
+                "补活跃份数、消耗与银币不符，已停止，未领取奖励")
+        self._log(
+            "峰值营业账单已核对", f"{bill.count} 份", f"消耗 {bill.cost}",
+            f"银币 {bill.coins}", f"余额 {bill.balance}",
+        )
+        return bill
+
+    def _verify_peak_receipt_reward(self, state):
+        after = self._read_reward_view(
+            state.frame, False, None, allow_peak_cost=True)
+        if not verify_peak_receipt(state.reward_before, after):
+            self._stop_claim(
+                "领奖后余额、消耗与到账回执未通过核对，已停止，请核对待核记录"
+            )
+        state.reward_before = None
 
     def _refill_and_reread(self, state, reason, reading, two_buttons, expected):
         result, why = self._run_refill_hook(reason, reading.energy)
@@ -757,6 +900,8 @@ class CoffeeEngine:
             if self._match(a, "claim3") <= 0.75:
                 return _CONTINUE
             self._save(a, "reward")
+            if self._peak_bill_required():
+                state.reward_before = self._prepare_peak_bill(state, a)
             r = a[925:952, 1332:1362].astype(int)
             if ((r[:, :, 2] > 150) & (r[:, :, 1] < 100)).sum() > 30:
                 # 消耗数字变红 = 体力不够，点领取会弹补充窗口
@@ -809,7 +954,9 @@ class CoffeeEngine:
             state.frame = self._screen()
             if not self._receipt(state.frame):
                 return _CONTINUE
-            if self._verification_required():
+            if self._peak_bill_required() and isinstance(state.reward_before, PeakBill):
+                self._verify_peak_receipt_reward(state)
+            elif self._verification_required():
                 self._verify_receipt_reward(state, False)
             if self._finish_claim(state):
                 return True

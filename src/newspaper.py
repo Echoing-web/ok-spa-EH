@@ -8,7 +8,8 @@ from src.manual_flow import ManualFlowRunner
 from src.newspaper_rules import (
     BOARD_STATES, CANDIDATE_CARD, CLOSE_X, DRAG_DURATION, DRAG_SETTLE,
     MENU_NEXT_PAGE, MODAL_STATES, OVERLAY_DISMISS, STRATEGY_AUTO,
-    classify_rows, normalize_strategy, slot_sequence,
+    NewspaperReading, classify_rows, normalize_strategy, parse_candidates,
+    plan_drag, slot_sequence,
 )
 
 NEWSPAPER_TASK_NAME = "AutoNewspaperTask"
@@ -29,16 +30,17 @@ class NewspaperReader(RewardsReader):
     def read(self, image):
         rows = self.full_rows(image)
         reading = classify_rows(rows)
+        if reading.state == "ready":
+            return NewspaperReading(
+                reading.state, reading.point, reading.confirm_point,
+                reading.cancel_point, reading.texts, parse_candidates(rows))
         if reading.state == "unknown":
             if self.scene(image) == "got":
-                from src.newspaper_rules import NewspaperReading
                 return NewspaperReading("reward_overlay", texts=reading.texts)
             g = gray(image)
             if self.world(g):
-                from src.newspaper_rules import NewspaperReading
                 return NewspaperReading("world", texts=reading.texts)
             if self.is_menu(g):
-                from src.newspaper_rules import NewspaperReading
                 return NewspaperReading("menu_page1", texts=reading.texts)
         return reading
 
@@ -65,6 +67,7 @@ class NewspaperRunner(ManualFlowRunner):
         self.transition_timeout = float(transition_timeout)
         self.publish_timeout = float(publish_timeout)
         self.closed = False
+        self.layout_plans = []
 
     # ------------------------------------------------------------ reading
     def _read(self, image=None):
@@ -179,6 +182,36 @@ class NewspaperRunner(ManualFlowRunner):
             "拖放后未能确认发报版面状态；停止后续拖放。",
         )
 
+    def _layout_source(self):
+        sources = []
+        for plan in self.layout_plans:
+            if plan.source not in sources:
+                sources.append(plan.source)
+        return "+".join(sources) if sources else "none"
+
+    def _layout_reasons(self):
+        reasons = []
+        for plan in self.layout_plans:
+            if plan.reason not in reasons:
+                reasons.append(plan.reason)
+        return "；".join(reasons)
+
+    def _layout_detail(self):
+        return {
+            "layout_source": self._layout_source(),
+            "layout_reasons": self._layout_reasons(),
+            "layout_steps": [
+                {
+                    "origin": list(plan.origin) if plan.origin else None,
+                    "slot": list(plan.slot) if plan.slot else None,
+                    "source": plan.source,
+                    "selected_text": plan.selected_text,
+                    "selected_score": plan.selected_score,
+                }
+                for plan in self.layout_plans
+            ],
+        }
+
     def _fill_slots(self, strategy):
         for index, slot in enumerate(slot_sequence(strategy)):
             self._check()
@@ -193,8 +226,18 @@ class NewspaperRunner(ManualFlowRunner):
                 )
                 if reading.state != "ready":
                     return reading
-            self._note(f"发报 · 将首张候选讯息拖入第 {index + 1} 栏。")
-            self._drag(*CANDIDATE_CARD, *slot,
+            plan = plan_drag(
+                strategy, candidates=reading.candidates, slot=slot,
+                slot_index=index, fallback_origin=CANDIDATE_CARD)
+            self.layout_plans.append(plan)
+            self._note(f"发报 · {plan.reason}")
+            if plan.action != "drag" or plan.origin is None:
+                raise RewardsError(
+                    plan.reason, code="layout_uncalibrated")
+            self._note(
+                f"发报 · 将候选「{plan.selected_text or '顶部候选卡'}」"
+                f"拖入第 {index + 1} 栏（策略 {strategy}，来源 {plan.source}）。")
+            self._drag(*plan.origin, *slot,
                        duration=DRAG_DURATION, settle_time=DRAG_SETTLE)
             self._wait(0.15)
             reading = self._observe_drag_result(2.5)
@@ -217,7 +260,10 @@ class NewspaperRunner(ManualFlowRunner):
         self._start_claim(
             kind=NEWSPAPER_CLAIM_KIND, task_name=NEWSPAPER_TASK_NAME,
             label="交付印版", point=point,
-            detail={"strategy": self.strategy, "flow": "交付印版"},
+            detail={
+                "strategy": self.strategy, "flow": "交付印版",
+                **self._layout_detail(),
+            },
             expected={"evidence": PUBLISH_EVIDENCE},
         )
 
@@ -376,12 +422,14 @@ class NewspaperRunner(ManualFlowRunner):
             code="board_unknown")
 
     def run(self):
+        self.layout_plans = []
         result = {
             "outcome": "failed",
             "reason": "",
             "published": False,
             "returned_home": False,
             "strategy": self.strategy,
+            "layout_source": "none",
             "notes": self.report.notes,
         }
         error = None
@@ -401,7 +449,8 @@ class NewspaperRunner(ManualFlowRunner):
                 result["outcome"] = "unconfirmed"
             elif code in ("pending_review", "pending_store", "capture",
                           "input_guard", "foreground", "config", "navigation",
-                          "menu_entry", "publish_button", "unexpected_state"):
+                          "menu_entry", "publish_button", "unexpected_state",
+                          "layout_uncalibrated"):
                 result["outcome"] = "blocked"
             else:
                 result["outcome"] = "failed"
@@ -418,5 +467,8 @@ class NewspaperRunner(ManualFlowRunner):
                 result["returned_home"] = False
             if not result["returned_home"]:
                 self._note("发报 · 未能确认返回大世界/主菜单。")
+        result["layout_source"] = self._layout_source()
+        result["layout_reasons"] = self._layout_reasons()
+        result["layout_steps"] = self._layout_detail()["layout_steps"]
         result["notes"] = list(self.report.notes)
         return result

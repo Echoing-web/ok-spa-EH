@@ -2938,7 +2938,8 @@ class TestAutoTrainingIntegration(unittest.TestCase):
             "Estate assistance (claim + dispatch)=skipped; Partner gifts=skipped; "
             "Roam rewards=completed; Detective Pass rewards=completed; "
             "Stage Plan rewards=completed; Reputation rewards (履迹)=skipped; "
-            "Achievement rewards=skipped; Opening sign-in rewards=skipped; "
+            "Achievement rewards=skipped; Exploration rewards (城区探索)=skipped; "
+            "Opening sign-in rewards=skipped; "
             "Fourteen-day forecast rewards=skipped; Mail claim-all=skipped; "
             "Activity top-up · Peak coffee=skipped; "
             "Activity top-up · Green consumable=skipped.",

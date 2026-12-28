@@ -96,6 +96,13 @@ DAILY_STEPS = (
         "Open the achievement overview from the Esc menu's second page and click only a unique 全部领取/一键领取 button. Stops when shop, purchase or confirmation wording appears or the button state is unclear.",
     ),
     DailyStep(
+        "exploration", "Claim Exploration Rewards", "extras", False,
+        "探索奖励（城区探索）",
+        "Esc 主菜单第二页进入城区探索，只按可配置 OCR 提示词与区域识别明确显示“待领取/可领取”的宝箱并逐个核验；提示词、区域或按钮状态不明确时保守停止，不点击、不购买。",
+        "Exploration rewards (城区探索)",
+        "Open 城区探索 from the Esc menu's second page and claim only chests whose configurable OCR prompts and region explicitly show 待领取/可领取, verifying each claim. Unknown prompts, regions or button states stop conservatively without clicking or buying.",
+    ),
+    DailyStep(
         "signin", "Claim Sign-in Rewards", "extras", False,
         "开幕签到奖励",
         "在城中大事活动页只读取并领取开幕签到当天唯一明确的“待领取”奖励，校验日期顺序并核对状态变化或回执；不推断日期、不领取未到天数的奖励。",
@@ -140,16 +147,16 @@ DAILY_STEPS = (
     DailyStep(
         "coffee_topup", "Top Up Activity with Coffee", "topup", False,
         "补活跃 · 峰值咖啡",
-        "默认关闭。仅当城中漫游活跃 < 100、当日精力消耗 < 150 且空闲行程任务未完成时，最多跑一局峰值营业并核对一次领奖；不足或未知时跳过/停止，不改为日常营业。",
+        "默认关闭。仅当活跃度低于 100、当日精力消耗低于 150 且空闲行程任务未完成时，运行一局峰值营业并核对一次领奖；空闲行程消耗会在 10–30 之间以 2 为步长按剩余活跃与预算下调（默认补活跃优先级：消耗品→咖啡→历练，每条路径上限 1 次）。读数未知或不足时跳过/停止且不消费，绝不改为日常营业。",
         "Activity top-up · Peak coffee",
-        "Off by default. Only when activity < 100, daily energy spent < 150 and the idle-schedule task is incomplete, run one Peak Service shift and verify one claim. Skips or stops when insufficient or unknown; never switches to Daily Service.",
+        "Off by default. Only when activity < 100, daily energy spent < 150 and the idle-schedule task is incomplete, runs one Peak Service shift and verifies one claim; the idle-schedule cost is lowered in 2-point steps between 10 and 30 to fit the remaining activity and budget (default top-up priority: consumable → coffee → training, one use per path). Skips or stops without consuming when readings are unknown or insufficient; never switches to Daily Service.",
     ),
     DailyStep(
         "consumable_topup", "Top Up Activity with Consumable", "topup", False,
         "补活跃 · 绿色消耗品",
-        "默认关闭。仅当活跃 < 100、当日精力消耗 < 150 且“使用任意 1 个消耗品”为 0/1 时，从背包选择可见绿底物品中库存最多的一种使用 1 个并核对库存减 1；不购买、不重复确认。",
+        "默认关闭。仅当活跃度低于 100、当日精力消耗低于 150 且“使用任意 1 个消耗品”为 0/1 时，使用一个可见的绿色品质物品并核对库存减 1（默认补活跃优先级：消耗品→咖啡→历练，每条路径上限 1 次）。读数未知或路径上限不足时停止且不消费；不购买、不重复确认。",
         "Activity top-up · Green consumable",
-        "Off by default. Only when activity < 100, daily energy spent < 150 and 使用任意 1 个消耗品 is 0/1, use one of the most abundant visible green-quality items and verify inventory drops by one. Never buys or repeats confirmation.",
+        "Off by default. Only when activity < 100, daily energy spent < 150 and 使用任意 1 个消耗品 is 0/1, uses one visible green-quality item and verifies inventory drops by one (default top-up priority: consumable → coffee → training, one use per path). Unknown readings or path limits stop without consuming; never buys or repeats confirmation.",
     ),
 )
 STEP_BY_ID = {step.id: step for step in DAILY_STEPS}
@@ -157,8 +164,8 @@ STEP_BY_ID = {step.id: step for step in DAILY_STEPS}
 # ran as an embedded option.  It can still be moved anywhere on the page.
 DEFAULT_PLAN_ORDER = (
     "training", "monthly", "estate", "estate_assist", "gifts", "roam", "pass",
-    "plan", "reputation", "achievement", "signin", "forecast", "mail",
-    "coffee_topup", "consumable_topup",
+    "plan", "reputation", "achievement", "exploration", "signin", "forecast",
+    "mail", "coffee_topup", "consumable_topup",
 )
 # Retired v7 step. These snapshots still include it so older saved orders can
 # be recognized, upgraded, and stripped without reordering any kept step.
@@ -178,6 +185,7 @@ _V9_ADDED_IDS = (
     "monthly", "estate_assist", "reputation", "achievement",
     "coffee_topup", "consumable_topup",
 )
+_V10_ADDED_IDS = ("exploration",)
 STEP_CONFIG_KEYS = tuple(step.config_key for step in DAILY_STEPS)
 
 
@@ -189,7 +197,7 @@ def step_text(step_id: str) -> tuple[str, str, str, str]:
 
 ORDER_KEY = "Daily Plan Order"
 VERSION_KEY = "Daily Plan Version"
-PLAN_VERSION = 9
+PLAN_VERSION = 10
 RETIRED_STEP_IDS = ("coffee_idle",)
 _LEGACY_PLAN_ORDER = ("estate", "roam", "pass", "plan", "signin", "mail")
 # Compatibility key from the original single-master implementation. It is read

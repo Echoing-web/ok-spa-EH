@@ -66,7 +66,10 @@ VIDEO_EXTENSIONS = (".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v", ".flv", ".w
 DEFAULT_IMAGE_INTERVAL = 0.5
 FLOWS = ("estate", "rewards", "extras", "cardgame")
 REWARD_SECTIONS = ("roam", "pass", "plan")
-EXTRAS_SECTIONS = ("signin", "forecast", "reputation", "achievement", "monthly", "mail")
+EXTRAS_SECTIONS = (
+    "signin", "forecast", "reputation", "achievement", "exploration",
+    "monthly", "mail",
+)
 CARDGAME_MODES = ("campaign", "single", "pilot")
 
 
@@ -680,6 +683,7 @@ def _extras_readings(reader, picture, readings: dict[str, Any]) -> None:
     for key, call in (
         ("signin", reader.signin), ("forecast", reader.forecast),
         ("reputation", reader.reputation), ("achievement", reader.achievement),
+        ("exploration", reader.exploration),
         ("monthly", reader.monthly), ("mail", reader.mail),
     ):
         try:
@@ -1025,7 +1029,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="which existing flow to replay (default: estate)")
     parser.add_argument("--sections", help=(
         "comma-separated starting sections: rewards roam,pass,plan; "
-        "extras signin,forecast,reputation,achievement,monthly,mail"
+        "extras signin,forecast,reputation,achievement,exploration,monthly,mail"
     ))
     parser.add_argument("--mode", choices=CARDGAME_MODES, default="campaign",
                         help="cardgame runner mode (default: campaign)")

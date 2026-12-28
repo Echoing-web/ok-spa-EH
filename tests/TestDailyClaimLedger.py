@@ -351,7 +351,7 @@ class TestGiftGroupIsolation(_LedgerCase):
         self.assertEqual([r["id"] for r in snapshot.blocking_for(GIFT_GROUP)], [record["id"]])
         self.assertTrue(snapshot.blocked_for(GIFT_GROUP))
         for kind in ("daily_roam", "daily_pass", "daily_plan", "daily_activity", "daily_mail",
-                     "daily_reputation", "daily_achievement", "daily_monthly",
+                     "daily_reputation", "daily_achievement", "daily_exploration", "daily_monthly",
                      "daily_estate_assist", "daily_topup_coffee", "daily_topup_item",
                      "coffee", "training", "red_vine"):
             self.assertEqual(snapshot.blocking_for(kind), (), kind)
@@ -378,6 +378,7 @@ class TestDailyReviewLabels(unittest.TestCase):
             "daily_activity": ("日常活动页领奖", "自动日常（活动页）"),
             "daily_reputation": ("日常声望领奖", "自动日常（声望）"),
             "daily_achievement": ("日常成就领奖", "自动日常（成就）"),
+            "daily_exploration": ("日常探索领奖", "自动日常（探索）"),
             "daily_monthly": ("日常小月卡领奖", "自动日常（小月卡）"),
             "daily_estate_assist": ("日常地产协助", "自动日常（地产协助）"),
             "daily_topup_coffee": ("日常补活跃·峰值咖啡", "自动日常（补活跃·峰值咖啡）"),

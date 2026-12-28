@@ -11,7 +11,7 @@ anything; the coffee step never switches to Daily Service.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 import cv2
@@ -25,6 +25,10 @@ from src.coffee.navigation import leave_workshop
 from src.activity_nav import NavigationError, ensure_ready
 from src.daily_rewards import DailyRewardsRunner, RewardsError
 from src.daily_rewards_reader import RewardsReader, gray
+from src.daily_topup_strategy import (
+    ACTIVITY_GOAL, DEFAULT_PATH_PRIORITY, PEAK_MAX_COST, PEAK_MIN_COST,
+    plan_activity_topup,
+)
 
 
 SCORE_AREA = (204, 511, 307, 572)
@@ -52,6 +56,7 @@ class TopupTasks:
     leisure: int | None
     item: int | None
     go_point: tuple[int, int] | None = None
+    target_cost: int | None = None
 
 
 @dataclass(frozen=True)
@@ -259,7 +264,10 @@ class DailyTopupRunner(DailyRewardsRunner):
 
     def __init__(self, session, reader=None, stability_timeout=8.0, poll=.3,
                  sections=None, report_unselected=False, clock=None, ledger=None,
-                 navigation_timeout=45.0, coffee_hook=None):
+                 navigation_timeout=45.0, coffee_hook=None,
+                 activity_goal=ACTIVITY_GOAL, peak_budget=PEAK_MAX_COST,
+                 path_priority=DEFAULT_PATH_PRIORITY, path_limits=None,
+                 path_gains=None, training_hook=None):
         super().__init__(
             session, reader=reader if reader is not None else
             DailyTopupReader(task=getattr(session, "task", None)),
@@ -268,6 +276,12 @@ class DailyTopupRunner(DailyRewardsRunner):
         )
         self.navigation_timeout = float(navigation_timeout)
         self.coffee_hook = coffee_hook
+        self.activity_goal = activity_goal
+        self.peak_budget = peak_budget
+        self.path_priority = tuple(path_priority)
+        self.path_limits = dict(path_limits) if path_limits else {}
+        self.path_gains = dict(path_gains) if path_gains else {}
+        self.training_hook = training_hook
         self._topup_tasks = None
 
     # ---- shared state ----------------------------------------------
@@ -317,6 +331,52 @@ class DailyTopupRunner(DailyRewardsRunner):
                 return False
         return True
 
+    def _authorized_paths(self):
+        mapping = {"coffee_topup": "coffee", "consumable_topup": "consumable"}
+        paths = [mapping[name] for name in self.enabled_sections if name in mapping]
+        if callable(self.training_hook):
+            paths.append("training")
+        return tuple(paths)
+
+    def plan_fill(self, state):
+        """Return the pure fill plan for one confirmed TopupTasks reading."""
+        return plan_activity_topup(
+            score=state.score,
+            energy=state.energy,
+            leisure=state.leisure,
+            item=state.item,
+            goal=self.activity_goal,
+            budget=self.peak_budget,
+            path_priority=self.path_priority,
+            path_limits=self.path_limits,
+            path_gains=self.path_gains,
+            authorized=self._authorized_paths(),
+            training_available=callable(self.training_hook),
+        )
+
+    def _require_action(self, state, section, path):
+        plan = self.plan_fill(state)
+        action = plan.action_for(path)
+        if action is not None:
+            return plan, action
+        if plan.outcome == "complete":
+            return plan, None
+        if plan.outcome == "unknown":
+            raise RewardsError(
+                "补活跃策略状态未知（" + "、".join(plan.reasons) + "）；不消费并停止。",
+                code="topup_state")
+        if path == "coffee" and any(
+                reason.startswith("coffee_budget") for reason in plan.reasons):
+            raise RewardsError(
+                "峰值咖啡预算或余额不足（剩余活跃 "
+                f"{plan.remaining}，路线：{'、'.join(plan.reasons)}）；不消费并停止。",
+                code="topup_budget")
+        if plan.reasons and all(reason.endswith("_limit_zero") for reason in plan.reasons):
+            raise RewardsError("补活跃路径上限为 0；不消费。", code="topup_limit")
+        raise RewardsError(
+            "没有可确认的补活跃路径（" + "、".join(plan.reasons) + "）；不消费并停止。",
+            code="topup_unavailable")
+
     # ---- coffee ----------------------------------------------------
     def _coffee_topup(self):
         self._check_pending("coffee_topup")
@@ -328,11 +388,20 @@ class DailyTopupRunner(DailyRewardsRunner):
                 f"补活跃·咖啡跳过：活跃 {state.score}/100，精力 {state.energy}/150，"
                 f"空闲行程 {state.leisure}/10。")
             return
+        plan, action = self._require_action(state, "coffee_topup", "coffee")
+        if action is None:
+            self.report.sections["coffee_topup"] = "not_needed"
+            self._note("补活跃·咖啡跳过：活跃已达到目标。")
+            return
         self._ensure_home()
         self._check()
         hook = self.coffee_hook or self._launch_peak_coffee
+        planned = replace(state, target_cost=action.target_cost)
+        self._note(
+            f"补活跃·峰值咖啡计划：剩余活跃 {plan.remaining}，"
+            f"目标消耗 {action.target_cost} 空闲行程（10–30，按预算下调）。")
         try:
-            result = hook(state)
+            result = hook(planned)
         except RewardsError:
             raise
         except CoffeeExit as exc:
@@ -351,7 +420,7 @@ class DailyTopupRunner(DailyRewardsRunner):
         self.report.claim_confirmed = True
         self._note(
             f"补活跃·峰值咖啡：活跃 {state.score}/100，精力 {state.energy}/150，"
-            f"空闲行程 {state.leisure}/10；峰值营业领奖已确认。")
+            f"空闲行程 {state.leisure}/10，目标消耗 {planned.target_cost}；峰值营业领奖已确认。")
         self._ensure_home()
 
     def _launch_peak_coffee(self, state):
@@ -362,6 +431,7 @@ class DailyTopupRunner(DailyRewardsRunner):
                 "source": "daily_topup", "mode": "peak",
                 "activity": state.score, "energy": state.energy,
                 "leisure": state.leisure,
+                "target_cost": getattr(state, "target_cost", None),
             },
         )
         # Re-check after navigation: another run may have created a pending record.
@@ -377,6 +447,10 @@ class DailyTopupRunner(DailyRewardsRunner):
                 ensure_ready("coffee", session)
                 engine = CoffeeEngine(session, return_after_claim=True)
                 engine.claim_budget = budget
+                engine.peak_target_cost = getattr(state, "target_cost", None)
+                engine.peak_budget = getattr(state, "target_cost", None)
+                engine.peak_min_cost = PEAK_MIN_COST
+                engine.peak_max_cost = PEAK_MAX_COST
                 engine.run("Peak")
                 budget.check_complete()
             finally:
@@ -412,6 +486,11 @@ class DailyTopupRunner(DailyRewardsRunner):
             self._note(
                 f"补活跃·消耗品跳过：活跃 {state.score}/100，精力 {state.energy}/150，"
                 f"消耗品任务 {state.item}/1。")
+            return
+        plan, action = self._require_action(state, "consumable_topup", "consumable")
+        if action is None:
+            self.report.sections["consumable_topup"] = "not_needed"
+            self._note("补活跃·消耗品跳过：活跃已达到目标。")
             return
         if state.go_point is None:
             raise RewardsError(
@@ -449,7 +528,9 @@ class DailyTopupRunner(DailyRewardsRunner):
             image = self._capture()
         if self.reader.food_details(image, fresh_choice) != food:
             raise RewardsError("点击前消耗品详情或数量未确认；未使用物品。", code="topup_changed")
-        self._note(f"补活跃·消耗品：{food} ×{fresh_choice.count}，使用 1 个")
+        self._note(
+            f"补活跃·消耗品计划：剩余活跃 {plan.remaining}，上限 {action.limit}，"
+            f"使用 1 个 {food} ×{fresh_choice.count}")
         self._claim("consumable_topup", f"使用 {food} ×1", *USE_POINT)
         self._settle_consumable(fresh_choice, food)
         self.report.sections["consumable_topup"] = "claimed"

@@ -72,6 +72,7 @@ def parse_reward(
     button_words=(),
     two_buttons=False,
     expected_cost=None,
+    allow_peak_cost=False,
 ):
     """Turn OCR word groups into a validated ready/paid reward view.
 
@@ -93,7 +94,11 @@ def parse_reward(
         if amount % CURRENCY_PER_COST:
             return None
         cost = amount // CURRENCY_PER_COST
-        if cost not in COSTS:
+        if allow_peak_cost:
+            if (cost < 10 or cost > 30 or cost % 2
+                    or cost * CURRENCY_PER_COST != amount):
+                return None
+        elif cost not in COSTS:
             return None
         if expected_cost is not None and cost != expected_cost:
             return None
@@ -131,7 +136,8 @@ def verify_paid(before, after):
     )
 
 
-def read_reward(frame, read_words, *, two_buttons=False, expected_cost=None):
+def read_reward(frame, read_words, *, two_buttons=False, expected_cost=None,
+                allow_peak_cost=False):
     """Read one reward/receipt frame through ``read_words(region)``.
 
     ``read_words`` takes a ``(x, y, right, bottom)`` reference region and
@@ -154,6 +160,7 @@ def read_reward(frame, read_words, *, two_buttons=False, expected_cost=None):
             amount_words=read_words((899, 534, 1026, 648)),
             two_buttons=two_buttons,
             expected_cost=expected_cost,
+            allow_peak_cost=allow_peak_cost,
         )
     return parse_reward(
         balance_words=balance_words,

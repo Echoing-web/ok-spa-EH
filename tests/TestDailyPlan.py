@@ -72,8 +72,8 @@ class TestDailyPlanModel(unittest.TestCase):
         saved = ["training", "mail", "roam", "estate", "signin", "pass", "plan"]
         self.assertEqual(normalize_order(saved), [
             "training", "mail", "roam", "monthly", "estate", "reputation",
-            "achievement", "signin", "forecast", "pass", "plan", "estate_assist",
-            "gifts", "coffee_topup", "consumable_topup",
+            "achievement", "exploration", "signin", "forecast", "pass", "plan",
+            "estate_assist", "gifts", "coffee_topup", "consumable_topup",
         ])
 
     def test_migration_runs_once_and_legacy_off_does_not_reactivate_claims(self):
@@ -120,8 +120,8 @@ class TestDailyPlanModel(unittest.TestCase):
         self.assertTrue(migrate_plan(config))
         self.assertEqual(config[ORDER_KEY], [
             "training", "mail", "roam", "monthly", "estate", "reputation",
-            "achievement", "signin", "forecast", "pass", "plan", "estate_assist",
-            "gifts", "coffee_topup", "consumable_topup",
+            "achievement", "exploration", "signin", "forecast", "pass", "plan",
+            "estate_assist", "gifts", "coffee_topup", "consumable_topup",
         ])
         self.assertEqual(config[VERSION_KEY], PLAN_VERSION)
         self.assertFalse(migrate_plan(config))
@@ -179,8 +179,8 @@ class TestDailyPlanModel(unittest.TestCase):
         self.assertEqual(shift_step(original, "training", -1), original)
         self.assertEqual(shift_step(original, "gifts", 1), [
             "training", "monthly", "estate", "estate_assist", "roam", "gifts",
-            "pass", "plan", "reputation", "achievement", "signin", "forecast",
-            "mail", "coffee_topup", "consumable_topup",
+            "pass", "plan", "reputation", "achievement", "exploration", "signin",
+            "forecast", "mail", "coffee_topup", "consumable_topup",
         ])
         self.assertEqual(shift_step(original, "unknown", 1), original)
         plan_index = original.index("plan")
@@ -191,13 +191,13 @@ class TestDailyPlanModel(unittest.TestCase):
         # Drop before/after accounts for removing the source first, both ways.
         self.assertEqual(place_step(original, "mail", "estate", True), [
             "training", "monthly", "mail", "estate", "estate_assist", "gifts",
-            "roam", "pass", "plan", "reputation", "achievement", "signin",
-            "forecast", "coffee_topup", "consumable_topup",
+            "roam", "pass", "plan", "reputation", "achievement", "exploration",
+            "signin", "forecast", "coffee_topup", "consumable_topup",
         ])
         self.assertEqual(place_step(original, "estate", "mail", False), [
             "training", "monthly", "estate_assist", "gifts", "roam", "pass",
-            "plan", "reputation", "achievement", "signin", "forecast", "mail",
-            "estate", "coffee_topup", "consumable_topup",
+            "plan", "reputation", "achievement", "exploration", "signin",
+            "forecast", "mail", "estate", "coffee_topup", "consumable_topup",
         ])
         self.assertEqual(place_step(original, "mail", "roam", False)[:6],
                          ["training", "monthly", "estate", "estate_assist", "gifts", "roam"])
@@ -406,7 +406,7 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
                           "daily_rewards", "daily_extras", "daily_rewards"])
         self.assertEqual(report["modules"][0]["outcome"], "plan=claimed")
         self.assertIn(
-            "Disabled daily steps: reputation, achievement, forecast, gifts, "
+            "Disabled daily steps: reputation, achievement, exploration, forecast, gifts, "
             "estate_assist, coffee_topup, consumable_topup.",
             report["message"])
         task._run_training.assert_called_once_with()
@@ -433,7 +433,7 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
         saved = self.saved_report(task)
         self.assertIn(
             "Disabled daily steps: roam, pass, monthly, reputation, achievement, "
-            "signin, forecast, mail, training, gifts, estate_assist, "
+            "exploration, signin, forecast, mail, training, gifts, estate_assist, "
             "coffee_topup, consumable_topup.",
             saved["message"])
 
@@ -500,6 +500,7 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
         self.assertIn(
             "Step results: Mail claim-all=failed; Detective Pass rewards=failed; "
             "Reputation rewards (履迹)=skipped; Achievement rewards=skipped; "
+            "Exploration rewards (城区探索)=skipped; "
             "Opening sign-in rewards=failed; Fourteen-day forecast rewards=skipped; "
             "Monthly card daily reward=failed; City Estate income=completed; "
             "Roam rewards=failed; Stage Plan rewards=completed; Auto Training=skipped; "
@@ -600,12 +601,12 @@ class TestDailyPlanPanel(unittest.TestCase):
             original = [step.id for step in DAILY_STEPS]
             assert [r.step.id for r in panel.rows.values()] == original
             assert panel.rows['mail'].switch.isChecked() is False
-            assert panel.count_label.text() == '已启用 5 / 15'
+            assert panel.count_label.text() == '已启用 5 / 16'
 
             panel.rows['mail'].switch.click()
             app.processEvents()
             assert config['Claim Mail Rewards'] is True
-            assert panel.count_label.text() == '已启用 6 / 15'
+            assert panel.count_label.text() == '已启用 6 / 16'
             assert panel.rows['mail'].switch.accessibleName().endswith('切换此步骤。')
             assert all(row.switch.toolTip() == '' for row in panel.rows.values())
 
@@ -638,7 +639,7 @@ class TestDailyPlanPanel(unittest.TestCase):
             assert panel._ordered_rows()[0].step.id == 'mail'
             panel.finish_drag(commit=False)
             assert panel.order() == original
-            assert [panel._rows_layout.itemAt(i).widget().step.id for i in range(15)] == original
+            assert [panel._rows_layout.itemAt(i).widget().step.id for i in range(16)] == original
 
             # Keyboard reordering works on the focused grip, in both directions.
             from PySide6.QtCore import QEvent
@@ -788,7 +789,7 @@ class TestDailyPlanPanel(unittest.TestCase):
             panel.show()
             app.processEvents()
             assert panel.heading.isHidden()
-            assert panel.count_label.text() == '3 of 15 on'
+            assert panel.count_label.text() == '3 of 16 on'
             assert panel.rows['estate'].title_label.text() == 'City Estate income'
             assert panel.rows['roam'].switch.accessibleName().startswith('Roam rewards: off')
             config['Claim Roam Rewards'] = True
@@ -799,10 +800,10 @@ class TestDailyPlanPanel(unittest.TestCase):
             changed = []
             panel.value_changed.connect(changed.append)
             panel.update_value()
-            assert panel.count_label.text() == '4 of 15 on'
+            assert panel.count_label.text() == '4 of 16 on'
             assert panel.rows['roam'].switch.isChecked()
             assert panel.order()[5:8] == ['roam','plan','pass']
-            assert [panel._rows_layout.itemAt(i).widget().step.id for i in range(15)] == panel.order()
+            assert [panel._rows_layout.itemAt(i).widget().step.id for i in range(16)] == panel.order()
             assert changed == []
             assert not panel.grab().isNull()
             print('DAILY_PLAN_EN_OK')
@@ -877,7 +878,7 @@ class TestDailyTasksPage(unittest.TestCase):
                 expected = [daily_queue.builtin_row(step_id)['key'] for step_id in DEFAULT_PLAN_ORDER]
                 assert list(page._row_widgets) == expected
                 assert [row['key'] for row in page._rows] == expected
-                assert page.count_label.text() == '已启用 5 / 15'
+                assert page.count_label.text() == '已启用 5 / 16'
                 assert page.add_button.isEnabled() is False
                 assert '选单' in page.add_button.toolTip()
                 combo = [
@@ -1009,7 +1010,7 @@ class TestDailyTasksPage(unittest.TestCase):
                 assert page.detail_title.text() == 'Daily Tasks'
                 assert page.run_button.text() == 'Start'
                 assert 'City Estate' not in page.detail_description.text()
-                assert page.count_label.text() == '5 of 15 on'
+                assert page.count_label.text() == '5 of 16 on'
                 combo_texts = [page.add_combo.itemText(i) for i in range(page.add_combo.count())]
                 assert combo_texts == ['Choose a step or task to add…', 'Coffee Workshop', 'Coffee Idle Cleanup', 'Auto Training', 'Redvine Card Game', 'Hilbert Hotel', 'Auto Bounty', 'Auto Street Hunt', 'City Estate Income'], combo_texts
                 page._row_widgets['builtin:training'].switch.click()
