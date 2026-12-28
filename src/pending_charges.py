@@ -19,15 +19,18 @@ activities.  A damaged ledger (``corrupt``) still blocks every group.  Records
 written by older versions carry no ``group`` and are treated as a legacy
 wildcard that blocks all groups until reviewed.
 
-Locking is per-process only (one re-entrant lock per ledger path).  Two ok-spa
-processes sharing a config folder are not mutually excluded by this module.
+Each write holds a per-path process lock and a short, non-blocking file
+lock. Readers rely on atomic replacement. Other writers must use this same
+protocol. No lock is held during OCR, pause, or input.
 """
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 import time
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -182,6 +185,7 @@ class PendingChargeLedger:
     def __init__(self, path=None):
         self.path: Path | None = Path(path) if path is not None else None
         self._memory = _empty_state()
+        self._staging = None
         if self.path is not None:
             key = str(self.path.resolve())
             with _LOCKS_GUARD:
@@ -229,7 +233,7 @@ class PendingChargeLedger:
         if not isinstance(risk_group, str) or not risk_group.strip():
             raise ValueError("group must be a non-empty string")
         risk_group = risk_group.strip()
-        with self._lock:
+        with self._writer():
             state, problem = self._load()
             if problem is not None:
                 raise PendingChargeError(problem.error or "pending ledger is unreadable")
@@ -263,7 +267,7 @@ class PendingChargeLedger:
         Callers must only send the click after this returns True; the
         ``dispatched`` phase is already on disk when True is returned.
         """
-        with self._lock:
+        with self._writer():
             state, problem = self._load(require_clean=True)
             record = self._find(state["pending"], record_id)
             if record is None:
@@ -273,6 +277,80 @@ class PendingChargeLedger:
             record["dispatched_at"] = dispatched_at
             self._save(state)
             return True
+
+    def _revision(self):
+        if self.path is None:
+            return self._memory
+        st = self.path.stat()
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+    def stage_stabilizer(self, prepare, recheck):
+        """Check a new daily stabilizer twice, entirely inside the hover callback.
+
+        A veto is explicit. A read/write exception, changed owner, changed
+        ledger or unknown decision never authorizes either withdrawal or press.
+        No existing id can be supplied. No lock spans a pause or frame read.
+        """
+        owner = os.getpid(), threading.current_thread(), self.path
+        writes = []
+
+        def persist(write):
+            if self._staging is not None:
+                raise PendingChargeError("Another stabilizer write is active")
+            self._staging = writes
+            try:
+                return write()
+            finally:
+                self._staging = None
+
+        def require_current(state):
+            revision = self._revision()
+            if (owner != (os.getpid(), threading.current_thread(), self.path)
+                    or state != expected or not writes
+                    or (revision is not writes[-1] if self.path is None else revision != writes[-1])):
+                raise PendingChargeError("Stabilizer record changed during verification")
+
+        def verify():
+            decision = recheck()
+            with self._lock:
+                if decision is False:
+                    self._archive(rid, resolution="withdrawn_before_send", note="", now=None,
+                                  guard=require_current)
+                    return False
+                if decision is not True:
+                    raise PendingChargeError("Stabilizer confirmation unavailable")
+                require_current(self._load(require_clean=True)[0])
+                return True
+
+        with self._lock:
+            expected, _ = self._load(require_clean=True)
+            if expected["pending"]:
+                raise PendingChargeError("An earlier charge requires review")
+            row = persist(prepare)
+            rid = row["id"]
+            if (len(writes) != 1 or row["kind"] != "training_stabilizer" or row["group"] != row["kind"]
+                    or row["task"] != "AutoDailyTask" or row["phase"] != "prepared"
+                    or row["dispatched_at"] is not None or rid != f"charge-{expected['next_id']:04d}"):
+                raise PendingChargeError("Unexpected stabilizer record")
+            expected["next_id"] += 1
+            expected["pending"].append(deepcopy(row))
+            require_current(self._load(require_clean=True)[0])
+
+        if not verify():
+            return None
+        with self._lock:
+            require_current(self._load(require_clean=True)[0])
+            stamp, now = _iso(None)
+            marked = persist(lambda: self.mark_dispatched(rid, now=now))
+            if marked is False and len(writes) == 1:
+                self._archive(rid, resolution="withdrawn_before_send", note="", now=None,
+                              guard=require_current)
+                raise PendingChargeError("未保存稳定剂发送记录。")
+            if marked is not True or len(writes) != 2:
+                raise PendingChargeError("未保存稳定剂发送记录。")
+            expected["pending"][0].update(phase="dispatched", dispatched_at=stamp)
+            require_current(self._load(require_clean=True)[0])
+        return rid if verify() else None
 
     def settle(self, record_id: str, *, now: float | None = None) -> bool:
         """Archive a record whose receipt was verified; returns False if gone."""
@@ -287,16 +365,7 @@ class PendingChargeLedger:
         when the record was already dispatched - that uncertainty needs a
         receipt or manual review, never a silent rollback.
         """
-        with self._lock:
-            state, _problem = self._load(require_clean=True)
-            record = self._find(state["pending"], record_id)
-            if record is None:
-                return False
-            if record.get("phase") != "prepared" or record.get("dispatched_at"):
-                raise PendingChargeError(
-                    f"charge {record_id} was already dispatched; manual review is required")
-            return self._archive(record_id, resolution="withdrawn_before_send",
-                                 note="", now=now)
+        return self._archive(record_id, resolution="withdrawn_before_send", note="", now=now)
 
     def archive_manually(self, record_id: str, *, note: str = "",
                          now: float | None = None) -> bool:
@@ -306,18 +375,26 @@ class PendingChargeLedger:
 
     # -- internals -----------------------------------------------------------
     def _archive(self, record_id: str, *, resolution: str, note: str,
-                 now: float | None) -> bool:
-        with self._lock:
+                 now: float | None, guard=None) -> bool:
+        with self._writer():
             state, _problem = self._load(require_clean=True)
+            if guard is not None:
+                guard(state)
             record = self._find(state["pending"], record_id)
             if record is None:
                 return False
+            if (guard is None and resolution == "withdrawn_before_send"
+                    and (record.get("phase") != "prepared" or record.get("dispatched_at"))):
+                raise PendingChargeError(
+                    f"charge {record_id} was already dispatched; manual review is required")
             archived_at, archived_ts = _iso(now)
             archived = deepcopy(record)
             archived["archived_at"] = archived_at
             archived["archived_ts"] = archived_ts
             archived["resolution"] = resolution
             archived["user_note"] = note
+            if guard is not None:
+                archived["prepress_veto"] = True
             state["pending"] = [item for item in state["pending"]
                                 if item.get("id") != record_id]
             state["archives"].append(archived)
@@ -330,6 +407,28 @@ class PendingChargeLedger:
             if record.get("id") == record_id:
                 return record
         return None
+
+    @contextmanager
+    def _writer(self):
+        """Serialize only load/change/replace, never frame reads or key presses."""
+        with self._lock:
+            if self.path is None:
+                yield
+                return
+            try:
+                from PySide6.QtCore import QLockFile
+                path = self.path.resolve()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                guard = QLockFile(str(path) + ".lock")
+                guard.setStaleLockTime(0)
+                if not guard.tryLock(0):
+                    raise PendingChargeError("Another process is updating the charge ledger")
+            except (ImportError, OSError) as exc:
+                raise PendingChargeError("Cannot lock the charge ledger") from exc
+            try:
+                yield
+            finally:
+                guard.unlock()
 
     def _lock_context(self):
         return self._lock
@@ -393,6 +492,11 @@ class PendingChargeLedger:
         return state, None
 
     def _save(self, state: dict) -> None:
+        self._persist(state)
+        if self._staging is not None:
+            self._staging.append(self._revision())
+
+    def _persist(self, state: dict) -> None:
         if self.path is None:
             self._memory = deepcopy(state)
             return

@@ -15,6 +15,7 @@ from src.daily_rewards import RewardsError, TaskRewardsSession
 from src.daily_rewards_reader import normalize_frame
 from src.daily_stabilizer import Offer, _offer, _single_digit, daily_remaining, refill_button
 from src.pending_charges import PendingChargeError, PendingChargeLedger
+from src.runtime_clock import ActiveClock
 from src.tasks.AutoDailyTask import AutoDailyTask
 from src.tasks.AutoTrainingTask import AutoTrainingTask
 from src.training import TrainingRunner
@@ -423,12 +424,14 @@ class TestDailyStabilizer(TestCase):
                     item.session.task.click_relative.assert_not_called()
                     state = PendingChargeLedger(path).snapshot()
                     self.assertFalse(state.blocked_for("daily_mail"))
-                    if write == "begin":
-                        self.assertFalse(state.pending)
-                        self.assertEqual(state.archives[0]["resolution"], "withdrawn_before_send")
-                    else:
-                        self.assertEqual(state.pending[0]["phase"], "dispatched")
-                        self.assertFalse(self.use(self.make_refill(PendingChargeLedger(path))))
+                    self.assertFalse(state.pending)
+                    record, = state.archives
+                    self.assertEqual(record["resolution"], "withdrawn_before_send")
+                    self.assertEqual(record["phase"], "prepared" if write == "begin" else "dispatched")
+                    self.assertEqual(bool(record["dispatched_at"]), write == "mark_dispatched")
+                    self.assertFalse(state.confirmed_count())
+                    self.assertFalse(self.use(item))  # no retry by the same runner
+                    self.assertTrue(self.make_refill(PendingChargeLedger(path))._within_limit())
 
     def test_pause_during_final_ocr_discards_the_pre_pause_offer(self):
         for stage in (1, 2, 3):  # hover, prepared record persisted, dispatch mark persisted
@@ -463,10 +466,230 @@ class TestDailyStabilizer(TestCase):
                         with self.assertRaises(RewardsError):
                             self.use(item)
                         item.session.task.click_relative.assert_not_called()
+                        state = item.ledger.snapshot()
+                        self.assertFalse(state.pending)
+                        self.assertFalse(state.confirmed_count())
+                        if stage == 3:
+                            self.assertEqual(state.archives[0]["resolution"], "withdrawn_before_send")
                     else:
                         self.assertTrue(self.use(item))
                         item.session.task.click_relative.assert_called_once()
                     self.assertGreater(len(reads), stage)
+
+    def test_reset_while_marking_before_press_is_not_a_charge(self):
+        with TemporaryDirectory() as folder, patch("time.time", return_value=71999) as clock:
+            path = Path(folder) / "charges.json"
+            item = self.make_refill(PendingChargeLedger(path), limit=1)
+            save = item.ledger.mark_dispatched
+
+            def cross_day(*args, **kwargs):
+                saved = save(*args, **kwargs)
+                clock.return_value = 72000
+                return saved
+
+            with patch.object(item.ledger, "mark_dispatched", side_effect=cross_day), self.assertRaises(RewardsError):
+                self.use(item)
+            item.session.task.click_relative.assert_not_called()
+            next_run = self.make_refill(PendingChargeLedger(path), limit=1)
+            record, = next_run.ledger.snapshot().archives
+            self.assertEqual(record["resolution"], "withdrawn_before_send")
+            self.assertEqual(record["phase"], "dispatched")
+            self.assertTrue(self.use(next_run))
+            next_run.session.task.click_relative.assert_called_once()
+
+    def test_receipt_or_backend_failure_never_cancels_a_dispatch(self):
+        for error in (RuntimeError("backend"), RewardsError("stop", code="stopped")):
+            item = self.make_refill()
+            item.session.task.click_relative.side_effect = error
+            with self.assertRaises(type(error)):
+                self.use(item)
+            item.session.task.click_relative.assert_called_once()
+            row, = item.ledger.snapshot().pending
+            self.assertEqual(row["phase"], "dispatched")
+            with self.assertRaises(PendingChargeError):
+                item.ledger.withdraw(row["id"])
+            self.assertFalse(self.use(self.make_refill(item.ledger)))
+
+    def test_unknown_final_guard_and_changed_owner_keep_the_dispatch(self):
+        for fault in ("ocr", "role", "actor", "energy", "charge", "session", "ledger",
+                      "new_task", "unexpected", "missing", "stock", "mark_error", "history"):
+            with self.subTest(fault=fault), TemporaryDirectory() as folder:
+                path = Path(folder) / "charges.json"
+                ledger = PendingChargeLedger(path)
+                item = self.make_refill(ledger)
+                task = item.session.task
+                save = ledger.mark_dispatched
+                original = item.role
+                actor = [original]
+                offer = [item._open.return_value]
+
+                def fail(*args, **kwargs):
+                    marked = save(*args, **kwargs)
+                    if fault == "mark_error":
+                        raise PendingChargeError("ambiguous write")
+                    if fault == "ocr":
+                        actor[0] = None
+                    elif fault == "role":
+                        actor[0] = "1100009911"  # same masked UID
+                    elif fault in ("missing", "stock"):
+                        offer[0] = None if fault == "missing" else Offer(1)
+                    elif fault == "unexpected":
+                        item._capture = Mock(side_effect=RuntimeError("unverified"))
+                    else:
+                        if fault == "actor":
+                            item.role = "1100009911"
+                        elif fault == "energy":
+                            item.energy.pending_use = None
+                        elif fault == "charge":
+                            item.energy.budget.pending = object()
+                        elif fault == "session":
+                            item.session = self.make_refill().session
+                        elif fault == "ledger":
+                            item.ledger = PendingChargeLedger(path)
+                        elif fault == "new_task":
+                            item.session.task = Mock()
+                        elif fault == "history":
+                            other = PendingChargeLedger(path)
+                            other.begin("training")
+                        item.session.stopped_flag = True
+                    return marked
+
+                with patch.object(ledger, "mark_dispatched", side_effect=fail), \
+                        patch("src.daily_stabilizer._role", side_effect=lambda *a: actor[0]), \
+                        patch("src.daily_stabilizer._offer", side_effect=lambda *a: offer[0]), \
+                        self.assertRaises((RewardsError, PendingChargeError, RuntimeError)):
+                    item.refill(0)
+                task.click_relative.assert_not_called()
+                item.session.task.click_relative.assert_not_called()
+                state = PendingChargeLedger(path).snapshot()
+                self.assertFalse(state.archives)
+                self.assertEqual(state.pending[0]["phase"], "dispatched")
+                self.assertEqual(len(state.pending), 2 if fault == "history" else 1)
+
+    def test_pause_and_resume_entirely_inside_the_final_read(self):
+        for change in ("role", "paid", "none"):
+            with self.subTest(change=change):
+                item = self.make_refill()
+                task = item.session.task
+                clock = task.executor._automation_clock = ActiveClock()
+                offers = [item._open.return_value]
+                actor = [item.role]
+                reads = []
+
+                def role(*args):
+                    reads.append(actor[0])
+                    if len(reads) == 3:
+                        self.assertTrue(clock.pause())
+                        self.assertFalse(clock.pause())
+                        if change == "paid":
+                            offers[0] = Offer(2)
+                        elif change == "role":
+                            actor[0] = "1100999911"
+                        self.assertTrue(clock.resume())
+                    return reads[-1]
+
+                with patch("src.daily_stabilizer._role", side_effect=role), \
+                        patch("src.daily_stabilizer._offer", side_effect=lambda *a: offers[0]):
+                    item._receipt = Mock(return_value=StabilizerReceipt(1, 60))
+                    if change == "none":
+                        self.assertTrue(item.refill(0))
+                    else:
+                        with self.assertRaises(RewardsError):
+                            item.refill(0)
+                self.assertEqual(clock.pause_serial, 1)
+                self.assertGreater(len(reads), 3)
+                self.assertEqual(task.click_relative.call_count, int(change == "none"))
+                self.assertEqual(item.ledger.snapshot().blocked, change == "role")
+
+    def test_concurrent_write_or_replacement_while_reading_the_last_offer(self):
+        from src.config_guard import atomic_write_json
+        import json
+
+        for change in ("training", "archive", "same-mark", "replace", "corrupt"):
+            with self.subTest(change=change), TemporaryDirectory() as folder:
+                path = Path(folder) / "charges.json"
+                item = self.make_refill(PendingChargeLedger(path))
+                other = PendingChargeLedger(path)
+                reads = []
+
+                def offer(frame):
+                    reads.append(1)
+                    if len(reads) == 3:
+                        if change == "training":
+                            other.begin("training")
+                        elif change == "archive":
+                            other.archive_manually("charge-0001")
+                        elif change == "same-mark":
+                            other.mark_dispatched("charge-0001")
+                        elif change == "replace":
+                            atomic_write_json(path, json.loads(path.read_text(encoding="utf8")))
+                        else:
+                            path.write_text("{bad", encoding="utf8")
+                    return Offer(2) if len(reads) >= 3 and change in ("same-mark", "replace") else item._open.return_value
+
+                with patch.object(item, "_dialog", side_effect=offer), patch("time.time", return_value=71999), \
+                        self.assertRaises((PendingChargeError, RewardsError)):
+                    item.day = -14400
+                    self.use(item)
+                item.session.task.click_relative.assert_not_called()
+                state = other.snapshot()
+                self.assertEqual(state.corrupt, change == "corrupt")
+                self.assertEqual(len(state.pending), int(change not in ("archive", "corrupt")) + int(change == "training"))
+                self.assertEqual([r["resolution"] for r in state.archives],
+                                 ["archived_by_user"] if change == "archive" else [])
+
+    def test_identity_check_during_a_refusal_cannot_use_a_pre_pause_frame(self):
+        for fault in ("resume", "disabled", "none"):
+            with self.subTest(fault=fault):
+                item = self.make_refill()
+                task = item.session.task
+                clock = task.executor._automation_clock = ActiveClock()
+                actor = [item.role]
+                reads = []
+
+                def read_role(*args):
+                    reads.append(actor[0])
+                    if len(reads) == 4:
+                        if fault == "resume":
+                            clock.pause()
+                            actor[0] = "1100999911"
+                            clock.resume()
+                        if fault == "disabled":
+                            item.session.stopped_flag = True
+                    return reads[-1]
+
+                def option(*args):
+                    return Offer(2) if len(reads) >= 2 else item._open.return_value
+
+                with patch("src.daily_stabilizer._role", side_effect=read_role), \
+                        patch("src.daily_stabilizer._offer", side_effect=option), self.assertRaises(RewardsError):
+                    item.refill(0)
+                task.click_relative.assert_not_called()
+                self.assertEqual(len(reads), 4)
+                self.assertEqual(item.ledger.snapshot().blocked, fault != "none")
+
+    def test_locked_ledger_prevents_an_overlapping_write(self):
+        from PySide6.QtCore import QLockFile
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "charges.json"
+            ledger = PendingChargeLedger(path)
+            record = ledger.begin("training")
+            other = QLockFile(str(path.resolve()) + ".lock")
+            self.assertTrue(other.tryLock(0))
+            try:
+                with self.assertRaises(PendingChargeError):
+                    ledger.begin("training_stabilizer")
+                with self.assertRaises(PendingChargeError):
+                    ledger.mark_dispatched(record["id"])
+                with self.assertRaises(PendingChargeError):
+                    ledger.archive_manually(record["id"])
+                self.assertEqual(ledger.snapshot().pending, (record,))
+            finally:
+                other.unlock()
+            self.assertTrue(ledger.mark_dispatched(record["id"]))
+            with self.assertRaises(PendingChargeError):
+                ledger.withdraw(record["id"])
 
     def test_dispatch_without_receipt_survives_0400_and_disk_reload(self):
         cutoff = 72000  # 04:00 at UTC+8

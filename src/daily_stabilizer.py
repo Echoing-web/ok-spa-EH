@@ -9,11 +9,11 @@ import numpy as np
 from src import keybindings
 from src.accounts import mask_uid
 from src.click_timing import click_task_relative
-from src.daily_rewards import DailyRewardsRunner, RewardsError
+from src.daily_rewards import STOPPED_MESSAGE, DailyRewardsRunner, RewardsError
 from src.daily_rewards_reader import HEIGHT, WIDTH, gray
 from src.frame_geometry import geometry_of, map_reference_point
 from src.pending_charges import PendingChargeError
-from src.runtime_clock import timing_paused
+from src.runtime_clock import clock_of, timing_paused
 from src.training_energy import STABILIZER_ENERGY, USE_STABILIZER, StabilizerReceipt
 
 _KIND = "training_stabilizer"
@@ -192,6 +192,10 @@ def _role(task, image):
     return None
 
 
+class _BeforePressVeto(RewardsError):
+    """Positive refusal in this frame, distinct from loss of identity or a read error."""
+
+
 class DailyStabilizer(DailyRewardsRunner):
     """Revisit Roam and re-read the bill before each item. Never retry Confirm."""
 
@@ -246,6 +250,8 @@ class DailyStabilizer(DailyRewardsRunner):
             if row["kind"] != _KIND or row["phase"] != "dispatched" or row["created_ts"] < self.day:
                 continue
             detail = row["detail"]
+            if row["resolution"] == "withdrawn_before_send" and row.get("prepress_veto") is True:
+                continue
             if detail["role"] != role:
                 continue
             if row["resolution"] != "confirmed" or detail["spent"] >= self.spent:
@@ -366,20 +372,51 @@ class DailyStabilizer(DailyRewardsRunner):
             self._press(keybindings.key_for("back"))
         return self._stable(self._wallet, "退出精力补充后未确认原角色和余额。")[1]
 
+    def _pause_stamp(self):
+        clock = clock_of(self.session.task)
+        return clock, clock.pause_serial if clock else 0, getattr(self.session, "foreground_waits", 0)
+
     def _recheck_offer(self, image, offer):
         """Disk writes and a pause can both outlive the hovered quote."""
         def unchanged(frame):
-            if geometry_of(frame) != geometry_of(image) or self._dialog(frame) != offer:
+            if geometry_of(frame) != geometry_of(image):
+                raise RewardsError("记录写入期间补充界面发生变化，未确认。")
+            current = self._dialog(frame)
+            if current != offer:
+                if current and current.bottles == offer.bottles and not current.confirm:
+                    raise _BeforePressVeto("记录写入期间补充界面发生变化，未确认。")
                 raise RewardsError("记录写入期间补充界面发生变化，未确认。")
             return None if timing_paused(self.session.task) else True
 
-        self._check()
-        if unchanged(self._capture()) is None:
-            self._check()  # the existing foreground session waits for resume
-            self._stable(unchanged, "暂停恢复后未确认原稳定剂选项。")
-        self._check()
+        if self.session.stopped():
+            raise _BeforePressVeto(STOPPED_MESSAGE, code="stopped")
         if self.day != _day_start():
-            raise RewardsError("游戏日已变化，未确认补充。")
+            raise _BeforePressVeto("游戏日已变化，未确认补充。")
+        self._check()
+        waits = self._pause_stamp()
+        paused = unchanged(self._capture()) is None
+        self._check()  # foreground() can itself wait after the final OCR
+        if self.session.stopped():
+            raise _BeforePressVeto(STOPPED_MESSAGE, code="stopped")
+        if paused or waits != self._pause_stamp():
+            waits = self._pause_stamp()
+            self._stable(unchanged, "暂停恢复后未确认原稳定剂选项。")
+            self._check()
+            if waits != self._pause_stamp():
+                raise RewardsError("暂停恢复后未确认原稳定剂选项。")
+        if self.day != _day_start():
+            raise _BeforePressVeto("游戏日已变化，未确认补充。")
+        return waits
+
+    def _veto_owned(self, image, offer):
+        """Do not infer the current role from an earlier frame or a masked UID."""
+        if (type(self) is not DailyStabilizer or timing_paused(self.session.task)
+                or not self.session.foreground()):
+            return False
+        frame = self._capture()
+        current = self._dialog(frame)
+        return bool(geometry_of(frame) == geometry_of(image) and current
+                    and current.bottles == offer.bottles and self.session.foreground())
 
     def _send(self, offer, plan):
         """One verified hover and one durable dispatch. Never retry a missing receipt."""
@@ -391,24 +428,58 @@ class DailyStabilizer(DailyRewardsRunner):
                     or (offer.cancel and offer.balance != plan.energy_before)):
                 raise RewardsError("稳定剂选项、数量、角色或日期已变化，未点击确认。")
             self._check()
-            record_id = self.ledger.begin(
-                _KIND, task="AutoDailyTask",
-                detail={"bottles": plan.bottles_before, "energy": plan.energy_before,
-                        "spent": self.spent, "role": mask_uid(self.role)},
-                expected={"bottles": plan.expected_bottles_after, "energy": plan.expected_energy},
-            )["id"]
+            role, session, task = self.role, self.session, self.session.task
+            ledger, energy, spent = self.ledger, self.energy, self.spent
+            budget, limit = energy.budget, energy.stabilizer_max
+            used, budget_state = energy.stabilizers_used, vars(budget).copy()
+            veto = verified_stamp = None
 
-            dispatched = False
-            try:
-                self._recheck_offer(image, offer)
-                dispatched = self.ledger.mark_dispatched(record_id)
-                if not dispatched:
-                    raise PendingChargeError("未保存稳定剂发送记录。")
-            finally:
-                if not dispatched:
-                    self._discard_prepared(record_id)
-            # Once marked, never withdraw or repeat an unverified operation.
-            self._recheck_offer(image, offer)
+            def prepare():
+                return ledger.begin(
+                    _KIND, task="AutoDailyTask",
+                    detail={"bottles": plan.bottles_before, "energy": plan.energy_before,
+                            "spent": spent, "role": mask_uid(role)},
+                    expected={"bottles": plan.expected_bottles_after, "energy": plan.expected_energy},
+                )
+
+            def require_owner():
+                if (self.role != role or self.session is not session or session.task is not task
+                        or self.ledger is not ledger or self.energy is not energy or self.spent != spent
+                        or energy.pending_use is not plan or energy.budget is not budget or budget.pending is not None
+                        or energy.allow_energy_use is not True or energy.queue is not False
+                        or type(energy.stabilizer_max) is not int or energy.stabilizer_max != limit
+                        or energy.stabilizers_used != used or vars(budget) != budget_state):
+                    raise RewardsError("稳定剂选项、数量、角色或日期已变化，未点击确认。")
+
+            def verified():
+                nonlocal veto, verified_stamp
+                require_owner()
+                try:
+                    verified_stamp = self._recheck_offer(image, offer)
+                except _BeforePressVeto as exc:
+                    require_owner()
+                    before = self._pause_stamp(), session.stopped()
+                    if (timing_paused(task) or not self._veto_owned(image, offer)
+                            or timing_paused(task) or before != (self._pause_stamp(), session.stopped())):
+                        raise
+                    require_owner()
+                    veto = exc
+                    return False
+                require_owner()
+                return True
+
+            record_id = ledger.stage_stabilizer(prepare, verified)
+            if not record_id:
+                raise veto or PendingChargeError("未保存稳定剂发送记录。")
+            # The ledger read-back can itself take time. Never press after a late stop.
+            require_owner()
+            if self.day != _day_start() or timing_paused(task):
+                raise RewardsError("窗口或游戏日已变化，已停止操作。")
+            self._check()
+            require_owner()
+            if (session.stopped() or timing_paused(task) or self.day != _day_start()
+                    or verified_stamp != self._pause_stamp()):
+                raise RewardsError("窗口或游戏日已变化，已停止操作。")
 
         self._checked_click(offer.confirm, recheck)
         return record_id

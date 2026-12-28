@@ -66,6 +66,8 @@ No refill is sent while a battle charge is missing from today's Roam progress, a
 
 Standalone training, manual rows in the Daily queue, training queues, weekly bosses, goal-based training and read-only preview cannot use items. The task verifies the role, selection, item and inventory before confirming. A receipt must show one fewer bottle and an increase of 60 stamina, allowing one extra point from natural recovery. Uncertain results remain in pending review without a retry.
 
+If the task stops, the day resets or the selection changes before confirmation, the same run can archive its unsent attempt only after verifying the role, an unchanged ledger and that Confirm was never pressed. After a pause the task reads the selection again. A press, uncertain identity, a changed ledger or a restart still requires individual review. Manual archiving does not restore the daily allowance.
+
 ## Standalone Auto Training {#auto-training}
 
 Auto Training remains a separate manual entry with its own settings and **does not replace the built-in training step on Daily Tasks or a manually added training row** (nor vice versa). All three share the training implementation, but each stores or reads its own dungeon selection, mode, and switches: built-in training uses the Daily page's settings, while a manually added training row and the standalone entry read Auto Training's own settings (the former gets a configuration snapshot each run). The standalone entry is independent of the page switches and `Read Only (No Claim)`; a manual training row is scheduled by the daily queue and obeys its rules.
