@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from src.daily_queue import QUEUE_KEY, QUEUE_VERSION_KEY, builtin_row
 from src.pending_charges import PendingChargeLedger
 from src.task_profiles import execute, parse_plan, ProfileError
 from src.tasks.AutoEstateTask import AutoEstateTask
@@ -107,6 +108,22 @@ class TestTaskProfiles(TestCase):
         self.assertEqual(self.log, ["estate"])
         self.plan("Resume")
         self.assertEqual(self.log, list(self.steps))
+
+    def test_only_unsaved_queue_defaults_preserve_a_legacy_checkpoint(self):
+        legacy = {"Read Only (No Claim)": True}
+        with self.assertRaises(ProfileError):
+            self.plan(settings={"daily": legacy}, outcome=False)
+        for version, rows in ((1, []), (1, [builtin_row("mail")]), (2, []), (False, []),
+                              (0, [builtin_row("mail")])):
+            with self.subTest(version=version, rows=rows):
+                changed = {**legacy, QUEUE_VERSION_KEY: version, QUEUE_KEY: rows}
+                with self.assertRaisesRegex(ProfileError, "settings changed"):
+                    self.plan("Confirm and Skip", settings={"daily": changed})
+        daily = {**legacy, QUEUE_VERSION_KEY: 0, QUEUE_KEY: []}
+        self.plan("Confirm and Skip", settings={"daily": daily})
+        self.plan("Resume", settings={"daily": daily})
+        self.assertEqual(self.log, list(self.steps))
+        self.assertEqual(daily, {**legacy, QUEUE_VERSION_KEY: 0, QUEUE_KEY: []})
 
     def test_torn_file(self):
         self.path.write_text("{")
@@ -285,6 +302,31 @@ class TestTaskProfiles(TestCase):
         with self.assertRaisesRegex(ProfileError, "OCR Threshold"):
             import_profiles_text(text, defaults,
                                  validator=lambda name, key, value: "bad" if value == 0.8 else None)
+
+    def test_portable_profiles_neither_export_nor_import_daily_queue_fields(self):
+        from src.task_profiles import export_profiles_text, import_profiles_text
+        from src.tasks.AutoDailyTask import AutoDailyTask
+
+        plans = {"Plan A": "estate,daily", "Plan B": "daily", "Selected Profile": "B"}
+        task = AutoDailyTask(Mock(), None)
+        defaults = {"AutoDailyTask": task.default_config}
+        portable = {"Read Only (No Claim)": True}
+        for version, rows in ((0, []), (1, []), (1, [builtin_row("mail")])):
+            with self.subTest(version=version, rows=rows):
+                task.config = {**portable, QUEUE_VERSION_KEY: version, QUEUE_KEY: rows}
+                text = export_profiles_text(plans, {"AutoDailyTask": task})
+                self.assertEqual(json.loads(text)["task_settings"], {"AutoDailyTask": portable})
+                updates = import_profiles_text(text, defaults)
+                self.assertEqual(updates["tasks"], {"AutoDailyTask": portable})
+                self.assertEqual(updates["profile"]["Selected Profile"], "B")
+        text = export_profiles_text(plans)
+        for injected in ({QUEUE_VERSION_KEY: 1}, {QUEUE_KEY: []},
+                         {QUEUE_VERSION_KEY: 0, QUEUE_KEY: []}):
+            with self.subTest(injected=injected):
+                data = json.loads(text)
+                data["task_settings"]["AutoDailyTask"] = {**portable, **injected}
+                with self.assertRaisesRegex(ProfileError, "cannot be imported"):
+                    import_profiles_text(json.dumps(data), defaults)
 
     def test_apply_import_persists_through_the_framework_config(self):
         # ok.util.config.Config only writes to disk from its own __setitem__, so a

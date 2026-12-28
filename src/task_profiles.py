@@ -11,9 +11,12 @@ import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from src.daily_queue import QUEUE_KEY, QUEUE_VERSION_KEY
+
 
 TASKS = {"estate": "AutoEstateTask", "daily": "AutoDailyTask", "training": "AutoTrainingTask",
          "redvine": "AutoCardGameTask", "coffee": "AutoCoffeeTask"}
+_DAILY_QUEUE_KEYS = (QUEUE_VERSION_KEY, QUEUE_KEY)
 CYCLE_DEFAULTS = {"repeat": 1, "interval": 0, "cooldown": 0, "weekdays": []}
 CYCLE_LIMITS = {"repeat": (1, 99), "interval": (0, 86400), "cooldown": (0, 86400)}
 CYCLE_KEYS = {
@@ -75,6 +78,13 @@ def cycle_settings(values):
 
 
 def _signature(profile, steps, settings, cycles):
+    # Old checkpoints predate the two unsaved defaults. An explicitly saved
+    # queue (even an empty one) must still count as a change to the plan.
+    daily = settings.get("daily")
+    if (isinstance(daily, dict) and type(daily.get(QUEUE_VERSION_KEY)) is int
+            and daily[QUEUE_VERSION_KEY] == 0 and daily.get(QUEUE_KEY) == []):
+        legacy = {k: v for k, v in daily.items() if k not in _DAILY_QUEUE_KEYS}
+        settings = {**settings, "daily": legacy}
     payload = [profile, steps, settings]
     if cycles != CYCLE_DEFAULTS:
         payload.append(cycles)
@@ -189,6 +199,13 @@ def execute(path: Path, profile, steps, settings, action, ready, run_step, *,
     return "The plan is complete."
 
 
+def _portable_key(task_name, key):
+    # Profiles cannot represent queue row dictionaries. Keep both fields local
+    # so importing a version alone cannot clear or replace the selected rows.
+    local_queue = task_name == TASKS["daily"] and key in _DAILY_QUEUE_KEYS
+    return not key.startswith("_") and not local_queue
+
+
 def _portable_value(value):
     if isinstance(value, bool):
         return True
@@ -223,7 +240,7 @@ def export_profiles(config, tasks=None):
         values = dict(getattr(task, "config", {}) or {})
         portable = {}
         for key in sorted(defaults):
-            if key.startswith("_") or key not in values:
+            if key not in values or not _portable_key(name, key):
                 continue
             value = values[key]
             if _portable_value(value):
@@ -298,7 +315,7 @@ def import_profiles_text(text, defaults_by_task, validator=None):
         defaults = defaults_by_task[task_name]
         checked = {}
         for key, value in values.items():
-            if key.startswith("_") or key not in defaults:
+            if key not in defaults or not _portable_key(task_name, key):
                 raise ProfileError(f"{task_name} carries a setting that cannot be imported: {key}.")
             if not _portable_value(value) or not _valid_task_value(defaults[key], value):
                 raise ProfileError(f"The {key} setting of {task_name} has the wrong type or content.")

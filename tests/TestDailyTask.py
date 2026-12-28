@@ -13,11 +13,45 @@ from unittest.mock import Mock, patch
 
 from tests.TestDaily import *  # noqa: F401,F403
 
+from src.daily_plan import ACTIVITY_CONFIG_KEY
 from src.daily_queue import (
     QUEUE_KEY, QUEUE_VERSION, QUEUE_VERSION_KEY, TASK_OPTIONS, builtin_row, task_row,
+    load_rows, save_rows,
 )
 from src.daily_rewards import RewardsReport
 from src.tasks.AutoDailyTask import AutoDailyTask
+
+
+class TestDailyQueuePersistence(unittest.TestCase):
+    def setUp(self):
+        self.folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("ok.util.config.Config.config_folder", self.folder))
+
+    def load_task(self):
+        task = AutoDailyTask(Mock(), None)
+        task.after_init()
+        return task
+
+    def test_explicit_queue_survives_task_reload_including_an_empty_queue(self):
+        task = self.load_task()
+        rows = [builtin_row("activity"), task_row("AutoCoffeeTask"), builtin_row("roam", False)]
+        for queue in (rows, []):
+            with self.subTest(queue=queue):
+                self.assertIsNone(save_rows(task.config, queue))
+                task = self.load_task()
+                self.assertEqual(load_rows(task.config), (queue, ""))
+                self.assertEqual(task.config[QUEUE_VERSION_KEY], QUEUE_VERSION)
+                for key in (QUEUE_VERSION_KEY, QUEUE_KEY):
+                    self.assertTrue(task.config_type[key]["hidden"])
+
+    def test_legacy_switches_still_apply_before_the_first_queue_edit(self):
+        path = Path(self.folder) / "AutoDailyTask.json"
+        path.write_text(json.dumps({ACTIVITY_CONFIG_KEY: True}), encoding="utf-8")
+        task = self.load_task()
+        rows, error = load_rows(task.config)
+        self.assertFalse(error)
+        self.assertIn(builtin_row("activity"), rows)
+        self.assertEqual(task.config.get(QUEUE_VERSION_KEY, 0), 0)
 
 
 class _RegisteredManualTask:

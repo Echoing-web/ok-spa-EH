@@ -1003,6 +1003,12 @@ msgstr "日常执行顺序"
 msgid "Daily Plan Version"
 msgstr "日常计划版本"
 
+msgid "Daily Task Queue"
+msgstr "日常任务队列"
+
+msgid "Daily Task Queue Version"
+msgstr "日常任务队列版本"
+
 msgid ""
 "Automatically click visible clue markers while the clue-collection screen is"
 " detected and the game window is foreground; when no clues are visible, hold"

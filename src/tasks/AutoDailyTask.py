@@ -26,7 +26,7 @@ from src.daily_plan import (
     migrate_plan, step_reason_key, step_state_key, upgrade_order, validate_order,
 )
 from src.daily_rewards import DailyRewardsRunner, TaskRewardsSession, confirm_world, report_text
-from src.daily_queue import load_rows, state_key
+from src.daily_queue import QUEUE_KEY, QUEUE_VERSION_KEY, load_rows, state_key
 from src.daily_queue_runtime import ConfigOverrides, DISABLED_REASON, QueueRuntime
 from src.diagnostic_log import record_diagnostic
 from src.event_log import record_event
@@ -77,6 +77,10 @@ class AutoDailyTask(AutoEstateTask):
             LEGACY_MASTER_KEY: True,
             ORDER_KEY: list(DEFAULT_PLAN_ORDER),
             VERSION_KEY: 0,
+            # ok-script drops undeclared keys on reload. Keep legacy switches
+            # authoritative until the Daily Tasks page explicitly saves a queue.
+            QUEUE_VERSION_KEY: 0,
+            QUEUE_KEY: [],
         })
         self.default_config.update(training_options.TRAINING_DEFAULTS)
         # Partner gifts now live in eleven independent fields.  The two old
@@ -196,6 +200,7 @@ class AutoDailyTask(AutoEstateTask):
             key: {"hidden": True}
             for key in (
                 LEGACY_MASTER_KEY, "Run City Estate Income", ORDER_KEY, VERSION_KEY,
+                QUEUE_VERSION_KEY, QUEUE_KEY,
             )
         })
         self.config_type.update({

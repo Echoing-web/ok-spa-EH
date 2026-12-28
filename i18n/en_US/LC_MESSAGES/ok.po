@@ -1116,6 +1116,12 @@ msgstr "Daily Plan Order"
 msgid "Daily Plan Version"
 msgstr "Daily Plan Version"
 
+msgid "Daily Task Queue"
+msgstr "Daily Task Queue"
+
+msgid "Daily Task Queue Version"
+msgstr "Daily Task Queue Version"
+
 msgid ""
 "Automatically click visible clue markers while the clue-collection screen is"
 " detected and the game window is foreground; when no clues are visible, hold"
