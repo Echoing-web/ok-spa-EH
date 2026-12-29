@@ -324,8 +324,16 @@ class TaskProfileTask(ForegroundGuard, MyBaseTask):
     def _apply_atomic(self, entries):
         """Apply several config updates, rolling every write back on failure."""
         plans = []
+        pending_queue = None
         for config, values in entries:
             values = deepcopy(dict(values))
+            # A profile carries one daily queue. Commit it last so rollback
+            # cannot publish unconfirmed rows under an already saved version.
+            if (daily_queue.QUEUE_KEY in values
+                    and values.get(daily_queue.QUEUE_VERSION_KEY) == daily_queue.QUEUE_VERSION
+                    and daily_queue.has_queue_storage(config)):
+                pending_queue = config, values.pop(daily_queue.QUEUE_KEY)
+                del values[daily_queue.QUEUE_VERSION_KEY]
             previous = {
                 key: (key in config, config.get(key))
                 for key in values
@@ -341,6 +349,10 @@ class TaskProfileTask(ForegroundGuard, MyBaseTask):
                 raise ProfileError(
                     "These settings were refused by the task: " + ", ".join(stuck) + "."
                 )
+            if pending_queue is not None:
+                error = daily_queue.save_rows(*pending_queue)
+                if error:
+                    raise ProfileError(error)
         except Exception as exc:
             for config, _, previous in reversed(plans):
                 for key, (existed, old) in previous.items():

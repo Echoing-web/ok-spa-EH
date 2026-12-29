@@ -11,12 +11,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import copy
+import logging
 
 from src.daily_plan import DAILY_STEPS, STEP_BY_ID, legacy_bool, migrate_plan, normalize_order, ORDER_KEY
 
 QUEUE_KEY = "Daily Task Queue"
 QUEUE_VERSION_KEY = "Daily Task Queue Version"
 QUEUE_VERSION = 1
+INCOMPLETE_SAVE = "Daily Task Queue has rows but no saved version."
+SAVE_REJECTED = "The daily queue settings were rejected."
+SAVE_FAILED = "The daily queue file could not be saved."
 BUILTIN_PREFIX = "builtin:"
 TASK_PREFIX = "task:"
 _ROW_FIELDS = {"key", "kind", "target", "enabled"}
@@ -160,10 +164,10 @@ def load_rows(config) -> tuple[list[dict], str]:
     if version < 0:
         return [], "Daily Task Queue Version is invalid."
     if version == 0:
-        # save_rows writes the rows first. An interrupted first save must
+        # Older releases wrote rows first. An interrupted first save must
         # not silently dispatch a different selection from legacy switches.
         if config.get(QUEUE_KEY):
-            return [], "Daily Task Queue has rows but no saved version."
+            return [], INCOMPLETE_SAVE
         try:
             return _legacy_rows(config), ""
         except ValueError as exc:
@@ -177,12 +181,35 @@ def load_rows(config) -> tuple[list[dict], str]:
         return [], str(exc)
 
 
+def has_queue_storage(config) -> bool:
+    """Distinguish a file-backed Config from CLI overrides carrying only a path."""
+    return bool(getattr(config, "config_file", None)) and callable(getattr(config, "validate", None))
+
+
 def save_rows(config, rows) -> str | None:
-    """Validate and persist rows through ok-script's Config ``__setitem__``."""
+    """Persist the selection and its version together, including an empty queue."""
     try:
         clean = normalize_rows(rows)
     except ValueError as exc:
         return str(exc)
+    if has_queue_storage(config):
+        # Config.__setitem__ saves one key at a time and hides write failures.
+        # Validate both fields, then publish the same snapshot on disk and in
+        # memory. Neither an old selection nor legacy defaults are intermediate.
+        from src.config_guard import atomic_write_json
+
+        update = {QUEUE_KEY: clean, QUEUE_VERSION_KEY: QUEUE_VERSION}
+        for key, value in update.items():
+            if not config.validate(key, value):
+                logging.getLogger(__name__).warning("Queue setting refused: %s", key)
+                return SAVE_REJECTED
+        try:
+            atomic_write_json(config.config_file, {**config, **update})
+        except (OSError, TypeError, ValueError) as exc:
+            logging.getLogger(__name__).warning("Daily queue save failed: %s", type(exc).__name__)
+            return SAVE_FAILED
+        config.update(update)
+        return None
     config[QUEUE_KEY] = clean
     config[QUEUE_VERSION_KEY] = QUEUE_VERSION
     return None

@@ -34,6 +34,86 @@ class TestDailyQueuePersistence(unittest.TestCase):
         task.after_init()
         return task
 
+    def test_queue_replacement_publishes_both_fields_together(self):
+        from src.config_guard import atomic_write_json
+        from src.tasks.TaskProfileTask import TaskProfileTask
+
+        daily = self.load_task()
+        config = daily.config
+        profile = TaskProfileTask(daily.executor, None)
+        profile.config = dict(profile.default_config)
+        daily.executor.onetime_tasks = [daily, profile]
+        self.assertIsNone(save_rows(config, []))
+        profile.save_named_profile("Empty", plan_text="daily")
+        text = profile.export_profiles_text()
+        training = [builtin_row("training")]
+        for route in ("first", "clear", "import", "named"):
+            with self.subTest(route=route):
+                config[QUEUE_VERSION_KEY] = 0
+                # A partial first save from an older release left unconfirmed rows.
+                config[QUEUE_KEY] = [] if route == "first" else training
+                expected = training if route == "first" else []
+                writes = []
+
+                def observe_write(path, data):
+                    atomic_write_json(path, data)
+                    saved = json.loads(Path(path).read_text("utf-8"))
+                    writes.append((saved[QUEUE_VERSION_KEY], saved[QUEUE_KEY]))
+                    return True
+
+                with patch("ok.util.config.write_json_file", observe_write), \
+                        patch("src.config_guard.atomic_write_json", observe_write), \
+                        patch.object(profile, "_ensure_ledgers_clear"):
+                    if route == "import":
+                        profile.apply_import(text)
+                    elif route == "named":
+                        profile.apply_named_profile("Empty")
+                    else:
+                        self.assertIsNone(save_rows(config, expected))
+                self.assertEqual(writes, [(QUEUE_VERSION, expected)])
+                self.assertEqual(load_rows(self.load_task().config), (expected, ""))
+
+    def test_failed_queue_writes_leave_memory_and_disk_unchanged_for_retry(self):
+        config = self.load_task().config
+        for version in (0, QUEUE_VERSION):
+            config[QUEUE_VERSION_KEY] = version
+            config[QUEUE_KEY] = [builtin_row("training")]
+            for failure in (patch("src.config_guard.os.replace", side_effect=OSError("busy")),
+                            patch.object(config, "validate", return_value=False)):
+                before = Path(config.config_file).read_bytes()
+                with failure:
+                    self.assertTrue(save_rows(config, []))
+                self.assertEqual(Path(config.config_file).read_bytes(), before)
+                self.assertEqual(dict(config), json.loads(before))
+            self.assertIsNone(save_rows(config, []))
+            self.assertEqual(load_rows(self.load_task().config), ([], ""))
+
+    def test_refused_profile_cannot_publish_unconfirmed_rows_on_rollback(self):
+        from src.task_profiles import ProfileError
+        from src.tasks.TaskProfileTask import TaskProfileTask
+
+        daily = self.load_task()
+        profile = TaskProfileTask(daily.executor, None)
+        profile.after_init()
+        daily.executor.onetime_tasks = [daily, profile]
+        self.assertIsNone(save_rows(daily.config, []))
+        profile.config["Plan A"] = "daily"
+        text = profile.export_profiles_text()
+        profile.config["Plan A"] = "estate,daily"
+        daily.config[QUEUE_VERSION_KEY] = 0
+        daily.config[QUEUE_KEY] = [builtin_row("training")]
+        before = Path(daily.config.config_file).read_bytes()
+        with patch.object(profile.config, "validate", return_value=False), \
+                patch.object(profile, "_ensure_ledgers_clear"), \
+                patch.object(daily.config, "save_file", wraps=daily.config.save_file) as save, \
+                patch("src.config_guard.atomic_write_json") as commit:
+            with self.assertRaisesRegex(ProfileError, "Plan A"):
+                profile.apply_import(text)
+        save.assert_not_called()
+        commit.assert_not_called()
+        self.assertEqual(Path(daily.config.config_file).read_bytes(), before)
+        self.assertTrue(load_rows(daily.config)[1])
+
     def test_explicit_queue_survives_task_reload_including_an_empty_queue(self):
         task = self.load_task()
         rows = [builtin_row("signin"), task_row("AutoCoffeeTask"), builtin_row("roam", False)]
