@@ -485,6 +485,31 @@ class TestTaskQueueIntegration(unittest.TestCase):
         self.assertEqual(len(files), 1)
         return json.loads(files[0].read_text(encoding="utf-8"))
 
+    def test_estate_assist_maps_queue_step_and_preserves_pending_reason(self):
+        from src.daily_estate_assist import DailyEstateAssistRunner, FULL
+        from src.pending_charges import PendingChargeLedger
+
+        rows = [builtin_row("estate_assist")]
+        task = self.make_task(rows)
+        task.capture_failure = Mock()
+        ledger = PendingChargeLedger(self.temp / "pending.json")
+        with patch("src.daily_rewards.default_ledger", return_value=ledger), \
+                patch.object(DailyEstateAssistRunner, "_open_estate") as enter, \
+                patch.object(DailyEstateAssistRunner, "_read_entrance", return_value=(FULL, None)), \
+                patch.object(DailyEstateAssistRunner, "_home", return_value=True):
+            done = QueueRuntime(task).run(rows)
+            self.assertEqual(done.records[0]["status"], "completed")
+            self.assertEqual(done.results[0].steps, {"estate_assist": "completed"})
+            enter.assert_called_once()
+
+            pending = ledger.begin("daily_estate_assist")
+            blocked = QueueRuntime(task).run(rows)
+            self.assertEqual(blocked.records[0]["status"], "blocked")
+            self.assertEqual(blocked.results[0].steps, {"estate_assist": "blocked"})
+            self.assertIn(pending["id"], blocked.results[0].reasons["estate_assist"])
+            self.assertEqual(blocked.records[0]["reason"], blocked.results[0].reasons["estate_assist"])
+            enter.assert_called_once()
+
     def test_gift_row_is_authoritative_without_mutating_legacy_switches(self):
         task = self.make_task([{"key": "builtin:gifts", "kind": "builtin",
                                 "target": "gifts", "enabled": True}])

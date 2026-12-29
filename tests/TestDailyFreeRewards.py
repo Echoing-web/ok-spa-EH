@@ -882,6 +882,225 @@ class TestDailyEstateAssistRunner(ExtrasRunnerBase):
             clock=clock, ledger=self.ledger, report_unselected=False)
         return runner, session
 
+    def test_assist_pending_or_stopped_sends_no_cleanup_input(self):
+        for stopped in (True, False):
+            with self.subTest(stopped=stopped):
+                runner, session = self.make_assist({"page": "estate", "estate_state": FULL})
+                if stopped:
+                    session.stopped_flag = True
+                else:
+                    self.ledger.begin("daily_estate_assist")
+                report = runner.run()
+                self.assertEqual(report.outcome, "stopped" if stopped else "blocked")
+                self.assertEqual((session.keys, session.clicks), ([], []))
+
+    def test_assist_login_screen_never_presses_back(self):
+        import cv2
+
+        runner, session = self.make_assist({"page": "other", "estate_state": FULL})
+        runner.reader = EstateAssistReader(task=FakeOcrTask([]))
+        session.frame = cv2.imread(str(Path(__file__).parent / "images" / "login_screen.png"))
+        self.assertIsNotNone(session.frame)
+        runner.navigation_timeout = 1.0
+        self.assertEqual(runner.run().outcome, "failed")
+        self.assertEqual((session.keys, session.clicks), ([], []))
+
+    def test_stuck_estate_or_old_report_gets_one_exit_attempt(self):
+        for page in ("estate", "report"):
+            with self.subTest(page=page):
+                runner, session = self.make_assist({"page": page, "estate_state": FULL})
+                runner.navigation_timeout = 1.0
+                session.on_press = None
+                report = runner.run()
+                self.assertFalse(report.returned_home)
+                self.assertEqual(len(session.keys) + len(session.clicks), 1)
+
+    def test_claim_without_resend_button_closes_stuck_report_only_once(self):
+        state = {"page": "estate", "estate_state": CLAIMABLE,
+                 "report": AssistReport((AssistDone("A"),))}
+
+        def open_report(session, x, y):
+            if state["page"] == "estate" and (x, y) == (1225, 107):
+                state["_set_page"]("report")
+
+        state["on_click"] = open_report
+        runner, session = self.make_assist(state)
+        report = runner.run()
+        self.assertEqual(report.outcome, "partial")
+        self.assertFalse(report.returned_home)
+        self.assertEqual(self.ledger.snapshot().confirmed_count("daily_estate_assist"), 1)
+        self.assertEqual(session.clicks, [(1225, 107), runner.reader.report_close_point(session.frame)])
+        self.assertEqual(session.keys, [])
+
+    def test_assist_only_cancels_mode_once_and_never_claims_login_reward(self):
+        from tests.TestBlockingDialogs import login_boxes, mode_boxes
+
+        for boxes, expected in ((mode_boxes(), [(480, 400)]), (login_boxes(), [])):
+            with self.subTest(expected=expected):
+                runner, session = self.make_assist({"page": "other", "estate_state": FULL})
+                session.task = SimpleNamespace(ocr=lambda **kwargs: boxes)
+                runner.navigation_timeout = 1.0
+                self.assertEqual(runner.run().outcome, "failed")
+                self.assertEqual(session.clicks, expected)
+                self.assertEqual(session.keys, [])
+
+    def test_assist_stuck_reward_overlay_is_dismissed_once_and_stays_pending(self):
+        state = {"page": "estate", "estate_state": CLAIMABLE}
+
+        def stuck_reward(session, x, y):
+            if (x, y) == (1225, 107):
+                state["_set_page"]("got")
+
+        state["on_click"] = stuck_reward
+        runner, session = self.make_assist(state)
+        self.assertEqual(runner.run().outcome, "failed")
+        self.assertEqual(session.clicks, [(1225, 107), (640, 661)])
+        self.assertEqual(session.keys, [])
+        self.assertEqual(len(self.ledger.snapshot().pending), 1)
+
+    def test_world_after_resend_is_not_a_running_team_receipt(self):
+        state = {"page": "estate", "estate_state": CLAIMABLE,
+                 "report": AssistReport((AssistDone("A", "r", ("a", "b")),), again_point=(809, 659))}
+
+        def return_to_world(session, x, y):
+            if (x, y) == (1225, 107):
+                state["_set_page"]("report")
+            elif (x, y) == (809, 659):
+                state["_set_page"]("world")
+
+        state["on_click"] = return_to_world
+        runner, session = self.make_assist(state)
+        self.assertEqual(runner.run().outcome, "partial")
+        self.assertEqual(session.clicks, [(1225, 107), (809, 659)])
+        self.assertEqual(session.keys, [])
+        self.assertFalse(runner._again_done)
+        snapshot = self.ledger.snapshot()
+        self.assertEqual(snapshot.confirmed_count("daily_estate_assist"), 1)
+        self.assertEqual(len(snapshot.pending), 1)
+
+    def test_start_rechecks_target_after_hover_and_does_not_retry(self):
+        from dataclasses import replace
+
+        from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, CLICK_HOVER_SECONDS
+        from src.daily_rewards import TaskRewardsSession
+        from tests.TestBlockingDialogs import login_boxes
+
+        slot = (1131, 213)
+        start = (1083, 659)
+        row = AssistRow("A", "协助", False, slot, "r")
+        team = AssistTeam(2, True, "r", ("a", "b"), start, True, True)
+        for change in ("price", "reward", "team", "loading", "login",
+                       "input_error", "no_receipt", "late_price", "late_stop",
+                       "resume_price", "late_resume_login", "resume_same", "resume_twice"):
+            with self.subTest(change=change):
+                attempted = change in ("input_error", "no_receipt", "resume_same")
+                marked = attempted or change.startswith("late_")
+                order, resumes = [], []
+                state = {"page": "estate", "estate_state": FREE, "team": team,
+                         "overview": AssistOverview(0, 1, (row,))}
+                fixture, session = self.make_assist(state)
+
+                def hover(x, y):
+                    if (round(x * 1280), round(y * 720)) != start:
+                        return
+                    order.append(("move", ledger.snapshot().pending[0]["phase"]))
+                    if marked or change.startswith("resume_"):
+                        return
+                    if change == "price":
+                        state["team"] = replace(team, free_of_charge=False, price_clear=False)
+                    elif change == "reward":
+                        state["team"] = replace(team, reward="different")
+                    elif change == "team":
+                        state["team"] = replace(team, faces=("c", "d"))
+                    elif change == "login":
+                        task.ocr = lambda **kwargs: login_boxes()
+                    else:
+                        state["_set_page"]("other")
+
+                def click(x, y, **kwargs):
+                    point = round(x * 1280), round(y * 720)
+                    session.clicks.append(point)
+                    if point == start:
+                        order.append(("press", ledger.snapshot().pending[0]["phase"],
+                                      kwargs["down_time"], kwargs["after_sleep"]))
+                        if change == "input_error":
+                            raise RuntimeError("mock press failed")
+                        return
+                    state["_set_page"]("overview" if point == (1225, 107) else "pick")
+
+                read_pick = fixture.reader.pick
+
+                def pick(image):
+                    team_at_read = read_pick(image)
+                    if order and "resume" in change and (not resumes or change == "resume_twice"):
+                        if ("mark" in order) == change.startswith("late_"):
+                            task.executor.paused = True
+                    return team_at_read
+
+                fixture.reader.pick = pick
+
+                def wait(seconds):
+                    if task.executor.paused:
+                        resumes.append(seconds)
+                        task.executor.paused = False
+                        if change == "resume_price":
+                            state["team"] = replace(team, free_of_charge=False, price_clear=False)
+                        elif change == "late_resume_login":
+                            task.ocr = lambda **kwargs: login_boxes()
+                    if order and seconds == CLICK_HOVER_SECONDS:
+                        order.append(("hover", seconds))
+                    session.sleep(seconds)
+
+                class Task(SimpleNamespace):
+                    def _input_guard_check(self):
+                        if order and order[-1] != "guard":
+                            order.append("guard")
+                        return SimpleNamespace(ok=True, code="", detail="")
+
+                task = Task(enabled=True, exit_is_set=lambda: False, _is_foreground=lambda: True,
+                            move_relative=hover, click_relative=click, send_key=Mock(),
+                            next_frame=session.capture, sleep=wait, executor=SimpleNamespace(paused=False))
+
+                class Ledger(PendingChargeLedger):
+                    def mark_dispatched(self, record_id):
+                        result = super().mark_dispatched(record_id)
+                        order.append("mark")
+                        if change == "late_price":
+                            state["team"] = replace(team, free_of_charge=False, price_clear=False)
+                        elif change == "late_stop":
+                            task.enabled = False
+                        return result
+
+                ledger = Ledger()
+                runner = DailyEstateAssistRunner(
+                    TaskRewardsSession(task), reader=fixture.reader, clock=fixture._clock,
+                    ledger=ledger, stability_timeout=1.0, poll=.2)
+                with patch.object(TaskRewardsSession, "save_diagnostic"):
+                    self.assertEqual(runner.run().outcome, "stopped" if change == "late_stop" else "failed")
+                    if marked:
+                        task.enabled = True
+                        self.assertEqual(runner.run().outcome, "blocked")
+                task.send_key.assert_not_called()
+                snapshot = ledger.snapshot()
+                self.assertEqual(session.clicks, [(1225, 107), slot] + ([start] if attempted else []))
+                expected = [("move", "prepared"), ("hover", CLICK_HOVER_SECONDS), "guard"]
+                if marked:
+                    expected.append("mark")
+                    if change != "late_stop":
+                        expected.append("guard")
+                if attempted:
+                    expected.append(("press", "dispatched", CLICK_HOLD_SECONDS, CLICK_AFTER_SLEEP))
+                self.assertEqual(order[:len(expected)], expected)
+                self.assertEqual(order.count(("hover", CLICK_HOVER_SECONDS)), 1)
+                if "resume" in change:
+                    self.assertEqual(len(resumes), 2 if change == "resume_twice" else 1)
+                if marked:
+                    self.assertEqual([r["phase"] for r in snapshot.pending], ["dispatched"])
+                    self.assertEqual(snapshot.archives, ())
+                else:
+                    self.assertEqual(snapshot.pending, ())
+                    self.assertEqual([r["resolution"] for r in snapshot.archives], ["withdrawn_before_send"])
+
     def test_claim_resend_dispatch_flow_ledgers_every_commit_and_never_recalls(self):
         reward_a, reward_b = "rewardA", "rewardB"
         faces_a = ("faceA1", "faceA2")
@@ -900,7 +1119,7 @@ class TestDailyEstateAssistRunner(ExtrasRunnerBase):
                                            reward_b, faces_b)))
         team0 = AssistTeam(0, False, reward_b, (None, None), (1083, 659), True)
         team1 = AssistTeam(1, False, reward_b, ("faceB1", None), (1083, 659), True)
-        team2 = AssistTeam(2, True, reward_b, faces_b, (1083, 659), True)
+        team2 = AssistTeam(2, True, reward_b, faces_b, (1083, 659), True, True)
         state = {"page": "estate", "estate_state": CLAIMABLE,
                  "report": report, "overview": overview_before,
                  "team": team0, "cards": ((300, 150), (520, 340)),
@@ -967,6 +1186,7 @@ class TestDailyEstateAssistRunner(ExtrasRunnerBase):
         self.assertEqual(report_obj.sections, {"assist": "failed"})
         self.assertEqual(state["clicks"].count((809, 659)), 1)
         self.assertEqual(state["clicks"].count((1225, 107)), 1)
+        self.assertEqual(session.keys, [])
         pending = self.ledger.snapshot().pending
         self.assertEqual([p["kind"] for p in pending], ["daily_estate_assist"])
         self.assertEqual(self.ledger.snapshot().confirmed_count("daily_estate_assist"), 1)

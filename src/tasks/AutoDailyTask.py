@@ -549,12 +549,21 @@ class AutoDailyTask(AutoEstateTask):
 
     def _run_assist(self, sections=None):
         selected = list(sections or ["assist"])
-        return self._run_section_runner(
+        # The queue uses "estate_assist", but the runner names the section "assist".
+        queue_step = selected == ["estate_assist"]
+        if queue_step:
+            selected = ["assist"]
+        result = self._run_section_runner(
             "daily_estate_assist",
             DailyEstateAssistRunner(TaskRewardsSession(self), sections=selected,
                                     report_unselected=False),
             selected,
         )
+        if queue_step:
+            for values in (result.steps, result.reasons):
+                if "assist" in values:
+                    values["estate_assist"] = values.pop("assist")
+        return result
 
     def _run_topup(self, sections=None):
         selected = list(sections or [step_id for step_id in ("coffee_topup", "consumable_topup")
