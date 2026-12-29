@@ -1009,6 +1009,67 @@ class TestDailyStabilizer(TestCase):
                 self.assertEqual(task.click_relative.call_count, int(change == "none"))
                 self.assertEqual(item.ledger.snapshot().blocked, change == "role")
 
+    def test_stabilizer_keeps_its_original_record_through_press_and_settlement(self):
+        for when in ("before_press", "receipt"):
+            for replacement in ("missing", "prepared_mail", "other_bottle"):
+                with self.subTest(when=when, replacement=replacement), TemporaryDirectory() as folder:
+                    path = Path(folder) / "charges.json"
+                    ledger = PendingChargeLedger(path)
+                    item = self.make_refill(ledger)
+                    stage = ledger.stage_stabilizer
+                    staged = changed = False
+                    other_pending = []
+                    stopped = item.session.stopped
+
+                    def after_stage(*args):
+                        nonlocal staged
+                        result = stage(*args)
+                        staged = True
+                        return result
+
+                    def replace():
+                        nonlocal changed
+                        self.assertFalse(changed)
+                        changed = True
+                        original, = ledger.snapshot().pending
+                        self.assertEqual(original["phase"], "dispatched")
+                        path.rename(path.with_suffix(".saved"))
+                        if replacement != "missing":
+                            other = PendingChargeLedger(path)
+                            if replacement == "prepared_mail":
+                                row = other.begin("daily_mail")
+                            else:
+                                row = other.begin(original["kind"], task=original["task"],
+                                                  detail=dict(original["detail"], spent=60),
+                                                  expected=original["expected"])
+                                self.assertTrue(other.mark_dispatched(row["id"]))
+                            self.assertEqual(row["id"], original["id"])
+                            other_pending.extend(other.snapshot().pending)
+
+                    def on_stop_check():
+                        if when == "before_press" and staged and not changed:
+                            replace()
+                        return stopped()
+
+                    def receipt(_):
+                        if when == "receipt":
+                            replace()
+                        return StabilizerReceipt(1, 60)
+
+                    with patch.object(ledger, "stage_stabilizer", after_stage), \
+                            patch.object(item.session, "stopped", on_stop_check), \
+                            patch.object(item, "_dialog", return_value=item._open.return_value), \
+                            patch.object(item, "_receipt", receipt), \
+                            self.assertRaises((RewardsError, PendingChargeError)):
+                        item.refill(0)
+                    self.assertTrue(changed)
+                    self.assertEqual(item.session.task.click_relative.call_count, int(when == "receipt"))
+                    reopened = PendingChargeLedger(path).snapshot()
+                    self.assertFalse(reopened.archives)
+                    self.assertEqual(len(reopened.pending), int(replacement != "missing"))
+                    if reopened.pending:
+                        self.assertEqual(reopened.pending[0], other_pending[0])
+
     def test_concurrent_write_or_replacement_while_reading_the_last_offer(self):
         from src.config_guard import atomic_write_json
         import json

@@ -35,7 +35,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from src.config_guard import atomic_write_json
 
@@ -49,6 +49,13 @@ _LOCKS_GUARD = threading.Lock()
 
 class PendingChargeError(RuntimeError):
     """The pending-charge ledger could not be updated safely."""
+
+
+@dataclass(frozen=True)
+class _StabilizerDispatch:
+    """Only the attempt that staged the record can finish this dispatch."""
+    before_press: Callable[[], None]
+    settle: Callable[[], bool]
 
 
 @dataclass(frozen=True)
@@ -303,10 +310,17 @@ class PendingChargeLedger:
             finally:
                 self._staging = None
 
-        def require_current(state):
-            revision = self._revision()
+        def require_current(state=None):
+            # Writers replace the file atomically. After the last input guard
+            # compare its revision without another slow JSON read or callback.
+            try:
+                revision = self._revision()
+            except OSError as exc:
+                raise PendingChargeError("Stabilizer record unavailable") from exc
+            if self.path is None and state is None:
+                state = revision
             if (owner != (os.getpid(), threading.current_thread(), self.path)
-                    or state != expected or not writes
+                    or (state is not None and state != expected) or not writes
                     or (revision is not writes[-1] if self.path is None else revision != writes[-1])):
                 raise PendingChargeError("Stabilizer record changed during verification")
 
@@ -350,7 +364,16 @@ class PendingChargeLedger:
                 raise PendingChargeError("未保存稳定剂发送记录。")
             expected["pending"][0].update(phase="dispatched", dispatched_at=stamp)
             require_current(self._load(require_clean=True)[0])
-        return rid if verify() else None
+        if not verify():
+            return None
+
+        def settle():
+            # Validate the original ledger and record inside the same writer
+            # transaction as the archive. IDs can recur in a replaced ledger.
+            return self._archive(rid, resolution="confirmed", note="", now=None,
+                                 guard=require_current)
+
+        return _StabilizerDispatch(require_current, settle)
 
     def settle(self, record_id: str, *, now: float | None = None) -> bool:
         """Archive a record whose receipt was verified; returns False if gone."""
@@ -393,7 +416,7 @@ class PendingChargeLedger:
             archived["archived_ts"] = archived_ts
             archived["resolution"] = resolution
             archived["user_note"] = note
-            if guard is not None:
+            if guard is not None and resolution == "withdrawn_before_send":
                 archived["prepress_veto"] = True
             state["pending"] = [item for item in state["pending"]
                                 if item.get("id") != record_id]

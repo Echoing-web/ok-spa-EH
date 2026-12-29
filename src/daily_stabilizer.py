@@ -487,10 +487,10 @@ class DailyStabilizer(DailyRewardsRunner):
 
     def _send(self, offer, plan):
         """One verified hover and one durable dispatch. Never retry a missing receipt."""
-        record_id = None
+        dispatch = None
 
         def recheck(image):
-            nonlocal record_id
+            nonlocal dispatch
             if (self._dialog(image) != offer or not self._within_limit()
                     or (offer.cancel and offer.balance != plan.energy_before)):
                 raise RewardsError("稳定剂选项、数量、角色或日期已变化，未点击确认。")
@@ -539,8 +539,8 @@ class DailyStabilizer(DailyRewardsRunner):
                 require_owner()
                 return True
 
-            record_id = ledger.stage_stabilizer(prepare, verified)
-            if not record_id:
+            dispatch = ledger.stage_stabilizer(prepare, verified)
+            if not dispatch:
                 raise veto or PendingChargeError("未保存稳定剂发送记录。")
             # The ledger read-back can itself take time. Never press after a late stop.
             require_owner()
@@ -551,9 +551,10 @@ class DailyStabilizer(DailyRewardsRunner):
             if (session.stopped() or timing_paused(task) or self.day != _day_start()
                     or verified_stamp != self._pause_stamp()):
                 raise RewardsError("窗口或游戏日已变化，已停止操作。")
+            dispatch.before_press()
 
         self._checked_click(offer.confirm, recheck)
-        return record_id
+        return dispatch
 
     def _receipt(self, plan):
         def read(image):
@@ -594,10 +595,11 @@ class DailyStabilizer(DailyRewardsRunner):
         if step.action != USE_STABILIZER:
             self._close(offer)
             return False
-        record_id = self._send(offer, step.use)
+        ledger = self.ledger
+        dispatch = self._send(offer, step.use)
         receipt = self._receipt(step.use)
         self.energy.confirm_stabilizer(receipt)
-        if not self.ledger.settle(record_id):
+        if self.ledger is not ledger or not dispatch.settle():
             raise RewardsError("稳定剂回执无法入账，请核对。", code="pending_review")
         self._note(f"背包稳定剂减少 1 瓶，精力 {available} → {receipt.energy_after}。")
         return True
