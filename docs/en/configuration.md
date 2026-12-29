@@ -63,7 +63,7 @@ The high-frequency paths currently covered for English OCR include: login prompt
 
 Task templates are calibrated mainly for **16:9**. A common resolution such as 1920×1080 is recommended, with a minimum client resolution of 1280×720.
 
-16:10 is kept only for legacy templates and is not fully supported by every task. When 16:9 game content is displayed with uniform black bars or borders, recognition conservatively crops the solid dark outer bands and maps click coordinates back into the full client area; fully dark frames, unclear bands, or content that is still not 16:9 after cropping still stop. Other aspect ratios, windowed mode that changes the ratio, cropping, and scaling can all cause recognition failures. Only Simplified Chinese game UI is supported.
+16:10 is kept only for legacy templates and is not fully supported by every task. When 16:9 game content is displayed with uniform black bars or borders, recognition conservatively crops the solid dark outer bands and maps click coordinates back into the full client area; fully dark frames, unclear bands, or content that is still not 16:9 after cropping still stop. Other aspect ratios, windowed mode that changes the ratio, cropping, and scaling can all cause recognition failures. Before starting or resuming the daily queue, one frame is checked first; a missing or non-16:9 client area ends the run without writing or changing the queue journal. Only Simplified Chinese game UI is supported.
 
 ### Foreground operation and mouse/keyboard input
 

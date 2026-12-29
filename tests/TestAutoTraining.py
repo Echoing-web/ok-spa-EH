@@ -2940,6 +2940,7 @@ class TestAutoTrainingIntegration(unittest.TestCase):
         task = AutoDailyTask(Mock(), None)
         task._enabled = True  # executor enables a task before run()
         task.config = dict(task.default_config)
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
         task.config.update({"Run Auto Training": True, "Read Only (No Claim)": False,
                             "Claim Daily Rewards": False, "Claim Monthly Card": False,
                             "Allow Task Spending": True})
