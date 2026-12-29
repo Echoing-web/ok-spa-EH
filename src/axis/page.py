@@ -9,10 +9,12 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QCompleter, QDoubleSpinBox, QGridLayout, QHBoxLayout,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QVBoxLayout,
+    QWidget,
 )
 
 from ok.ui.qt.kit import Button, Card, ComboBox, Label, confirm
@@ -20,12 +22,44 @@ from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src.ui_text import tr as _tr
 
-from . import advice, model
+from . import advice, model, roster
 from .model import EMPTY, KINDS, AxisError, Step
+from .overlay import avatar
 
 SECTIONS = (('opening', '启动', 'Opening'), ('loop', '循环', 'Loop'))
 SAMPLE = advice.SAMPLE
 BLANK = '新的轴'
+
+
+class TeamNameEdit(QLineEdit):
+    """队伍输入框：单击或空框获得焦点时展开整份角色预设，输入后按关键词筛选。"""
+
+    def _show_all_roles(self):
+        completer = self.completer()
+        if completer is None:
+            return
+        completer.setCompletionPrefix('')
+        completer.complete()
+
+    def _deferred_show_all(self):
+        # 等这次鼠标/焦点事件处理完再弹，否则弹窗会被随后的点击动作关掉。
+        QTimer.singleShot(0, self._show_all_roles)
+
+    def mousePressEvent(self, event):  # noqa: N802 - Qt override
+        super().mousePressEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._deferred_show_all()
+
+    def focusInEvent(self, event):  # noqa: N802 - Qt override
+        super().focusInEvent(event)
+        if event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason):
+            self._deferred_show_all()
+
+    def keyPressEvent(self, event):  # noqa: N802 - Qt override
+        if event.key() == Qt.Key.Key_Down and not self.completer().popup().isVisible():
+            self._show_all_roles()
+            return
+        super().keyPressEvent(event)
 
 
 class AxisPage(CustomTab):
@@ -114,6 +148,17 @@ class AxisPage(CustomTab):
 
         self.empty_label = Label('', role='body', word_wrap=True, parent=self)
         root.addWidget(self.empty_label)
+        self.empty_actions = QWidget(self)
+        empty_row = QHBoxLayout(self.empty_actions)
+        empty_row.setContentsMargins(0, 0, 0, 0)
+        self.sample_button = Button(
+            _tr('放一套示例', 'Use sample'), parent=self.empty_actions,
+            hint=_tr('放进一套可直接修改的灰姑娘队示例轴',
+                     'Create an editable Cinderella sample axis'))
+        self.sample_button.clicked.connect(lambda *_: self.create_sample())
+        empty_row.addWidget(self.sample_button)
+        empty_row.addStretch(1)
+        root.addWidget(self.empty_actions)
 
         self.editor = QWidget(self)
         el = QVBoxLayout(self.editor)
@@ -129,14 +174,34 @@ class AxisPage(CustomTab):
         form.addWidget(self.title_edit, 0, 1, 1, 3)
         form.addWidget(QLabel(_tr('队伍 1～4 号位', 'Team slots 1-4'), self.editor), 1, 0)
         self.team_edits = []
+        self.team_avatars = []
+        known_names = [info['name'] for info in roster.ROLES.values()]
         for i in range(model.TEAM_LIMIT):
-            edit = QLineEdit(self.editor)
+            edit = TeamNameEdit(self.editor)
             edit.setMaxLength(model.TEAM_NAME_LIMIT)
             edit.setPlaceholderText(_tr(f'{i + 1} 号位（空）', f'Slot {i + 1} (empty)'))
+            completer = QCompleter(known_names, edit)
+            completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+            completer.setFilterMode(Qt.MatchFlag.MatchContains)
+            edit.setCompleter(completer)
             edit.editingFinished.connect(self._team_edited)
             self.team_edits.append(edit)
             form.addWidget(edit, 1, 1 + i)
+            face = QLabel(self.editor)
+            face.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            face.setFixedSize(32, 32)
+            self.team_avatars.append(face)
+            form.addWidget(face, 2, 1 + i)
         el.addLayout(form)
+        suggest_row = QHBoxLayout()
+        self.suggest_button = Button(
+            _tr('按这队排一套参考轴', 'Suggest reference axis'), parent=self.editor,
+            hint=_tr('按角色常见打法自动排好启动和循环，替换现有步骤前会先确认',
+                     'Fill opening and loop from common patterns; asks before replacing existing steps'))
+        self.suggest_button.clicked.connect(lambda *_: self.suggest())
+        suggest_row.addWidget(self.suggest_button)
+        suggest_row.addStretch(1)
+        el.addLayout(suggest_row)
 
         self.status_label = Label('', role='body', word_wrap=True, parent=self.editor)
         el.addWidget(self.status_label)
@@ -218,6 +283,30 @@ class AxisPage(CustomTab):
         steps_row.addWidget(self.remove_button)
         steps_row.addStretch(1)
         el.addLayout(steps_row)
+
+        self.script_panel = QWidget(self.editor)
+        sp = QVBoxLayout(self.script_panel)
+        sp.setContentsMargins(0, 0, 0, 0)
+        sp.setSpacing(6)
+        self.script_title = QLabel(_tr('脚本（DSL）', 'Script (DSL)'), self.script_panel)
+        sp.addWidget(self.script_title)
+        self.script_edit = QPlainTextEdit(self.script_panel)
+        self.script_edit.setPlaceholderText(_tr(
+            '例如：E, if_(full, Q, attack(2)), until(empty, E)\n'
+            '条件/循环/资源槽/切人/移动指令只在这里编辑；脚本轴只支持自动打轴。',
+            'For example: E, if_(full, Q, attack(2)), until(empty, E)\n'
+            'Conditions, loops, resource bars, switches and movement live here; '
+            'script axes are for Axis Auto only.'))
+        self.script_edit.setMinimumHeight(120)
+        sp.addWidget(self.script_edit)
+        self.script_save_button = Button(
+            _tr('保存脚本', 'Save script'), parent=self.script_panel,
+            hint=_tr('校验通过后保存脚本，失败不会改动现有轴',
+                     'Validate and save the script; failure keeps the current axis'))
+        self.script_save_button.clicked.connect(lambda *_: self.save_script())
+        sp.addWidget(self.script_save_button)
+        self.script_panel.setVisible(False)
+        el.addWidget(self.script_panel)
         root.addWidget(self.editor)
         root.addStretch(1)
         self._sync_add_controls()
@@ -244,6 +333,7 @@ class AxisPage(CustomTab):
     def _show_editor(self, shown):
         self.editor.setVisible(bool(shown))
         self.empty_label.setVisible(not shown)
+        self.empty_actions.setVisible(not shown)
         self.open_button.setEnabled(bool(shown))
         self.copy_button.setEnabled(bool(shown))
         self.export_button.setEnabled(bool(shown))
@@ -321,6 +411,7 @@ class AxisPage(CustomTab):
             for i, edit in enumerate(self.team_edits):
                 name = axis.team[i] if i < len(axis.team) else ''
                 edit.setText('' if name == EMPTY else name)
+            self._refresh_team_avatars()
             for key, _zh, _en in SECTIONS:
                 widget = self.lists[key]
                 widget.blockSignals(True)
@@ -330,10 +421,42 @@ class AxisPage(CustomTab):
                     text = f'{n}. {prefix}{model.describe(step, axis.team)}'
                     if step.optional:
                         text += _tr('（没亮就跳过）', ' (skip if dark)')
-                    widget.addItem(text)
+                    item = QListWidgetItem(text)
+                    if step.kind == 'switch':
+                        name = axis.team[step.slot - 1] if 0 < step.slot <= len(axis.team) else ''
+                        picture = avatar(name) if name else None
+                        if picture is not None:
+                            item.setIcon(QIcon(picture.scaled(
+                                26, 26, Qt.AspectRatioMode.KeepAspectRatio,
+                                Qt.TransformationMode.SmoothTransformation)))
+                    widget.addItem(item)
                 widget.blockSignals(False)
+            is_script = bool(getattr(axis, 'is_script', False))
+            self.script_panel.setVisible(is_script)
+            if is_script:
+                self.script_edit.setPlainText(axis.script)
+            self.add_button.setEnabled(not is_script)
+            self.join_button.setEnabled(not is_script)
+            self.optional_button.setEnabled(not is_script)
+            self.remove_button.setEnabled(not is_script)
+            self.suggest_button.setEnabled(not is_script)
         finally:
             self._building = False
+
+    def _refresh_team_avatars(self):
+        axis = self.axis
+        for i, label in enumerate(self.team_avatars):
+            name = axis.team[i] if axis is not None and i < len(axis.team) else ''
+            name = '' if name == EMPTY else (name or '')
+            picture = avatar(name) if name else None
+            label.clear()
+            if picture is not None:
+                label.setPixmap(picture.scaled(
+                    30, 30, Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation))
+            else:
+                label.setText(name[:1] if name else '')
+            label.setToolTip(name)
 
     def _apply(self, new_axis, select=None):
         """Save a structural-valid draft; on failure keep the previous data intact."""
@@ -443,6 +566,44 @@ class AxisPage(CustomTab):
         self._say(_tr(f'已新建「{saved}」。填好队伍和循环步骤后就能用。', f'Created "{saved}". Fill in the team and loop to make it usable.'))
         return True
 
+    def create_sample(self):
+        try:
+            source = model.parse(advice.SAMPLE)
+        except AxisError as error:
+            self._flash(_tr('示例没有载入：', 'Sample not loaded: ') + '；'.join(error.problems))
+            return False
+        if not self.create(source):
+            return False
+        self._say(_tr(f'已放好示例「{self.current}」，可以照着队伍和自己的习惯改。',
+                      f'Placed sample "{self.current}"; adjust it for your team.'))
+        return True
+
+    def suggest(self, ask=True):
+        if self.axis is None:
+            return False
+        if self.axis.is_script:
+            self._flash(_tr('脚本轴不能直接换成参考轴；请先新建或复制一套普通轴。',
+                            'A script axis cannot be replaced by the reference axis; create a new plain axis first.'))
+            return False
+        try:
+            loop = advice.suggest(self.axis.team)
+        except AxisError as error:
+            self._flash(_tr('没有排轴：', 'Not suggested: ') + '；'.join(error.problems))
+            return False
+        except (TypeError, ValueError) as error:
+            self._flash(_tr('没有排轴：', 'Not suggested: ') + type(error).__name__)
+            return False
+        if self.axis.steps and ask and not confirm(
+                self, _tr('用参考轴换掉现有步骤？', 'Replace current steps with the reference axis?'),
+                _tr('启动和循环里已经编的步骤都会换掉；想留着先点「复制一份」。',
+                    'Existing opening and loop steps will be replaced; duplicate the axis first to keep them.')):
+            return False
+        if not self._apply(replace(self.axis, opening=(), loop=loop), select=('loop', 0)):
+            return False
+        self._say(_tr('已按队伍排好参考轴，这是常见打法的起点，可以继续改。',
+                      'Reference axis filled for this team; treat it as a starting point and adjust it.'))
+        return True
+
     def duplicate(self):
         if self.axis is None:
             return False
@@ -540,6 +701,18 @@ class AxisPage(CustomTab):
         if names == current:
             return
         self.set_team(names)
+
+    def save_script(self, text=None):
+        if self.axis is None:
+            return False
+        value = (self.script_edit.toPlainText() if text is None else text).strip()
+        if not value:
+            self._flash(_tr('脚本没保存：循环脚本不能为空。', 'Script not saved: the loop script cannot be empty.'))
+            return False
+        if not self._apply(replace(self.axis, script=value)):
+            return False
+        self._say(_tr('脚本已保存。', 'Script saved.'))
+        return True
 
     def _import_from(self, text):
         try:

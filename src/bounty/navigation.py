@@ -11,6 +11,12 @@ from typing import Any, Callable, Optional, Tuple
 
 from src.bounty.frames import normalize_frame
 from src.bounty.model import BountyObservation, Lead, OcrWord, Page, TargetPanel
+from src.bounty.rules import (
+    SCOPE_ALL,
+    SCOPE_SMALL_ONLY,
+    is_uncertain_name,
+    parse_scope,
+)
 from src.click_timing import (
     click_sequence,
 )
@@ -37,13 +43,17 @@ KNOWN_PLACES = (Page.WORLD, Page.MENU, Page.MENU_ENTRY, Page.BOARD, Page.CASE)
 PANEL_PAGES = (Page.PANEL, Page.CASE)
 
 # BountyVision reports an accept-button poster as Page.DETAIL.  This is the
-# upstream POSTER arrival state, distinct from a target panel on the case file.
+# poster arrival state, distinct from a target panel on the case file.
 POSTER = Page.DETAIL
 BOARD_ARRIVALS = (Page.WORLD, Page.BOARD, POSTER)
 
 
 class NavigationError(RuntimeError):
     """A visible page or expected action did not reach the required state."""
+
+
+class BountyScopeStop(NavigationError):
+    """The configured bounty scope ended the run without a navigation error."""
 
 
 def _panel_is_open(obs: BountyObservation) -> bool:
@@ -194,6 +204,12 @@ class BountyNavigator:
         report = getattr(self.session, "report", None)
         if callable(report):
             report("悬赏进度", text)
+
+    def note(self, text: str):
+        self.say(text)
+        log = getattr(self.session, "log", None)
+        if callable(log):
+            log(text)
 
     def click(self, x: float, y: float, *, delay: float = 0.16):
         self.session.click(x, y, delay=delay)
@@ -497,6 +513,8 @@ class BountyNavigator:
     def _wanted(self, plan, name: Optional[str]) -> bool:
         if not name:
             return False
+        if getattr(plan, "scope", SCOPE_ALL) == SCOPE_SMALL_ONLY and is_uncertain_name(name):
+            return False
         return not any(word in name for word in getattr(plan, "skip_words", ()))
 
     def _rest(self, seconds: float, on_wait=None, say=None):
@@ -518,12 +536,22 @@ class BountyNavigator:
 
     def pick_slot(self, plan, *, on_wait=None, say=None):
         """Read the three posters, pick the first wanted one or wait for a refill."""
+        reported: set[str] = set()
         while True:
             obs = self.wait(self._dealt_obs, 5.0, missing=None)
             if obs is None:
                 obs = self.wait(self._any_name_obs, 3.0, "没有读出万事公契栏上的悬赏")
             ordered = sorted(obs.slots, key=lambda slot: slot.index)
             for slot in ordered:
+                if (
+                    slot.available
+                    and getattr(plan, "scope", SCOPE_ALL) == SCOPE_SMALL_ONLY
+                    and is_uncertain_name(slot.name)
+                ):
+                    if slot.name not in reported:
+                        reported.add(slot.name)
+                        self.note(f"跳过无法确认的悬赏：{slot.name}")
+                    continue
                 if slot.available and self._wanted(plan, slot.name):
                     return slot.index, slot.name, obs
             waits = [slot.wait_seconds for slot in ordered if slot.wait_seconds is not None]
@@ -578,7 +606,8 @@ class BountyNavigator:
         obs = self._wait_for_observation(lambda seen: opened(seen))
         return obs.panel
 
-    def choose(self) -> TargetPanel:
+    def choose(self, scope: str = SCOPE_ALL) -> TargetPanel:
+        scope = parse_scope(scope)
         self.close_panel()
         found = self.wait(lambda obs: obs.leads or None, 4.0, missing=None) or ()
         known = self.wait(
@@ -586,6 +615,9 @@ class BountyNavigator:
             1.5,
             missing=None,
         )
+
+        if scope == SCOPE_SMALL_ONLY:
+            return self._choose_small(found)
 
         if known:
             panel = self.look_at(BIG_TARGET)
@@ -629,4 +661,40 @@ class BountyNavigator:
             check=revealed,
             missing="线索找齐了，但没有揭晓悬赏目标",
         )
-        return self.choose()
+        return self.choose(scope=scope)
+
+    def _choose_small(self, found) -> TargetPanel:
+        """Pick only an uncompleted prerequisite lead; never touch the big target."""
+        if not found:
+            raise BountyScopeStop(
+                "没有识别到悬赏详情节点，无法判断前置小悬赏，已安全结束"
+            )
+        left = [lead for lead in found if not lead.completed and not lead.big]
+        if not left:
+            raise BountyScopeStop(
+                "前置小悬赏已全部完成或无法追踪，已按「仅前置小悬赏」范围结束，不追踪中央大悬赏"
+            )
+        talk: Optional[Lead] = None
+        for position, lead in enumerate(left):
+            panel = self.look_at((lead.center_x, lead.center_y))
+            if panel.ready and not panel.fight:
+                updated = self.wait(
+                    lambda obs: obs.panel
+                    if obs.panel is not None and obs.panel.ready and obs.panel.fight
+                    else None,
+                    1.5,
+                    missing=None,
+                )
+                if updated is not None:
+                    panel = updated
+            is_last = position == len(left) - 1
+            if panel.ready and (panel.fight or is_last):
+                return panel
+            if panel.ready:
+                talk = lead
+            self.close_panel()
+        if talk is not None:
+            return self.look_at((talk.center_x, talk.center_y))
+        raise BountyScopeStop(
+            "前置小悬赏尚未解锁或无法确认状态，已按「仅前置小悬赏」范围安全结束，不追踪中央大悬赏"
+        )

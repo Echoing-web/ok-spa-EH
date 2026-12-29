@@ -24,6 +24,10 @@ from src.compat.ok_script.task_runner import borrowed_child, run_borrowed_child
 from src.daily import ModuleResult
 from src.daily_plan import GROUP_BY_ID, STEP_BY_ID, PROGRESS_CURRENT_KEY, PROGRESS_DONE_KEY, PROGRESS_TOTAL_KEY
 from src.daily_queue import BUILTIN_PREFIX, TASK_BY_ID, state_key
+from src.queue_policy import (
+    ALLOW_SPENDING_KEY, SKIP_COFFEE_REWARD_KEY, SKIP_RED_VINE_LOSS_KEY,
+    QueueHandoff, option_enabled, row_spending_plan,
+)
 from src.task_control import is_task_cancel, task_is_disabled
 from src.task_failure_diagnostics import _recently_captured_by_task
 
@@ -83,7 +87,8 @@ class QueueRun:
 class QueueRuntime:
     """Execute rows against a task-like host (the real AutoDailyTask in production)."""
 
-    def __init__(self, task):
+    def __init__(self, task, *, allow_spending=None, skip_coffee_reward=None,
+                 skip_red_vine_loss=None):
         self.task = task
         self.info = task.info
         self._cancelled = False
@@ -91,6 +96,21 @@ class QueueRuntime:
         self._cleanup_reason = ""
         self._total = 0
         self._completed = 0
+        config = getattr(task, "config", {}) or {}
+        self._allow_spending = (
+            option_enabled(config, ALLOW_SPENDING_KEY)
+            if allow_spending is None else allow_spending is True
+        )
+        self._skip_coffee_reward = (
+            option_enabled(config, SKIP_COFFEE_REWARD_KEY)
+            if skip_coffee_reward is None else skip_coffee_reward is True
+        )
+        self._skip_red_vine_loss = (
+            option_enabled(config, SKIP_RED_VINE_LOSS_KEY)
+            if skip_red_vine_loss is None else skip_red_vine_loss is True
+        )
+        self._rows = []
+        self._index = -1
 
     # ------------------------------------------------------------------
     # Progress / row records
@@ -119,9 +139,17 @@ class QueueRuntime:
     # ------------------------------------------------------------------
     # Public pass
     # ------------------------------------------------------------------
+    def _has_later_enabled(self, index: int) -> bool:
+        return any(row["enabled"] for row in self._rows[index + 1:])
+
+    def _spending_plan(self, row):
+        config = getattr(self.task, "config", None)
+        return row_spending_plan(row, config)
+
     def run(self, rows) -> QueueRun:
         read_only = bool(self.task.config.get("Read Only (No Claim)", True))
         records = [None] * len(rows)
+        self._rows = list(rows)
         results = []
         notices = []
         self._total = sum(
@@ -141,6 +169,7 @@ class QueueRuntime:
                 records[index] = self._record(row, "skipped", reason)
 
         read_only_skipped = []
+        unauthorized_skipped = []
         for index, row in enumerate(rows):
             if not row["enabled"]:
                 continue
@@ -166,13 +195,32 @@ class QueueRuntime:
                 records[index] = self._record(row, "stopped", STOPPED_BEFORE_REASON)
                 continue
 
+            plan = None
+            if not self._allow_spending:
+                plan = self._spending_plan(row)
+                if not plan.runnable:
+                    reason = str(plan.reason or "Queue spending is not authorized.")
+                    self._publish(row, "skipped", reason)
+                    records[index] = self._record(row, "skipped", reason)
+                    self._total = max(0, self._total - 1)
+                    self._sync_progress()
+                    unauthorized_skipped.append(state_key(row))
+                    notices.append(f"{self._queue_title(row)} skipped: {reason}")
+                    continue
+                if plan.would_spend and plan.overrides:
+                    notices.append(
+                        f"{self._queue_title(row)} ran with spending switches forced off "
+                        "because queue spending is not authorized."
+                    )
+
             self._publish(row, "running")
             self._set_current(row)
+            self._index = index
             if row["kind"] == "builtin":
-                result, notices_before = self._run_builtin(row)
+                result, notices_before = self._run_builtin(row, plan)
                 notices.extend(notices_before)
             else:
-                result = self._run_external(row)
+                result = self._run_external(row, plan)
 
             if result is None:
                 # The row was visible as running and became a non-applicable
@@ -196,6 +244,11 @@ class QueueRuntime:
         if read_only_skipped:
             notices.append("Daily rewards were skipped because Read Only (No Claim) is on. "
                            f"Skipped steps: {', '.join(read_only_skipped)}.")
+        if unauthorized_skipped:
+            notices.append(
+                "Steps skipped because queue spending is not authorized: "
+                f"{', '.join(unauthorized_skipped)}."
+            )
         return QueueRun(
             results=results, records=records, notices=notices,
             cancelled=self._cancelled, cleanup_failed=self._cleanup_failed,
@@ -206,13 +259,21 @@ class QueueRuntime:
     # ------------------------------------------------------------------
     # Built-in rows
     # ------------------------------------------------------------------
-    def _run_builtin(self, row):
+    @staticmethod
+    def _queue_title(row) -> str:
+        if row["kind"] == "builtin":
+            return STEP_BY_ID[row["target"]].title_en
+        return TASK_BY_ID[row["target"]].title_en
+
+    def _run_builtin(self, row, plan=None):
         target = row["target"]
         step = STEP_BY_ID[target]
         module = GROUP_BY_ID[step.group].module
         label = GROUP_BY_ID[step.group].label
         notices = []
         self._last_record = self._record(row, "failed")
+        previous_overrides = getattr(self.task, "_queue_row_overrides", None)
+        self.task._queue_row_overrides = dict(plan.overrides) if plan is not None else {}
         try:
             result = self.task._run_plan_group(step.group, (target,))
         except Exception as error:
@@ -227,6 +288,14 @@ class QueueRuntime:
                     report=(f"{label} stopped after {type(error).__name__}. No retry was made."),
                     reasons={target: reason},
                 )
+        finally:
+            if previous_overrides is None:
+                try:
+                    del self.task._queue_row_overrides
+                except AttributeError:
+                    pass
+            else:
+                self.task._queue_row_overrides = previous_overrides
         if result.status != "stopped" and task_is_disabled(self.task):
             self._cancelled = True
             result = self.task._stopped_group_result(module, label, (target,))
@@ -305,7 +374,7 @@ class QueueRuntime:
             reasons=({key: reason} if reason and status != "completed" else {}),
         )
 
-    def _run_external(self, row):
+    def _run_external(self, row, plan=None):
         target = row["target"]
         title = TASK_BY_ID[target].title_en
         key = state_key(row)
@@ -345,6 +414,19 @@ class QueueRuntime:
                                            returned_home=None, reason=reason,
                                            report=reason, outcome="not_started")
             return result
+
+        effective_config = child.config
+        if plan is not None and plan.overrides:
+            effective_config = ConfigOverrides(effective_config, plan.overrides)
+            child.config = effective_config
+        if target == "AutoTrainingTask":
+            # A manually inserted row must not borrow the standalone refill
+            # allowance. Only the built-in row checks the daily objective.
+            from src.training_options import TRAINING_ALLOW_ENERGY_USE, TRAINING_STABILIZER_MAX
+
+            child.config = ConfigOverrides(effective_config, {
+                TRAINING_ALLOW_ENERGY_USE: False, TRAINING_STABILIZER_MAX: 0,
+            })
 
         # The borrowed child writes into the parent's info dict.  Remove the
         # previous run's result before it starts so a silent failure can never
@@ -409,24 +491,55 @@ class QueueRuntime:
             base = f"{title} raised an exception: {original_reason}"
 
         # Exactly one post-run recovery attempt for a non-stopped manual task,
-        # whether the child succeeded or failed.
+        # whether the child succeeded or failed.  Handoff facts travel through
+        # a transient task attribute so the existing single-argument seam
+        # ``_queue_leave_page(target)`` (and its tests) stays unchanged.
         try:
-            recovery = self.task._queue_leave_page(target)
-            home = getattr(recovery, "returned_home", None) is True
-            recovery_reason = str(getattr(recovery, "reason", "") or
-                                  getattr(recovery, "detail", "") or "").strip()
-            if not home and not recovery_reason:
-                recovery_reason = "page recovery returned no confirmed safe page."
-        except Exception as error:
-            if is_task_cancel(error) or task_is_disabled(self.task):
-                self._cancelled = True
-                reason = "The task was stopped while confirming a safe page; no further input was sent."
-                result = self._external_result(row, status="stopped", success=False,
-                                               returned_home=False, reason=reason,
-                                               report=base + " " + reason, outcome="stopped")
-                return result
-            home = False
-            recovery_reason = f"{type(error).__name__}: {error}"
+            child_snapshot = {key: effective_config.get(key) for key in effective_config}
+        except Exception:
+            child_snapshot = {}
+        handoff = QueueHandoff(
+            target=target,
+            has_later=self._has_later_enabled(self._index) if self._index >= 0 else False,
+            allow_spending=self._allow_spending,
+            skip_coffee_reward=self._skip_coffee_reward,
+            skip_red_vine_loss=self._skip_red_vine_loss,
+            child_succeeded=bool(success),
+            child_reason=original_reason,
+            child_config=child_snapshot,
+            child_rounds_confirmed=bool(success),
+            loss_confirmed=not bool(success),
+        )
+        previous_context = getattr(self.task, "_queue_handoff_context", None)
+        had_context = hasattr(self.task, "_queue_handoff_context")
+        self.task._queue_handoff_context = handoff
+        try:
+            try:
+                recovery = self.task._queue_leave_page(target)
+            except Exception as error:
+                if is_task_cancel(error) or task_is_disabled(self.task):
+                    self._cancelled = True
+                    reason = "The task was stopped while confirming a safe page; no further input was sent."
+                    result = self._external_result(row, status="stopped", success=False,
+                                                   returned_home=False, reason=reason,
+                                                   report=base + " " + reason, outcome="stopped")
+                    return result
+                home = False
+                recovery_reason = f"{type(error).__name__}: {error}"
+            else:
+                home = getattr(recovery, "returned_home", None) is True
+                recovery_reason = str(getattr(recovery, "reason", "") or
+                                      getattr(recovery, "detail", "") or "").strip()
+                if not home and not recovery_reason:
+                    recovery_reason = "page recovery returned no confirmed safe page."
+        finally:
+            if had_context:
+                self.task._queue_handoff_context = previous_context
+            else:
+                try:
+                    del self.task._queue_handoff_context
+                except AttributeError:
+                    pass
 
         if task_is_disabled(self.task):
             # A stop pressed during the recovery attempt must not be reported

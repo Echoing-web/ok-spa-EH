@@ -50,7 +50,7 @@ MAX_SETTLE_SECONDS = 60.0
 MAX_POLL_SECONDS = 2.0
 
 # Options offered by the task's Patrol Points multi-selection editor.  Keep the
-# same sorted location names as upstream so users can tell the map points
+# same sorted location names so users can tell the map points
 # apart; an empty selection still means "all 16 points".
 PATROL_POINT_OPTIONS: Tuple[str, ...] = tuple(sorted(str(spot) for spot in SPOTS))
 _PATROL_TEXT_RE = re.compile(r"^(?:patrol\s+point|巡逻点)?\s*(\d{1,2})$", re.IGNORECASE)
@@ -126,7 +126,7 @@ def _spot_number(text: str) -> Optional[int]:
 
 
 def canonical_patrol_selection(value: Any) -> Any:
-    """Return the upstream spot names for a saved Patrol Points selection.
+    """Return the canonical spot names for a saved Patrol Points selection.
 
     Empty stays empty (all points).  Legacy ``Patrol Point N`` / ``巡逻点 N``
     / integer selections are converted to their canonical display names.
@@ -146,7 +146,7 @@ def canonical_patrol_selection(value: Any) -> Any:
 def parse_patrol_points(value: Any) -> Tuple[int, ...]:
     """Accept a multiselect value (list, tuple, set or mapping keys).
 
-    Items may be an upstream spot name such as ``福荣区的狼人`` or a legacy
+    Items may be a canonical spot name such as ``福荣区的狼人`` or a legacy
     ``Patrol Point N`` / ``巡逻点 N`` / ``N`` entry.  An empty selection means
     "all 16 patrol points".
     """

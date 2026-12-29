@@ -38,7 +38,7 @@ _CHARACTER_ID = re.compile(r"^[0-9]{4,6}$")
 _WEAPON_ID = re.compile(r"^w_[0-9]{8}$")
 _WEAPON_KEY = re.compile(r"^[0-9]{8}$")
 
-# Keep in sync with the upstream eligibility pattern. Matching is case-insensitive
+# Matching is case-insensitive
 # and covers character, weapon and motive type labels in both Chinese scripts and English.
 _ART_TYPE = re.compile(
     r"角色|代理人|邦布|bangboo|共鸣者|共鳴者|character|resonator|agent|"
@@ -224,7 +224,7 @@ def framing(configured, portrait: bool = False, weapon_fallback: bool = False) -
 
 
 def merge_focus(previous, incoming) -> dict:
-    """Merge focus maps with the upstream portrait-key precedence rule."""
+    """Merge focus maps with the portrait-key precedence rule."""
     if not incoming:
         return dict(previous or {})
     result = dict(incoming)

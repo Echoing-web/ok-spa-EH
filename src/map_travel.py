@@ -172,6 +172,33 @@ def confirm_button(frame):
     return None if bgr is None else _confirm_button(bgr)
 
 
+def _ocr_action(rows, frame, names):
+    """Find a recognized button label inside its calibrated screen region."""
+    if not rows:
+        return None
+    try:
+        from src.game_language import canonicalize_text
+
+        rows = [
+            (canonicalize_text(text, mode="en"), float(x), float(y))
+            for text, x, y in rows
+        ]
+    except Exception:
+        pass
+    matches = []
+    for name in names:
+        left, top, right, bottom = MARKS[name][1]
+        for text, x, y in rows:
+            if text == name and left <= x <= right and top <= y <= bottom:
+                matches.append((name, (int(round(x)), int(round(y)))))
+    unique = {}
+    for name, point in matches:
+        unique.setdefault(name, point)
+    if len(unique) == 1:
+        return next(iter(unique.items()))
+    return None
+
+
 class MapTravelTracker:
     """Remember what was clicked for the currently open place.
 
@@ -247,6 +274,57 @@ class MapTravelTracker:
         if not same_title(self.title, _title_mark(bgr)):
             return False
         button = _panel_button(bgr)
+        return button is not None and button[0] == name
+
+    def look_ocr(self, frame, now, rows):
+        """English OCR counterpart of :meth:`look`; frame geometry stays shared."""
+        bgr = normalize_frame(frame)
+        if bgr is None:
+            return None
+        now = float(now)
+        confirm = _ocr_action(rows, bgr, (CONFIRM,))
+        if confirm:
+            self.gone_since = None
+            if not self.dialog:
+                if not self.awaiting_confirm:
+                    return None
+                self.dialog = True
+                self.done = False
+                self.tries = 0
+                self.clicked_at = None
+            return confirm if self._due(now) else None
+        if _panel_open(bgr):
+            self.gone_since = None
+            title = _title_mark(bgr)
+            if self.dialog:
+                self.reset()
+                self.done = True
+                self.fade_until = now + FADE_SECONDS
+            if now < self.fade_until:
+                self.title = title
+            elif not same_title(self.title, title):
+                self.reset()
+                self.title = title
+            return _ocr_action(rows, bgr, (TRAVEL, GOTO)) if self._due(now) else None
+        if self.gone_since is None:
+            self.gone_since = now
+        elif now - self.gone_since >= GONE_SECONDS:
+            self.reset()
+        return None
+
+    def still_ocr(self, frame, name, rows):
+        """Verify a fresh English OCR frame still shows the same target."""
+        bgr = normalize_frame(frame)
+        if bgr is None:
+            return False
+        confirm = _ocr_action(rows, bgr, (CONFIRM,))
+        if name == CONFIRM:
+            return confirm is not None and self.dialog and self.awaiting_confirm
+        if confirm or not _panel_open(bgr):
+            return False
+        if not same_title(self.title, _title_mark(bgr)):
+            return False
+        button = _ocr_action(rows, bgr, (TRAVEL, GOTO))
         return button is not None and button[0] == name
 
     def _due(self, now):

@@ -8,10 +8,13 @@ from unittest.mock import patch
 
 from src.axis import advice, keys as key_module, overlay
 from src.axis.hint import Follow
+from src.axis.keys import KeyMonitor
 from src.axis.model import EMPTY, Axis, Step, Store, AxisError
 from src.axis.reminder import (
-    LOST_AFTER, ManualFollow, NO_AXIS, Reminder, UNKNOWN_FRAME, active, team_mismatch,
+    LOST_AFTER, ManualFollow, NO_AXIS, Reminder, TEAM_LOST_AFTER, UNKNOWN_FRAME,
+    active, team_mismatch,
 )
+from src.axis.team_wheel import TeamReading
 
 
 def flow_axis(name='流程'):
@@ -133,6 +136,39 @@ class TestAxisReminder(unittest.TestCase):
             self.assertEqual(view.words, problem)
             self.assertIsNone(reminder.follow)
 
+    def test_quick_taps_between_ticks_advance_reminder(self):
+        axis = flow_axis()
+        reminder = Reminder(axis)
+        reminder.observe('combat', 0.0, keys=frozenset(), presses=[])
+        # The monitor saw '1' press+release between two reminder ticks: the
+        # held snapshot is already empty but the press event is preserved.
+        reminder.observe('combat', 0.1, keys=frozenset(), presses=['1'])
+        self.assertEqual(reminder.follow.track.n, 1)
+        reminder.observe('combat', 0.2, keys=frozenset(), presses=['e'])
+        self.assertEqual(reminder.follow.track.n, 2)
+        # Ordered presses in one tick are applied in order.
+        reminder.observe('combat', 0.3, keys=frozenset(), presses=['1', 'e'])
+        self.assertEqual(reminder.follow.track.n, 3)
+
+    def test_key_monitor_catches_press_and_release_between_polls(self):
+        held = set()
+        codes = {'1': 0x31, 'e': 0x45}
+        monitor = KeyMonitor(probe=lambda code: 0x8000 if code in held else 0)
+        monitor.poll()
+        self.assertEqual(monitor.take(), (frozenset(), []))
+        held.add(0x45)
+        monitor.poll()
+        held.discard(0x45)
+        monitor.poll()
+        self.assertEqual(monitor.take(), (frozenset(), ['e']))
+        self.assertEqual(monitor.take(), (frozenset(), []))
+        held.update((0x31, 0x45))
+        monitor.poll()
+        self.assertEqual(monitor.take()[0], frozenset({'1', 'e'}))
+        held.clear()
+        monitor.poll()
+        self.assertEqual(monitor.take()[0], frozenset())
+
     def test_team_mismatch_stops_guidance_and_does_not_advance(self):
         axis = flow_axis()
         reminder = Reminder(axis)
@@ -156,14 +192,68 @@ class TestAxisReminder(unittest.TestCase):
         reminder.observe('combat', 0.4, keys=('1',))
         self.assertEqual(reminder.follow.track.n, 1)
 
-    def test_unconfirmed_lineup_also_stops_guidance(self):
+    def test_unconfirmed_lineup_keeps_guidance_until_timeout(self):
         message = team_mismatch(flow_axis(), None)
         self.assertIn('确认不了', message)
         reminder = Reminder(flow_axis())
         reminder.observe('combat', 0.0, keys=())
-        self.assertEqual(reminder.bind_team(None), message)
-        self.assertTrue(reminder.view().off)
+        self.assertEqual(reminder.bind_team(None, 0.0), '')
+        self.assertFalse(reminder.view().off)
+        reminder.observe('combat', 0.1, keys=('1',))
+        self.assertEqual(reminder.follow.track.n, 1)
+        self.assertFalse(reminder.view().off)
+        self.assertEqual(reminder.bind_team(None, TEAM_LOST_AFTER - 0.1), '')
+        self.assertFalse(reminder.view().off)
+        # The lineup is confirmed again before the timeout: progress is kept.
+        self.assertEqual(reminder.bind_team(('甲', '乙'), 2.0), '')
+        self.assertEqual(reminder.follow.track.n, 1)
+        self.assertFalse(reminder.view().off)
+        # A new outage gets a fresh grace period and stops only at the timeout.
+        self.assertEqual(reminder.bind_team(None, 3.0), '')
+        self.assertEqual(reminder.bind_team(None, 3.0 + TEAM_LOST_AFTER - 0.1), '')
+        self.assertFalse(reminder.view().off)
+        self.assertEqual(reminder.bind_team(None, 3.0 + TEAM_LOST_AFTER), message)
+        view = reminder.view()
+        self.assertTrue(view.off)
+        self.assertIsNone(view.axis)
+        self.assertEqual(view.words, message)
+        self.assertEqual(reminder.follow.track.n, 1)
+        # Confirming the team again clears the stop without losing progress.
+        self.assertEqual(reminder.bind_team(('甲', '乙'), 10.0), '')
+        self.assertFalse(reminder.view().off)
+        self.assertEqual(reminder.follow.track.n, 1)
         self.assertIn('确认不了', team_mismatch(Axis('空', (), (), ()), None))
+
+    def test_hidden_wheel_or_unreadable_slot_uses_grace_but_mismatch_stops(self):
+        axis = flow_axis()
+        reminder = Reminder(axis)
+        reminder.observe('combat', 0.0, keys=())
+        self.assertEqual(
+            reminder.bind_team(TeamReading(members=('甲', '乙')), 0.0), '')
+        reminder.observe('combat', 0.1, keys=('1',))
+        self.assertEqual(reminder.follow.track.n, 1)
+        # Ultimate animations can hide the wheel or some avatars temporarily.
+        hidden = TeamReading(
+            problem='战斗画面里看不清队伍轮盘（可能被挡住、不在场或正在切换），'
+                    '确认不了游戏里当前的队伍，先别照着按')
+        self.assertEqual(reminder.bind_team(hidden, 0.2), '')
+        view = reminder.view()
+        self.assertFalse(view.off)
+        self.assertIs(view.axis, axis)
+        self.assertEqual(reminder.follow.track.n, 1)
+        self.assertEqual(
+            reminder.bind_team(TeamReading(members=('甲', None)), 1.0), '')
+        self.assertFalse(reminder.view().off)
+        # Wheel returns within the grace period: same step, same progress.
+        self.assertEqual(
+            reminder.bind_team(TeamReading(members=('甲', '乙')), 1.5), '')
+        self.assertFalse(reminder.view().off)
+        self.assertEqual(reminder.follow.track.n, 1)
+        # A readable but different character still stops at once.
+        message = reminder.bind_team(TeamReading(members=('乙', '甲')), 2.0)
+        self.assertIn('1 号位是乙', message)
+        self.assertTrue(reminder.view().off)
+        self.assertIsNone(reminder.view().axis)
 
     def test_team_mismatch_reports_only_declared_slots(self):
         axis = Axis('缺人', ('甲', EMPTY), (), (Step('switch', 1), Step('attack', 0, 1.0)))

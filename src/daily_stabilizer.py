@@ -1,5 +1,7 @@
 """Daily-only stabilizer use. All geometry refers to the normalized 1280x720 client."""
+import hmac
 import re
+import secrets
 import time
 from dataclasses import dataclass
 
@@ -192,6 +194,30 @@ def _role(task, image):
     return None
 
 
+def _actor_proof(role, marker=None):
+    """Match a protected local verifier. A missing or unreadable proof cannot separate two roles."""
+    if marker is not None and (not isinstance(marker, str) or not 1 <= len(marker) <= 4096):
+        return None, None
+    try:
+        import win32crypt
+        from win32cryptcon import CRYPTPROTECT_UI_FORBIDDEN as no_ui
+
+        label = "ok-spa daily role v1"
+        entropy = mask_uid(role).encode("ascii")
+        if marker is None:
+            # A random verifier per ledger, never the UID or an account-book key.
+            key = secrets.token_bytes(32)
+            data = key + hmac.digest(key, role.encode("ascii"), "sha256")
+            marker = win32crypt.CryptProtectData(data, label, entropy, None, None, no_ui).hex()
+        name, data = win32crypt.CryptUnprotectData(bytes.fromhex(marker), entropy, None, None, no_ui)
+        if name == label and len(data) == 64:
+            check = hmac.digest(data[:32], role.encode("ascii"), "sha256")
+            return marker, hmac.compare_digest(check, data[32:])
+    except Exception:  # the platform API is optional, including when reading a copied ledger
+        pass
+    return None, None
+
+
 class _BeforePressVeto(RewardsError):
     """Positive refusal in this frame, distinct from loss of identity or a read error."""
 
@@ -199,11 +225,14 @@ class _BeforePressVeto(RewardsError):
 class DailyStabilizer(DailyRewardsRunner):
     """Revisit Roam and re-read the bill before each item. Never retry Confirm."""
 
-    def __init__(self, session, ledger, energy):
+    def __init__(self, session, ledger, energy, *, daily_limit=None, authorized=None):
         super().__init__(session, sections=("roam",), ledger=ledger)
         self.energy = energy
+        self.daily_limit = energy.stabilizer_max if daily_limit is None else daily_limit
+        self._authorized = authorized
         self.day = _day_start()
         self.role = None
+        self._actor = None
         self.spent = None
         self.prior_spending = 0
         self.objective_claimed = False
@@ -214,35 +243,71 @@ class DailyStabilizer(DailyRewardsRunner):
         if claim.get("section") == "roam" and claim.get("label") == f"task {_OBJECTIVE}":
             self.objective_claimed = True
 
+    def _actor_fields(self, snapshot=None):
+        if not isinstance(self.role, str) or not re.fullmatch("[0-9]{10}", self.role):
+            raise RewardsError("未确认当前角色，未继续操作。")
+        if self._actor is None:
+            snapshot = snapshot or self.ledger.snapshot()
+            for row in reversed(snapshot.archives):
+                detail = row.get("detail")
+                if row["kind"] not in ("training", _KIND) or not isinstance(detail, dict):
+                    continue
+                key = "daily_role" if row["kind"] == "training" else "role"
+                if detail.get(key) == mask_uid(self.role) and detail.get("daily_actor"):
+                    marker, same = _actor_proof(self.role, detail["daily_actor"])
+                    if same:
+                        break
+            else:
+                marker, same = _actor_proof(self.role)
+            self._actor = self.role, self.ledger, marker if same else None
+        role, ledger, marker = self._actor
+        if self.role != role or self.ledger is not ledger:
+            raise RewardsError("角色或账本已变化，未继续操作。")
+        return {"daily_actor": marker} if marker else {}
+
+    def _different_actor(self, detail):
+        marker = detail.get("daily_actor")
+        own = self._actor_fields().get("daily_actor")
+        return bool(own and marker and own != marker and _actor_proof(self.role, marker)[1] is False)
+
     def battle_detail(self):
         """Carry this battle's starting progress into the existing charge receipt."""
         if self.spent is None:  # an already open reward resumed without a prior Roam page
             return {}
         if self.day != _day_start():
             raise RewardsError("游戏日已变化，未点击历练奖励。")
-        return {"daily_before": self.spent, "daily_role": mask_uid(self.role)}
+        return {"daily_before": self.spent, "daily_role": mask_uid(self.role), **self._actor_fields()}
 
     def _battle_reflected(self, row):
         detail = row["detail"]
         role = detail.get("daily_role")
         if not isinstance(role, str) or not re.fullmatch(r"[0-9]{2}\*{3}[0-9]{2}", role):
             return False  # an older or standalone receipt has no attributable starting progress
-        if role != mask_uid(self.role):
+        if (role != mask_uid(self.role)
+                or (row["resolution"] == "confirmed" and self._different_actor(detail))):
             return True
         before, points = detail.get("daily_before"), detail.get("points")
         return (row["resolution"] == "confirmed" and type(before) is int and 0 <= before < _TARGET
                 and type(points) is int and points in (30, 60) and before + points <= self.spent)
 
+    def _require_permission(self):
+        if self._authorized is not None and self._authorized() is not True:
+            raise RewardsError("日常历练授权或上限已变化，未继续操作。")
+
     def _within_limit(self):
+        self._require_permission()
         snapshot = self.ledger.snapshot()
-        # Use the same masked account key as the saved-login settings. Never
-        # refill again after an archived but unverified attempt on this day.
+        # Keep unresolved or unattributed use conservative, even with a protected role marker.
         if (snapshot.blocked or self.day != _day_start() or type(self.spent) is not int
                 or not 0 <= self.spent < _TARGET):
             return False
+        self._actor_fields(snapshot)
         role = mask_uid(self.role)
         used = 0
         for row in snapshot.archives:
+            if row["kind"] == "training_energy" and row["archived_ts"] >= self.day:
+                # Generic v1.0.11 receipts cannot prove a daily role or objective.
+                return False
             if row["kind"] == "training" and row["archived_ts"] >= self.day:
                 if row["resolution"] != "withdrawn_before_send" and not self._battle_reflected(row):
                     return False
@@ -254,10 +319,14 @@ class DailyStabilizer(DailyRewardsRunner):
                 continue
             if detail["role"] != role:
                 continue
-            if row["resolution"] != "confirmed" or detail["spent"] >= self.spent:
-                return False  # unverified use, or the same objective progress after a restart
+            if row["resolution"] != "confirmed":
+                return False
+            if self._different_actor(detail):
+                continue
+            if detail["spent"] >= self.spent:
+                return False  # the same objective progress after a restart
             used += 1
-        return used < self.energy.stabilizer_max
+        return used < self.daily_limit
 
     def _wallet(self, image):
         if self.reader.scene(image) != "todo" or not refill_button(image):
@@ -284,6 +353,7 @@ class DailyStabilizer(DailyRewardsRunner):
 
     def prepare(self, flow, view):
         """Return the verified list or stop with no new battle."""
+        self._require_permission()
         self.role, start = self._stable(self._wallet, "未确认历练精力及当前角色。")
         if start < view.energy or self.day != _day_start():
             raise RewardsError("精力或游戏日已变化，未使用稳定剂。")
@@ -316,10 +386,7 @@ class DailyStabilizer(DailyRewardsRunner):
             raise RewardsError("日常精力进度未刷新，未进入下场历练或使用稳定剂。")
         self.prior_spending = self.spent - budget.confirmed_points
         if remaining <= budget.unit:
-            if budget.multiplier == "2x":
-                return None
-            if budget.multiplier == "auto":
-                budget.multiplier = "1x"
+            budget.multiplier = "1x"  # same fallback as a final single funded by the run budget
         view = flow.goto_list()
         if view.energy < start or self.day != _day_start():
             raise RewardsError("精力或游戏日已变化，未使用稳定剂。")
@@ -431,6 +498,7 @@ class DailyStabilizer(DailyRewardsRunner):
             role, session, task = self.role, self.session, self.session.task
             ledger, energy, spent = self.ledger, self.energy, self.spent
             budget, limit = energy.budget, energy.stabilizer_max
+            daily_limit, authorized = self.daily_limit, self._authorized
             used, budget_state = energy.stabilizers_used, vars(budget).copy()
             veto = verified_stamp = None
 
@@ -438,16 +506,19 @@ class DailyStabilizer(DailyRewardsRunner):
                 return ledger.begin(
                     _KIND, task="AutoDailyTask",
                     detail={"bottles": plan.bottles_before, "energy": plan.energy_before,
-                            "spent": spent, "role": mask_uid(role)},
+                            "spent": spent, "role": mask_uid(role), **self._actor_fields()},
                     expected={"bottles": plan.expected_bottles_after, "energy": plan.expected_energy},
                 )
 
             def require_owner():
+                self._require_permission()
                 if (self.role != role or self.session is not session or session.task is not task
                         or self.ledger is not ledger or self.energy is not energy or self.spent != spent
                         or energy.pending_use is not plan or energy.budget is not budget or budget.pending is not None
                         or energy.allow_energy_use is not True or energy.queue is not False
                         or type(energy.stabilizer_max) is not int or energy.stabilizer_max != limit
+                        or type(self.daily_limit) is not int or self.daily_limit != daily_limit
+                        or self._authorized is not authorized
                         or energy.stabilizers_used != used or vars(budget) != budget_state):
                     raise RewardsError("稳定剂选项、数量、角色或日期已变化，未点击确认。")
 
@@ -509,6 +580,7 @@ class DailyStabilizer(DailyRewardsRunner):
         """Use one regular bottle after a verified daily deficit; return on the list."""
         budget = self.energy.budget
         if (not self.role or not self.energy.allow_energy_use or self.energy.queue
+                or self.energy.stabilizers_used >= self.energy.stabilizer_max
                 or self.energy.pending_use or type(available) is not int or not 0 <= available < budget.unit
                 or not self._within_limit()
                 or budget.preview(available + STABILIZER_ENERGY) is None):

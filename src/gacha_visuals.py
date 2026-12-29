@@ -110,7 +110,7 @@ def gacha_palette(dark: bool | None = None) -> dict[str, str]:
 
 
 def tone_main(tone: str) -> QColor:
-    """Primary icon/figure color, adapted to the active theme."""
+    """Primary icon/figure color, tuned to the active theme."""
 
     if tone == "accent":
         return QColor(theme.color("accent"))

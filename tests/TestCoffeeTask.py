@@ -8,8 +8,12 @@ from unittest.mock import Mock, patch
 import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
+from src.click_timing import (
+    CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, CLICK_HOVER_SECONDS,
+)
 from src.coffee.adapter import CoffeeSession, redact_uid, reference_frame
-from src.coffee.engine import CoffeeExit
+from src.coffee.engine import CoffeeEngine, CoffeeExit
+from src.coffee.refill import RefillLayout, RefillResult
 from src.foreground_session import ForegroundSession
 from src.tasks.AutoCoffeeTask import AutoCoffeeTask
 
@@ -154,6 +158,240 @@ class TestCoffeeSession(unittest.TestCase):
             CoffeeSession.sleep(0.25)
             CoffeeSession.sleep(-1)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.25, 0.0])
+
+
+def _refill_layout():
+    return RefillLayout(
+        title_region=(1, 1, 2, 2),
+        description_region=(3, 3, 4, 4),
+        cancel_region=(5, 5, 6, 6),
+        confirm_region=(7, 7, 8, 8),
+        inventory_region=(9, 9, 10, 10),
+        energy_region=(11, 11, 12, 12),
+        receipt_region=(13, 13, 14, 14),
+        after_inventory_region=(15, 15, 16, 16),
+        after_energy_region=(17, 17, 18, 18),
+        card_point=(888, 450),
+        cancel_point=(788, 763),
+        confirm_point=(1131, 755),
+        poll_attempts=2,
+        poll_interval=0.0,
+    )
+
+
+def _modal_words(layout, *, title=("空闲行程补充",),
+                 desc=("消耗 1 行程计划表 补充 60 空闲行程",),
+                 cancel=("取消",), confirm=("确认",),
+                 inventory=("行程计划表 拥有 2",),
+                 energy=("空闲行程 50/300",)):
+    return {
+        layout.title_region: title,
+        layout.description_region: desc,
+        layout.cancel_region: cancel,
+        layout.confirm_region: confirm,
+        layout.inventory_region: inventory,
+        layout.energy_region: energy,
+    }
+
+
+class _HarnessSession(CoffeeSession):
+    def __init__(self, task, harness):
+        self.harness = harness
+        super().__init__(task)
+
+    def _read_words(self, frame, region):
+        return tuple(
+            self.harness.states.get(self.harness.state, {}).get(region, ())
+        )
+
+
+class RefillHarness:
+    def __init__(self, states, transitions=None):
+        self.layout = _refill_layout()
+        self.task = make_task()
+        self.states = dict(states)
+        self.transitions = dict(transitions or {})
+        self.state = "select"
+        self.events = []
+        self.clicked = []
+        self.task.move_relative.side_effect = (
+            lambda x, y: self.events.append(
+                ("move", round(x * 1920), round(y * 1080)))
+        )
+        self.task.sleep.side_effect = (
+            lambda seconds: self.events.append(("sleep", seconds)))
+        self.task.click_relative.side_effect = self._click
+        self.task.send_key.side_effect = (
+            lambda name, **kwargs: self.events.append(("key", name)))
+        self.task.log_info.side_effect = (
+            lambda *args, **kwargs: self.events.append(("log",) + args))
+        self.session = _HarnessSession(self.task, self)
+        self.session.refill_layout = self.layout
+
+    def _click(self, x, y, **kwargs):
+        point = (round(x * 1920), round(y * 1080))
+        self.events.append(("click", point[0], point[1], kwargs))
+        self.clicked.append(point)
+        nxt = self.transitions.get((self.state, point))
+        if nxt:
+            self.state = nxt
+
+
+class TestCoffeeRefillAdapter(unittest.TestCase):
+    def _happy_harness(self):
+        layout = _refill_layout()
+        states = {
+            "select": _modal_words(layout),
+            "selected": _modal_words(layout),
+            "exchange": _modal_words(
+                layout, desc=("行程计划表 兑换次数：1",)),
+            "receipt": {
+                layout.receipt_region: (
+                    "获得道具", "行程计划表", "补充空闲行程"),
+                layout.after_inventory_region: ("行程计划表 拥有 1",),
+                layout.after_energy_region: ("空闲行程 110/300",),
+            },
+            "dismissed": {},
+        }
+        transitions = {
+            ("select", layout.card_point): "selected",
+            ("selected", layout.confirm_point): "exchange",
+            ("exchange", layout.confirm_point): "receipt",
+            ("select", layout.cancel_point): "dismissed",
+            ("selected", layout.cancel_point): "dismissed",
+            ("exchange", layout.cancel_point): "dismissed",
+        }
+        return RefillHarness(states, transitions)
+
+    def test_refill_adapter_confirms_two_stage_dialog_with_standard_click_order(self):
+        harness = self._happy_harness()
+        result = harness.session.refill_travel_plan(
+            reason="reserve_shortfall", energy_before=50)
+        self.assertEqual(
+            result, RefillResult("行程计划表", 2, 1, 50, 110, "获得道具"))
+        self.assertEqual(harness.clicked, [
+            harness.layout.card_point,
+            harness.layout.confirm_point,
+            harness.layout.confirm_point,
+        ])
+        self.assertTrue(any("行程计划表补体已确认" in str(event)
+                            for event in harness.events if event[0] == "log"))
+        clicks = [
+            index for index, event in enumerate(harness.events)
+            if event[0] == "click"
+        ]
+        self.assertEqual(len(clicks), 3)
+        for index in clicks:
+            event = harness.events[index]
+            self.assertEqual(
+                event[3], {
+                    "down_time": CLICK_HOLD_SECONDS,
+                    "after_sleep": CLICK_AFTER_SLEEP,
+                })
+            self.assertEqual(
+                harness.events[index - 1], ("sleep", CLICK_HOVER_SECONDS))
+            self.assertEqual(
+                harness.events[index - 2], ("move", event[1], event[2]))
+
+    def test_engine_accepts_verified_adapter_refill_result(self):
+        harness = self._happy_harness()
+        engine = CoffeeEngine(harness.session)
+        result, why = engine._run_refill_hook(
+            "reserve_shortfall", energy_before=50)
+        self.assertEqual(why, "")
+        self.assertEqual(
+            result, RefillResult("行程计划表", 2, 1, 50, 110, "获得道具"))
+
+    def test_refill_adapter_cancels_on_forbidden_item_or_missing_count(self):
+        for desc, expected in (
+            (("消耗 1 反应釜晶体 补充 60 空闲行程",), "禁用词"),
+            (("消耗 1 行程计划表 补充 60 空闲行程",), "库存数量"),
+        ):
+            with self.subTest(expected=expected):
+                layout = _refill_layout()
+                words = _modal_words(
+                    layout, desc=desc,
+                    inventory=() if expected == "库存数量" else ("拥有2",),
+                )
+                harness = RefillHarness(
+                    {"select": words, "dismissed": {}},
+                    {("select", layout.cancel_point): "dismissed"},
+                )
+                with self.assertRaises(CoffeeExit) as caught:
+                    harness.session.refill_travel_plan(reason="refill_dialog")
+                self.assertIn(expected, str(caught.exception))
+                self.assertIn("已取消并停止", str(caught.exception))
+                self.assertIn("未消耗道具", str(caught.exception))
+                self.assertEqual(harness.clicked, [layout.cancel_point])
+
+    def test_refill_adapter_unknown_screen_or_energy_mismatch_is_conservative(self):
+        harness = RefillHarness({"select": {}})
+        with self.assertRaises(CoffeeExit) as caught:
+            harness.session.refill_travel_plan(reason="refill_dialog")
+        self.assertIn("补体弹窗未确认", str(caught.exception))
+        self.assertEqual(harness.clicked, [])
+        self.assertEqual(harness.clicked, [])
+
+        harness = self._happy_harness()
+        with self.assertRaises(CoffeeExit) as caught:
+            harness.session.refill_travel_plan(
+                reason="insufficient_balance", energy_before=60)
+        self.assertIn("读数不一致", str(caught.exception))
+        self.assertEqual(harness.clicked, [harness.layout.cancel_point])
+
+    def test_refill_adapter_cancels_when_exchange_count_is_not_one(self):
+        layout = _refill_layout()
+        states = {
+            "select": _modal_words(layout),
+            "selected": _modal_words(layout),
+            "exchange": _modal_words(
+                layout, desc=("行程计划表 兑换次数：2",)),
+            "dismissed": {},
+        }
+        transitions = {
+            ("select", layout.card_point): "selected",
+            ("selected", layout.confirm_point): "exchange",
+            ("select", layout.cancel_point): "dismissed",
+            ("selected", layout.cancel_point): "dismissed",
+            ("exchange", layout.cancel_point): "dismissed",
+        }
+        harness = RefillHarness(states, transitions)
+        with self.assertRaises(CoffeeExit) as caught:
+            harness.session.refill_travel_plan(reason="reserve_shortfall",
+                                               energy_before=50)
+        self.assertIn("兑换次数确认页未通过核对", str(caught.exception))
+        self.assertEqual(harness.clicked, [
+            layout.card_point, layout.confirm_point, layout.cancel_point])
+
+    def test_refill_adapter_missing_or_mismatched_receipt_never_reconfirms(self):
+        for receipt in (
+            {},
+            {
+                _refill_layout().receipt_region: (
+                    "获得道具", "行程计划表", "补充空闲行程"),
+                _refill_layout().after_inventory_region: ("拥有2",),
+                _refill_layout().after_energy_region: ("110/300",),
+            },
+        ):
+            with self.subTest(receipt=bool(receipt)):
+                layout = _refill_layout()
+                states = {
+                    "select": _modal_words(layout),
+                    "selected": _modal_words(layout),
+                    "waiting": dict(receipt),
+                }
+                transitions = {
+                    ("select", layout.card_point): "selected",
+                    ("selected", layout.confirm_point): "waiting",
+                }
+                harness = RefillHarness(states, transitions)
+                with self.assertRaises(CoffeeExit) as caught:
+                    harness.session.refill_travel_plan(
+                        reason="reserve_shortfall", energy_before=50)
+                self.assertIn("补体后未确认到账回执", str(caught.exception))
+                self.assertEqual(harness.clicked, [
+                    layout.card_point, layout.confirm_point])
+                self.assertEqual(harness.clicked.count(layout.confirm_point), 1)
 
 
 class TestAutoCoffeeTask(unittest.TestCase):

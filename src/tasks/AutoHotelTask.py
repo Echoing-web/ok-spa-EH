@@ -9,6 +9,7 @@ from src.diagnostic_log import record_diagnostic
 from src.hotel.adapter import HotelSession
 from src.hotel.engine import HotelEngine
 from src.hotel.vision import HOTEL_LEVELS
+from src.pending_charges import default_ledger
 from src.task_control import is_task_cancel
 from src.task_icons import task_icon
 from src.tasks.foreground import ForegroundGuard
@@ -42,7 +43,18 @@ _TEAM_MODES = {
 _REWARD_MODES = {
     "Double (x120)": "double",
     "Single (x60)": "single",
+    "Prefer Double (x120/x60)": "prefer_double",
     "Decline (Free)": "decline",
+}
+_RUN_MODES = {
+    "Full Run": "full",
+    "First Room Weekly": "first_room_weekly",
+    "Four-Floor Speedrun": "four_floor",
+}
+_STAMINA_BUDGET_MODES = {
+    "60": 60,
+    "120": 120,
+    "240": 240,
 }
 _MAX_ROOMS_MODES = {
     "Off (Full Run)": 0,
@@ -56,7 +68,60 @@ _MAX_ROOMS_MODES = {
 # 付费领取”。面板只展示不以 "_" 开头的键，因此内部标记不会出现在设置界面。
 _REWARD_OPT_IN_KEY = "_RewardOptInVersion"
 _REWARD_OPT_IN_VERSION = 2
-_PAID_REWARD_CHOICES = ("Double (x120)", "Single (x60)")
+_PAID_REWARD_CHOICES = (
+    "Double (x120)", "Single (x60)", "Prefer Double (x120/x60)",
+)
+
+
+def record_hotel_details(task, result):
+    """Record confirmed hotel room, door, renewal and stamina rows best-effort."""
+
+    recorder = getattr(task, "record_detail", None)
+    if not callable(recorder) or result is None:
+        return
+    try:
+        details = tuple(getattr(result, "room_details", ()) or ())
+        if details:
+            for detail in details:
+                progress = getattr(detail, "progress", None)
+                if isinstance(progress, (tuple, list)) and len(progress) == 2:
+                    name = f"{progress[0]}/{progress[1]}"
+                else:
+                    name = "unknown"
+                recorder(
+                    "hotel_room", name, count=1, unit="rooms",
+                    seconds=getattr(detail, "seconds", None),
+                )
+                door = getattr(detail, "door_seconds", None)
+                if door is not None:
+                    recorder(
+                        "hotel_door", name, count=1, unit="times", seconds=door,
+                    )
+                renew = getattr(detail, "renew_seconds", None)
+                if renew is not None:
+                    recorder(
+                        "hotel_renew", name, count=1, unit="times", seconds=renew,
+                    )
+                stamina = getattr(detail, "stamina", None)
+                if stamina is not None:
+                    recorder(
+                        "hotel_stamina", name, count=stamina, unit="points",
+                    )
+            unattributed = getattr(result, "unattributed_stamina", 0) or 0
+            if unattributed:
+                recorder(
+                    "hotel_stamina", "unattributed", count=unattributed,
+                    unit="points",
+                )
+            return
+        for room in getattr(result, "rooms", ()) or ():
+            if isinstance(room, (tuple, list)) and len(room) >= 2:
+                name = f"{room[0]}/{room[1]}"
+            else:
+                name = str(room)
+            recorder("hotel_room", name, count=1, unit="rooms", seconds=None)
+    except Exception:
+        pass
 
 
 class AutoHotelTask(ForegroundGuard, MyBaseTask):
@@ -64,6 +129,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.support_schedule_task = True
         self.icon = task_icon("hotel")
         self.name = "Hilbert Hotel"
         self.description = (
@@ -96,7 +162,19 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             "the post-battle card selection is finished and the room is "
             "confirmed safe and out of combat, it presses Esc, clicks Keep "
             "Progress in the pause menu to save and leave, and ends. It never "
-            "saves or leaves from an unknown page or during a battle."
+            "saves or leaves from an unknown page or during a battle. "
+            "Runs repeats completed hotel runs up to 99 times, returning to the "
+            "lobby and stopping on any failure or quota save-exit. Run Mode can "
+            "finish after room 1's card selection (First Room Weekly) or after "
+            "the 5/12 elite battle, card selection and next-room prompt "
+            "(Four-Floor Speedrun, 12-room route only) through the pause-menu "
+            "exit and settlement summary; speedrun modes disable paid lodging "
+            "rewards, stop on an existing save, and stop on an 8-room route. "
+            "Stamina Budget is shared per run across the 5/12 chest and final "
+            "reward, deducted when a claim click is sent and never refilled. "
+            "Weekly Free Rewards claims six weekly tiers after verifying each "
+            "green check; Auto Membership Perks conservatively activates at "
+            "most one affordable node per lobby visit using only in-game stamps."
         )
         self.default_config.update({
             "Difficulty": "Lowest",
@@ -106,6 +184,11 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             "Final Reward": "Decline (Free)",
             "Resume Current Run": True,
             "Max Rooms": "Off (Full Run)",
+            "Runs": 1,
+            "Run Mode": "Full Run",
+            "Stamina Budget": "60",
+            "Weekly Free Rewards": False,
+            "Auto Membership Perks": False,
             _REWARD_OPT_IN_KEY: _REWARD_OPT_IN_VERSION,
         })
         self.config_description.update({
@@ -133,14 +216,16 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
                 "the party yourself. Existing party members are never replaced."
             ),
             "Final Reward": (
-                "Final lodging reward to claim after clearing the last room: "
-                "Decline (Free) is the default and spends no stamina. "
-                "Single (x60) or Double (x120) is a paid opt-in: before clicking, "
-                "the task reads the stamina value in the lodging offer dialog and "
-                "clicks only when the same balance is confirmed on two consecutive "
-                "fresh frames and covers the cost (60 or 120, cap 240). An "
-                "unreadable, changing or insufficient balance stops without "
-                "clicking, and a paid claim is clicked at most once. The task "
+                "Lodging reward to claim in Full Run after the 12/12 final room and "
+                "the 5/12 mid-run chest when available: Decline (Free) is the "
+                "default and spends no stamina. Single (x60), Double (x120), or "
+                "Prefer Double (x120/x60) is a paid opt-in gated by the per-run "
+                "Stamina Budget and the offer dialog's N/240 balance confirmed on "
+                "two consecutive frames. Prefer Double chooses x120 when budget "
+                "and current stamina allow, otherwise x60, otherwise declines. "
+                "Speedrun modes disable paid lodging rewards. An unreadable, "
+                "changing or insufficient balance falls back to Decline without a "
+                "paid click, and a paid claim is clicked at most once. The task "
                 "never buys stamina."
             ),
             "Resume Current Run": (
@@ -159,7 +244,50 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
                 "confirmed safe and out of combat does the task press Esc and "
                 "click Keep Progress in the pause menu to save and leave. "
                 "Unknown pages, an unfinished battle or an unreadable room never "
-                "trigger the save-exit."
+                "trigger the save-exit. Ignored in speedrun modes, which stop "
+                "multi-run repeats after a quota save-exit."
+            ),
+            "Runs": (
+                "Number of hotel runs to complete consecutively (1-99). Each run "
+                "creates a fresh engine and per-run stamina budget; after a "
+                "completed run the task waits briefly and returns to the lobby "
+                "before starting the next one. Any failure stops the remaining "
+                "runs, and a Max Rooms save-exit also stops before the next run."
+            ),
+            "Run Mode": (
+                "Full Run plays the complete run and allows paid rewards and the "
+                "full 5/12 chest. First Room Weekly only starts a new run, clears "
+                "room 1, finishes card selection, confirms the next-room prompt, "
+                "then exits through Esc -> Exit Battle -> confirm -> settlement "
+                "Exit. Four-Floor Speedrun only accepts the 12-room route, clears "
+                "through 5/12 elite battle, handles cards and confirms the "
+                "next-room prompt, then exits the same way; an 8-room route stops "
+                "and preserves the scene. Speedrun modes stop on an existing save "
+                "or active battle without taking over, disable paid lodging "
+                "rewards, and do not auto-retry defeat."
+            ),
+            "Stamina Budget": (
+                "Per-run stamina spending budget (60, 120, or 240) shared by the "
+                "5/12 mid-run chest and the final lodging reward in Full Run. A "
+                "charge is deducted when its claim click is sent, is never "
+                "refilled within the run, and is not retried when the receipt is "
+                "unconfirmed; pending-charge records fail closed before any new "
+                "stamina charge."
+            ),
+            "Weekly Free Rewards": (
+                "After a completed hotel run returns to the lobby, open the "
+                "Weekly Rewards page and claim up to six ready tiers (3000 weekly "
+                "points) one at a time, confirming each green check before "
+                "clicking the next; an unconfirmed tier stops without clicking it "
+                "again. Default off."
+            ),
+            "Auto Membership Perks": (
+                "After a completed hotel run returns to the lobby, open Membership "
+                "Perks, select a visible node, and conservatively activate at most "
+                "one clearly affordable node per visit using only the displayed "
+                "in-game membership stamps; never resets or buys stamps, and "
+                "stops without clicking if the node, price, or result is unclear. "
+                "Default off."
             ),
         })
         self.config_type.update({
@@ -177,6 +305,16 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             },
             "Max Rooms": {
                 "options": list(_MAX_ROOMS_MODES),
+            },
+            "Runs": {
+                "min": 1,
+                "max": 99,
+            },
+            "Run Mode": {
+                "options": list(_RUN_MODES),
+            },
+            "Stamina Budget": {
+                "options": list(_STAMINA_BUDGET_MODES),
             },
         })
 
@@ -210,6 +348,20 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
                 self.config[_REWARD_OPT_IN_KEY] = _REWARD_OPT_IN_VERSION
             if raw.get("Final Reward") in _PAID_REWARD_CHOICES:
                 self.config["Final Reward"] = "Decline (Free)"
+        if (
+            raw.get(_REWARD_OPT_IN_KEY) == _REWARD_OPT_IN_VERSION
+            and "Stamina Budget" not in raw
+            and self.config.get("Final Reward") in _PAID_REWARD_CHOICES
+        ):
+            # 旧版显式付费配置没有单局预算：保留旧的付费行为，双倍档
+            # 默认 120，单倍档 60；玩家之后可在新面板调整。
+            self.config["Stamina Budget"] = (
+                "120"
+                if self.config.get("Final Reward") in (
+                    "Double (x120)", "Prefer Double (x120/x60)",
+                )
+                else "60"
+            )
 
     def validate_config(self, key, value):
         if key == "Difficulty":
@@ -237,7 +389,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             if value not in _REWARD_MODES:
                 return (
                     "Final Reward must be Double (x120), Single (x60), "
-                    "or Decline (Free)."
+                    "Prefer Double (x120/x60), or Decline (Free)."
                 )
         elif key == "Resume Current Run":
             if not isinstance(value, bool):
@@ -248,6 +400,21 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
                     "Max Rooms must be Off (Full Run), 1 Room, 3 Rooms, "
                     "6 Rooms, or 12 Rooms."
                 )
+        elif key == "Runs":
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 99:
+                return "Runs must be an integer from 1 to 99."
+        elif key == "Run Mode":
+            if value not in _RUN_MODES:
+                return (
+                    "Run Mode must be Full Run, First Room Weekly, "
+                    "or Four-Floor Speedrun."
+                )
+        elif key == "Stamina Budget":
+            if value not in _STAMINA_BUDGET_MODES:
+                return "Stamina Budget must be 60, 120, or 240."
+        elif key in ("Weekly Free Rewards", "Auto Membership Perks"):
+            if not isinstance(value, bool):
+                return f"{key} must be true or false."
         elif key == _REWARD_OPT_IN_KEY:
             if type(value) is not int or value != _REWARD_OPT_IN_VERSION:
                 return "Reward opt-in version must be the integer 2."
@@ -261,6 +428,11 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
         reward_choice = self.config.get("Final Reward", "Decline (Free)")
         resume = self.config.get("Resume Current Run", True)
         max_rooms_choice = self.config.get("Max Rooms", "Off (Full Run)")
+        runs = self.config.get("Runs", 1)
+        run_mode_choice = self.config.get("Run Mode", "Full Run")
+        budget_choice = self.config.get("Stamina Budget", "60")
+        weekly_free = self.config.get("Weekly Free Rewards", False)
+        perks = self.config.get("Auto Membership Perks", False)
         opt_in_version = self.config.get(
             _REWARD_OPT_IN_KEY, _REWARD_OPT_IN_VERSION,
         )
@@ -273,6 +445,11 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             ("Final Reward", reward_choice),
             ("Resume Current Run", resume),
             ("Max Rooms", max_rooms_choice),
+            ("Runs", runs),
+            ("Run Mode", run_mode_choice),
+            ("Stamina Budget", budget_choice),
+            ("Weekly Free Rewards", weekly_free),
+            ("Auto Membership Perks", perks),
             (_REWARD_OPT_IN_KEY, opt_in_version),
         ):
             error = self.validate_config(key, value)
@@ -289,13 +466,56 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
         team = _TEAM_MODES[team_choice]
         reward = _REWARD_MODES[reward_choice]
         max_rooms = _MAX_ROOMS_MODES[max_rooms_choice]
+        run_mode = _RUN_MODES[run_mode_choice]
+        stamina_budget = _STAMINA_BUDGET_MODES[budget_choice]
         session = HotelSession(self)
+        total_rooms: list[tuple[int, int]] = []
+        total_actions = 0
+        total_spent = 0
+        completed_runs = 0
+        last_message = ""
         try:
-            result = HotelEngine(
-                session, mode=mode, offset=offset, level=level, team=team,
-                hit_factory=make_hit, resume=resume, reward=reward,
-                max_rooms=max_rooms,
-            ).run()
+            ledger = default_ledger()
+            for index in range(1, runs + 1):
+                if runs > 1:
+                    self.info_set("旅馆轮次", f"{index}/{runs}")
+                result = HotelEngine(
+                    session, mode=mode, offset=offset, level=level, team=team,
+                    hit_factory=make_hit, resume=resume, reward=reward,
+                    max_rooms=max_rooms, run_mode=run_mode,
+                    stamina_budget=stamina_budget, weekly_free=weekly_free,
+                    perks=perks, ledger=ledger,
+                ).run()
+                record_hotel_details(self, result)
+                total_rooms.extend(result.rooms)
+                total_actions += result.actions
+                total_spent += int(getattr(result, "stamina_spent", 0) or 0)
+                last_message = result.message
+                if not result.ok:
+                    if runs > 1:
+                        message = f"第 {index}/{runs} 轮中止：{result.message}"
+                    else:
+                        message = result.message
+                    self.record_income("rooms", len(total_rooms))
+                    self.info_set("Task Result", message)
+                    self.log_warning(message, notify=True)
+                    record_diagnostic(
+                        self, "task_outcome", outcome="stopped", result=False,
+                        mode=mode, offset=offset, level=level, team=team,
+                        resume=resume, reward=reward, max_rooms=max_rooms,
+                        rooms=list(total_rooms), actions=total_actions,
+                        runs=runs, completed_runs=completed_runs,
+                        run_mode=run_mode, stamina_budget=stamina_budget,
+                        stamina_spent=total_spent, weekly_free=weekly_free,
+                        perks=perks,
+                    )
+                    self.capture_failure(message, code="hotel_stopped")
+                    return False
+                completed_runs = index
+                allow_next = bool(getattr(result, "next_run_allowed", True))
+                if not allow_next or index >= runs:
+                    break
+                self.sleep(2.5)
         except Exception as exc:
             if is_task_cancel(exc):
                 raise
@@ -304,6 +524,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
                 f"Hilbert Hotel stopped after {type(exc).__name__}; "
                 "check the game screen before retrying."
             )
+            self.record_income("rooms", len(total_rooms))
             self.info_set("Task Result", message)
             self.log_warning(message, notify=True)
             record_diagnostic(
@@ -311,6 +532,10 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
                 mode=mode, offset=offset, level=level, team=team,
                 resume=resume, reward=reward, max_rooms=max_rooms,
                 error_type=type(exc).__name__, error=str(exc),
+                runs=runs, completed_runs=completed_runs,
+                run_mode=run_mode, stamina_budget=stamina_budget,
+                stamina_spent=total_spent, weekly_free=weekly_free,
+                perks=perks,
             )
             self.capture_failure(
                 message, code="unexpected_error", error=f"{type(exc).__name__}: {exc}"
@@ -320,27 +545,27 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             close_session = getattr(session, "close", None)
             if callable(close_session):
                 close_session()
-        message = result.message
-        self.record_income("rooms", len(result.rooms))
-        self.info_set("Task Result", message)
-        if result.ok:
-            self.log_info(message, notify=True)
-            record_diagnostic(
-                self, "task_outcome", outcome="finished", result=True,
-                mode=mode, offset=offset, level=level, team=team,
-                resume=resume, reward=reward, max_rooms=max_rooms,
-                rooms=list(result.rooms), actions=result.actions,
+        if runs > 1:
+            message = (
+                f"已完成 {completed_runs}/{runs} 轮旅馆"
+                f"（末轮：{last_message}）"
             )
         else:
-            self.log_warning(message, notify=True)
-            record_diagnostic(
-                self, "task_outcome", outcome="stopped", result=False,
-                mode=mode, offset=offset, level=level, team=team,
-                resume=resume, reward=reward, max_rooms=max_rooms,
-                rooms=list(result.rooms), actions=result.actions,
-            )
-            self.capture_failure(message, code="hotel_stopped")
-        return result.ok
+            message = last_message
+        self.record_income("rooms", len(total_rooms))
+        self.info_set("Task Result", message)
+        self.log_info(message, notify=True)
+        record_diagnostic(
+            self, "task_outcome", outcome="finished", result=True,
+            mode=mode, offset=offset, level=level, team=team,
+            resume=resume, reward=reward, max_rooms=max_rooms,
+            rooms=list(total_rooms), actions=total_actions,
+            runs=runs, completed_runs=completed_runs,
+            run_mode=run_mode, stamina_budget=stamina_budget,
+            stamina_spent=total_spent, weekly_free=weekly_free,
+            perks=perks,
+        )
+        return True
 
     def run_scope(self):
         """Statistics group by the difficulty this run is registered at."""

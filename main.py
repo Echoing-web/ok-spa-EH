@@ -24,6 +24,10 @@ def prepare_portable_runtime():
 if __name__ == '__main__':
     config = config
     prepare_portable_runtime()
+    from src.butler_cli import is_extended_cli, main as butler_cli_main
+
+    if is_extended_cli():
+        raise SystemExit(butler_cli_main())
     # Must run before OK(config) reads windows_graphics_available() to choose
     # the default capture methods.  This only widens the probe on Win10 2004+.
     install_ok_compat()

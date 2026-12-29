@@ -1,7 +1,8 @@
 """No live input: fixed daily targets, bottle accounting and a real training list."""
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 import cv2
@@ -66,7 +67,7 @@ class TestDailyStabilizer(TestCase):
             ({"daily_stabilizer_limit": 1, "dungeon": None, "goal_material": None}, False),
         ]:
             runner = TrainingRunner(session, journal=PendingChargeLedger(),
-                                    **{"dungeon": "实战锻炼", **kwargs})
+                                    **{"dungeon": "实战锻炼", "allow_energy_use": True, "stabilizer_max": 1, **kwargs})
             self.assertEqual(runner._needs_stabilizer_check(0), eligible, kwargs)
             self.assertEqual(runner._needs_stabilizer_check(30), eligible, kwargs)
             self.assertEqual(runner._needs_stabilizer_check(240),
@@ -87,12 +88,418 @@ class TestDailyStabilizer(TestCase):
                                                 (AutoTrainingTask, False, 0)]:
             task = task_type(Mock(), None)
             task.config = dict(task.default_config)
-            task.config.update({options.DAILY_STABILIZER_LIMIT: 2, "Read Only (No Claim)": read_only,
+            task.config.update({"Allow Task Spending": True, options.TRAINING_ALLOW_ENERGY_USE: True,
+                                options.TRAINING_STABILIZER_MAX: 2, options.DAILY_STABILIZER_LIMIT: 2, "Read Only (No Claim)": read_only,
                                 options.TRAINING_DUNGEON_CATEGORY: "日常筹备", "日常筹备": "实战锻炼"})
             with patch("src.tasks.AutoDailyTask.TrainingRunner") as runner:
                 runner.return_value.run.return_value.outcome = "skipped"
                 task._run_training()
                 self.assertEqual(runner.call_args.kwargs.get("daily_stabilizer_limit", 0), expected)
+
+    def configured_daily(self, extra=None):
+        task = AutoDailyTask(Mock(), None)
+        task.config = dict(task.default_config)
+        task.config.update({
+            "Read Only (No Claim)": False, "Allow Task Spending": True,
+            options.TRAINING_ALLOW_ENERGY_USE: True, options.TRAINING_STABILIZER_MAX: 1,
+            options.DAILY_STABILIZER_LIMIT: 2, options.TRAINING_TOTAL_STAMINA_BUDGET: 30,
+            options.TRAINING_DUNGEON_CATEGORY: "日常筹备", "日常筹备": "实战锻炼",
+            **(extra or {}),
+        })
+        with patch("src.tasks.AutoDailyTask.TrainingRunner") as factory:
+            factory.return_value.run.return_value.outcome = "skipped"
+            task._run_training()
+        runner = TrainingRunner(FakeSession(world(), task=Mock()), journal=PendingChargeLedger(),
+                                **factory.call_args.kwargs)
+        return task, runner
+
+    def test_daily_has_no_generic_refill_fallback_when_a_permission_is_missing(self):
+        from tests.TestTrainingEnergy import _EnergyFlow
+
+        for key, value in [("Allow Task Spending", False), ("Allow Task Spending", 1),
+                           ("Read Only (No Claim)", True), (options.TRAINING_ALLOW_ENERGY_USE, False),
+                           (options.TRAINING_STABILIZER_MAX, 0), (options.DAILY_STABILIZER_LIMIT, 0),
+                           (options.DAILY_STABILIZER_LIMIT, True), (options.DAILY_STABILIZER_LIMIT, None)]:
+            with self.subTest(key=key, value=value):
+                _, runner = self.configured_daily({key: value})
+                self.assertIsNone(runner.stabilizer)
+                runner.flow = _EnergyFlow(20, owned=3)
+                report = runner.run()
+                self.assertEqual((runner.flow.probed, runner.flow.used, report.confirmed_runs), (0, 0, 0))
+                self.assertFalse(runner.journal.snapshot().pending)
+
+    def test_changed_daily_permission_after_saving_never_confirms_or_rewrites_history(self):
+        for key, value in [("Allow Task Spending", False), ("Read Only (No Claim)", True),
+                           (options.TRAINING_ALLOW_ENERGY_USE, False), (options.TRAINING_STABILIZER_MAX, 2),
+                           (options.DAILY_STABILIZER_LIMIT, 1), (options.TRAINING_TOTAL_STAMINA_BUDGET, 0),
+                           (options.TRAINING_RESERVED_STAMINA, 5), ("Training Claim Multiplier", "2x")]:
+            with self.subTest(key=key):
+                task, runner = self.configured_daily()
+                item = runner.stabilizer
+                item.role, item.spent = "1100000011", 120
+                item._last_frame = item._capture()
+                item._open = Mock(return_value=Offer(2, (796, 580)))
+                save = item.ledger.mark_dispatched
+
+                def revoke(*args, **kwargs):
+                    result = save(*args, **kwargs)
+                    task.config[key] = value
+                    return result
+
+                with patch.object(item.ledger, "mark_dispatched", revoke), self.assertRaises(RewardsError):
+                    self.use(item)
+                item.session.task.click_relative.assert_not_called()
+                self.assertEqual(item.ledger.snapshot().pending[0]["phase"], "dispatched")
+                self.assertFalse(item.ledger.snapshot().archives)
+
+    def test_per_run_and_per_day_limits_are_independent(self):
+        journal = PendingChargeLedger()
+        for index, spent in enumerate((60, 90, 120)):
+            item = self.make_refill(journal, limit=1)
+            item.daily_limit, item.spent = 2, spent
+            self.assertEqual(self.use(item), index < 2)
+            item.spent += 10
+            self.assertFalse(self.use(item))
+            self.assertEqual(item._open.call_count, int(index < 2))
+        self.assertEqual(journal.snapshot().confirmed_count("training_stabilizer"), 2)
+
+    def test_unattributed_standalone_energy_receipt_blocks_daily_bottle_for_today(self):
+        item = self.make_refill()
+        record = item.ledger.begin("training_energy")
+        item.ledger.mark_dispatched(record["id"])
+        item.ledger.settle(record["id"])
+        self.assertFalse(self.use(item))
+        item._open.assert_not_called()
+
+    def test_borrowed_training_never_inherits_standalone_item_permission(self):
+        from src.daily_queue import task_row
+
+        host = Host()
+        host.config["Allow Task Spending"] = True
+        options_seen = []
+
+        def run(child):
+            options_seen.append(options.energy_kwargs(child.config))
+            return True
+
+        original = host.add_manual("AutoTrainingTask", run)
+        original.config.update({options.TRAINING_ALLOW_ENERGY_USE: True,
+                                options.TRAINING_STABILIZER_MAX: 3})
+        QueueRuntime(host).run([task_row("AutoTrainingTask")])
+        self.assertEqual(len(options_seen), 1)
+        self.assertFalse(options_seen[0]["allow_energy_use"])
+        self.assertEqual(options_seen[0]["stabilizer_max"], 0)
+        self.assertIs(original.config[options.TRAINING_ALLOW_ENERGY_USE], True)
+        self.assertEqual(original.config[options.TRAINING_STABILIZER_MAX], 3)
+
+    def test_last_daily_single_can_downgrade_a_double_without_any_refill(self):
+        runner = self.make_runner([30, 30], mode="fixed", limit_runs=1, multiplier="2x")
+        item = runner.stabilizer
+        item._stable = Mock(side_effect=[("1100000011", 30), True, 30])
+        item._collect_roam_rows = Mock(return_value=0)
+        item._collect_tiers = Mock(return_value=(False, 0))
+        item.refill = Mock()
+        report = runner.run()
+        self.assertEqual(report.outcome, "completed", report.reason)
+        self.assertEqual(report.confirmed_points, 30)
+        item.refill.assert_not_called()
+
+    def test_named_profile_cannot_inherit_a_missing_bottle_permission_from_live_settings(self):
+        from src.task_profiles import PROFILE_LIBRARY_KEY
+        from tests.TestDailyQueueFeatures import TestTaskProfileLibrary
+
+        _, env = TestTaskProfileLibrary().make_env()
+        profile, daily = env["profile"], env["daily"]
+        cap = options.DAILY_STABILIZER_LIMIT
+        authorizations = {
+            "Allow Task Spending": True, "Read Only (No Claim)": False,
+            options.TRAINING_ALLOW_ENERGY_USE: True, options.TRAINING_STABILIZER_MAX: 1, cap: 2,
+        }
+        daily.config.update(authorizations)
+        profile.save_named_profile("Daily", plan_text="daily")
+        profile.config.update({"Selected Named Profile": "Daily", "Profile Action": "Start",
+                               "Allow Task Spending": True})
+        saved = profile.config[PROFILE_LIBRARY_KEY]["profiles"]["Daily"]["task_settings"]["AutoDailyTask"]
+        with TemporaryDirectory() as folder, patch("src.tasks.TaskProfileTask.execute") as execute, \
+                patch("src.tasks.TaskProfileTask.default_ledger") as ledger, \
+                patch("src.tasks.TaskProfileTask.TaskRewardsSession"), \
+                patch("src.tasks.TaskProfileTask.RewardsReader"):
+            ledger.return_value.path = Path(folder) / "ledger.json"
+            ledger.return_value.snapshot.return_value.blocked = False
+            profile._run_plan()
+            self.assertEqual(execute.call_args.args[3]["daily"][cap], 2)
+            for key in authorizations:
+                with self.subTest(missing=key):
+                    value = saved.pop(key)
+                    profile._run_plan()
+                    self.assertEqual(execute.call_args.args[3]["daily"][cap], 0)
+                    self.assertEqual(daily.config[cap], 2)
+                    saved[key] = value
+            profile.apply_daily_profile("Daily", daily_task=daily)
+            self.assertFalse(daily.config["Allow Task Spending"])
+            self.assertFalse(daily.config[options.TRAINING_ALLOW_ENERGY_USE])
+            self.assertEqual(daily.config[cap], 0)
+            self.assertEqual(daily.config[options.TRAINING_STABILIZER_MAX], 0)
+
+            profile.apply_daily_profile("Daily", daily_task=daily, restore_spending=True)
+            self.assertFalse(daily.config["Allow Task Spending"])
+            self.assertIs(daily.config[options.TRAINING_ALLOW_ENERGY_USE], True)
+            self.assertEqual(daily.config[cap], 2)
+            daily.config.update(authorizations)
+            profile.apply_import(profile.export_profiles_text())
+            self.assertFalse(daily.config["Allow Task Spending"])
+            self.assertFalse(daily.config[options.TRAINING_ALLOW_ENERGY_USE])
+            self.assertEqual(daily.config[cap], 0)
+
+    def test_all_daily_permissions_and_last_thirty_can_take_one_verified_bottle(self):
+        _, runner = self.configured_daily({"Training Claim Multiplier": "2x"})
+        runner.flow = _FakeTrainingFlow([0, 0, 60])
+        item, actor = runner.stabilizer, "1100000011"
+        item._last_frame = item._capture()
+        item._open = Mock(return_value=Offer(2, (796, 580)))
+        item._stable = Mock(side_effect=[(actor, 0), True, 30])
+        item._collect_roam_rows = Mock(return_value=0)
+        item._collect_tiers = Mock(return_value=(False, 0))
+        item._receipt = Mock(return_value=StabilizerReceipt(1, 60))
+        with patch("src.daily_stabilizer._offer", return_value=item._open.return_value), \
+                patch("src.daily_stabilizer._role", return_value=actor):
+            report = runner.run()
+        self.assertEqual(report.outcome, "completed", report.reason)
+        self.assertEqual((report.confirmed_runs, report.confirmed_points, report.stabilizers_used), (1, 30, 1))
+        self.assertEqual(runner.journal.snapshot().confirmed_count("training_stabilizer"), 1)
+        self.assertEqual(runner.journal.snapshot().confirmed_count("training"), 1)
+        self.assertEqual(runner.journal.snapshot().confirmed_count("training_energy"), 0)
+        self.assertFalse(runner.journal.snapshot().blocked)
+
+
+    def test_schedule_snapshot_cannot_borrow_a_live_daily_bottle_allowance(self):
+        from src import schedule_snapshots as snapshots
+
+        task, _ = self.configured_daily()
+        cap = options.DAILY_STABILIZER_LIMIT
+        saved = snapshots.capture_settings(task, {"Run Auto Training": True, "Read Only (No Claim)": False})
+        restored = snapshots.apply_snapshot_to_config(task, saved)
+        self.assertTrue(restored["Run Auto Training"])
+        self.assertNotIn(cap, saved)
+        self.assertNotIn(cap, snapshots.allowed_keys("AutoDailyTask"))
+        self.assertEqual(dict(task.config, **restored)[cap], 0)
+        self.assertEqual(task.config[cap], 2)
+        _, runner = self.configured_daily(restored)
+        self.assertIsNone(runner.stabilizer)
+        self.assertFalse(runner.energy.allow_energy_use)
+        with self.assertRaises(snapshots.SnapshotError):
+            snapshots.apply_snapshot_to_config(task, {cap: 1})
+
+    def test_named_profile_must_still_have_live_permission_when_confirming(self):
+        from tests.TestDailyQueueFeatures import TestTaskProfileLibrary
+
+        _, env = TestTaskProfileLibrary().make_env()
+        profile, daily = env["profile"], env["daily"]
+        daily.config.update({
+            "Read Only (No Claim)": False, "Allow Task Spending": True,
+            options.TRAINING_ALLOW_ENERGY_USE: True, options.TRAINING_STABILIZER_MAX: 1,
+            options.DAILY_STABILIZER_LIMIT: 2,
+            options.TRAINING_DUNGEON_CATEGORY: "日常筹备", "日常筹备": "实战锻炼",
+        })
+        profile.save_named_profile("Daily", plan_text="daily")
+        profile.config.update({"Selected Named Profile": "Daily", "Profile Action": "Start",
+                               "Allow Task Spending": True})
+        captured = []
+
+        def child_run(child):
+            with patch("src.tasks.AutoDailyTask.TrainingRunner") as factory:
+                factory.return_value.run.return_value.outcome = "skipped"
+                child._run_training()
+                captured.append(factory.call_args.kwargs)
+            return True
+
+        def execute(path, name, steps, settings, action, ready, run_step, **kwargs):
+            self.assertTrue(run_step("daily"))
+            return "Complete"
+
+        with TemporaryDirectory() as folder, patch("src.tasks.TaskProfileTask.execute", execute), \
+                patch("src.tasks.TaskProfileTask.default_ledger") as ledger, \
+                patch("src.tasks.TaskProfileTask.TaskRewardsSession"), \
+                patch("src.tasks.TaskProfileTask.RewardsReader"), \
+                patch("src.tasks.TaskProfileTask.prepare_foreground"), \
+                patch("src.tasks.TaskProfileTask.app_of", return_value=None), \
+                patch.object(type(daily), "run", child_run):
+            ledger.return_value.path = Path(folder) / "ledger.json"
+            ledger.return_value.snapshot.return_value.blocked = False
+            profile._run_plan()
+            self.assertEqual(captured[-1]["daily_stabilizer_limit"], 2)
+            check = captured[-1]["daily_authorized"]
+            self.assertTrue(check())
+            for task, key, value in [
+                    (profile, "Allow Task Spending", False), (daily, "Allow Task Spending", False),
+                    (daily, options.TRAINING_ALLOW_ENERGY_USE, False), (daily, "Read Only (No Claim)", True),
+                    (daily, options.TRAINING_STABILIZER_MAX, 0), (daily, options.DAILY_STABILIZER_LIMIT, 1)]:
+                with self.subTest(key=key):
+                    previous = task.config[key]
+                    try:
+                        task.config[key] = value
+                        self.assertFalse(check())
+                        profile._run_plan()
+                        self.assertEqual(captured[-1]["daily_stabilizer_limit"], 0)
+                    finally:
+                        task.config[key] = previous
+
+
+    def test_windows_profile_snapshot_cannot_borrow_a_new_daily_allowance(self):
+        from src import schedule_snapshots as snapshots
+        from src.tasks.TaskProfileTask import TaskProfileTask
+
+        for named in (False, True):
+            with self.subTest(named=named), TemporaryDirectory() as folder:
+                executor = Mock()
+                profile = TaskProfileTask(executor, None)
+                profile.config = dict(profile.default_config)
+                profile.config.update({"Selected Profile": "A", "Plan A": "daily",
+                                       "Profile Action": "Start", "Allow Task Spending": False})
+                profile._enabled = True
+                daily = AutoDailyTask(executor, None)
+                daily.config = dict(daily.default_config)
+                executor.onetime_tasks = [daily, profile]
+                daily.config.update({
+                    "Read Only (No Claim)": False, "Allow Task Spending": True,
+                    options.TRAINING_ALLOW_ENERGY_USE: True, options.TRAINING_STABILIZER_MAX: 1,
+                    options.DAILY_STABILIZER_LIMIT: 2, options.TRAINING_DUNGEON_CATEGORY: "日常筹备",
+                    "日常筹备": "实战锻炼",
+                })
+                if named:
+                    profile.save_named_profile("Daily", plan_text="daily")
+                    profile.config["Selected Named Profile"] = "Daily"
+                saved = snapshots.capture_settings(profile, profile.config)
+                self.assertNotIn("Allow Task Spending", saved)
+                profile.config["Allow Task Spending"] = True
+                profile.config.update(snapshots.apply_snapshot_to_config(profile, saved))
+                observed = []
+
+                def child_run(child):
+                    with patch("src.tasks.AutoDailyTask.TrainingRunner") as factory:
+                        factory.return_value.run.return_value.outcome = "skipped"
+                        child._run_training()
+                        observed.append(factory.call_args.kwargs["daily_stabilizer_limit"])
+                    return True
+
+                def execute(path, name, steps, settings, action, ready, run_step, **kwargs):
+                    self.assertTrue(run_step("daily"))
+                    return "Complete"
+
+                with patch("src.tasks.TaskProfileTask.execute", execute), \
+                        patch("src.tasks.TaskProfileTask.default_ledger") as ledger, \
+                        patch("src.tasks.TaskProfileTask.TaskRewardsSession"), \
+                        patch("src.tasks.TaskProfileTask.RewardsReader"), \
+                        patch("src.tasks.TaskProfileTask.prepare_foreground"), \
+                        patch("src.tasks.TaskProfileTask.app_of", return_value=None), \
+                        patch.object(type(daily), "run", child_run):
+                    ledger.return_value.path = Path(folder) / "ledger.json"
+                    profile._run_plan()
+                self.assertEqual(observed, [0])
+                self.assertEqual(daily.config[options.DAILY_STABILIZER_LIMIT], 2)
+                self.assertIs(profile.config["Allow Task Spending"], True)
+
+
+    @skipUnless(sys.platform == "win32", "Windows local role protection")
+    def test_same_mask_but_verified_distinct_roles_have_independent_bottle_limits(self):
+        from src.pending_review_ui import charge_summary
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "ledger.json"
+            first, second = "1100000011", "1100009911"
+            for role, spent, sent in ((first, 0, True), (second, 60, True),
+                                      (first, 90, False), (second, 120, False)):
+                item = self.make_refill(PendingChargeLedger(path), limit=1)
+                item.role, item.spent = role, spent
+                self.assertEqual(self.use(item, role=role), sent)
+                self.assertEqual(item.session.task.click_relative.call_count, int(sent))
+            records = PendingChargeLedger(path).snapshot().archives
+            self.assertEqual(len(records), 2)
+            self.assertEqual([r["detail"]["role"] for r in records], ["11***11", "11***11"])
+            self.assertNotEqual(records[0]["detail"]["daily_actor"], records[1]["detail"]["daily_actor"])
+            for row in records:
+                self.assertNotIn(row["detail"]["daily_actor"], charge_summary(row))
+            raw = path.read_text(encoding="utf-8")
+            for role in (first, second):
+                self.assertNotIn(role, raw)
+
+    @skipUnless(sys.platform == "win32", "Windows local role protection")
+    def test_daily_marker_is_local_to_one_ledger_and_shared_by_battle_and_bottle(self):
+        from src.pending_review_ui import charge_summary
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "ledger.json"
+            self._single_battle(PendingChargeLedger(path), 90)
+            other = self.make_refill(PendingChargeLedger(path))
+            other.role, other.spent = "1100009911", 30
+            self.assertTrue(self.use(other, role=other.role))
+            same = self.make_refill(PendingChargeLedger(path))
+            same.spent = 90
+            self.assertFalse(self.use(same))
+            same.spent = 120
+            self.assertTrue(self.use(same))
+            battle, foreign, own = PendingChargeLedger(path).snapshot().archives
+            marker = battle["detail"]["daily_actor"]
+            self.assertEqual(own["detail"]["daily_actor"], marker)
+            self.assertNotEqual(foreign["detail"]["daily_actor"], marker)
+            self.assertNotIn(marker, charge_summary(battle))
+            fresh = self.make_refill()
+            self.assertTrue(self.use(fresh))
+            self.assertNotEqual(fresh.ledger.snapshot().archives[0]["detail"]["daily_actor"], marker)
+
+    def test_legacy_or_unreadable_daily_marker_does_not_mint_another_allowance(self):
+        for tag in (None, "", "bad marker", [], 1):
+            ledger = PendingChargeLedger()
+            detail = {"energy": 0, "bottles": 2, "spent": 0, "role": "11***11"}
+            if tag is not None:
+                detail["daily_actor"] = tag
+            key = ledger.begin("training_stabilizer", detail=detail)["id"]
+            ledger.mark_dispatched(key)
+            ledger.settle(key)
+            before = ledger.snapshot()
+            item = self.make_refill(ledger, limit=1)
+            item.role = "1100009911"
+            self.assertFalse(self.use(item, role=item.role))
+            self.assertEqual(ledger.snapshot(), before)
+            item._open.assert_not_called()
+
+    def test_unavailable_windows_protection_keeps_legacy_accounting(self):
+        with patch.dict("sys.modules", {"win32crypt": None}):
+            item = self.make_refill(limit=1)
+            item.spent = 30
+            self.assertTrue(self.use(item))
+            entry, = item.ledger.snapshot().archives
+            self.assertNotIn("daily_actor", entry["detail"])
+            same_mask = self.make_refill(item.ledger, limit=1)
+            same_mask.role = "1100009911"
+            self.assertFalse(self.use(same_mask, role=same_mask.role))
+            different_mask = self.make_refill(item.ledger, limit=1)
+            different_mask.role = "2200000022"
+            self.assertTrue(self.use(different_mask, role=different_mask.role))
+
+
+    def test_pending_or_unverified_attempt_blocks_another_role_with_the_same_mask(self):
+        item = self.make_refill(limit=1)
+        with self.assertRaises(TrainingEnergyError):
+            self.use(item, receipt=StabilizerReceipt(2, 60))
+        pending, = item.ledger.snapshot().pending
+        for manual in (False, True):
+            if manual:
+                item.ledger.archive_manually(pending["id"])
+            other = self.make_refill(item.ledger, limit=1)
+            other.role = "1100009911"
+            self.assertFalse(self.use(other, role=other.role))
+            other._open.assert_not_called()
+
+    def test_an_active_run_cannot_switch_to_a_different_role_with_the_same_mask(self):
+        item = self.make_refill()
+        item.spent = 30
+        self.assertTrue(self.use(item))
+        item.role, item.spent = "1100009911", 90
+        with self.assertRaises(RewardsError):
+            self.use(item, role=item.role)
+        self.assertEqual(item.session.task.click_relative.call_count, 1)
+        self.assertEqual(len(item.ledger.snapshot().archives), 1)
 
     def test_modal_requires_item_name_amount_selection_and_enabled_confirm(self):
         # OCR contract, not a screenshot of a usable dialog.
@@ -226,6 +633,7 @@ class TestDailyStabilizer(TestCase):
     def make_runner(self, balances, *, limit=3, multiplier="auto", journal=None, **kwargs):
         session = FakeSession(world(), task=Mock())
         runner = TrainingRunner(session, dungeon="实战锻炼", daily_stabilizer_limit=limit,
+                                allow_energy_use=True, stabilizer_max=limit,
                                 multiplier=multiplier, journal=journal or PendingChargeLedger(), **kwargs)
         runner.flow = _FakeTrainingFlow(balances)
         return runner
@@ -794,6 +1202,9 @@ class TestDailyStabilizer(TestCase):
             self.use(item, receipt=StabilizerReceipt(2, 60))
         runner = self.make_runner([0], journal=item.ledger)
         host = Host()
+        denied = QueueRuntime(host).run([builtin_row("training")])
+        self.assertEqual(denied.records[0]["status"], "skipped")
+        host.config["Allow Task Spending"] = True
         run_group = host._run_plan_group
 
         def run(kind, members):

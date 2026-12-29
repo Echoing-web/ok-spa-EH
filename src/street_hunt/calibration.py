@@ -3,11 +3,12 @@
 The four glyph templates shipped under ``assets/street_hunt/templates``
 (AGPL-3.0-or-later, see the licence note next to the assets) are cropped
 1920x1080 glyph patches, not native full-frame captures.  No profile has a
-native 16:9 full-frame street-hunt sample, so every profile stays unverified.
-Release runs fail closed before any input; explicitly opted-in source/dev runs
-may attempt an unverified registered profile for real-device trial without
-turning it into a verified release profile (rescaled or synthetic composites
-never count as evidence).
+native 16:9 full-frame street-hunt sample, so every profile stays unverified
+and ``verified`` remains ``false`` until real native calibration exists.  All
+builds (packaged releases and source/dev checkouts) may trial an unverified
+registered profile for real-device use without turning it into a verified
+profile; geometry, template completeness and fail-closed unknown-frame checks
+still apply (rescaled or synthetic composites never count as evidence).
 """
 from __future__ import annotations
 
@@ -174,15 +175,14 @@ def load_calibration(path: Optional[Path] = None) -> Calibration:
 
 
 def unverified_attempts_allowed() -> bool:
-    """Only source checkouts (``version == 'dev'``) may trial unverified profiles.
+    """All builds may trial registered unverified profiles.
 
-    The packaged release keeps ``verified`` as a hard runtime gate.  The dev
-    trial does not rewrite calibration data or claim real-device support.
+    Packaged releases and source/dev checkouts alike start the task on the
+    unverified profiles for real-device use.  The trial does not mark the
+    profile ``verified`` or rewrite calibration data; confidence stays an
+    explicit provenance flag until real native full-frame calibration exists.
     """
-    # Import lazily: packaged ``src.config`` resolves the real release version.
-    import src.config as runtime_config
-
-    return getattr(runtime_config, "version", None) == "dev"
+    return True
 
 
 def resolve_profile(
@@ -192,8 +192,8 @@ def resolve_profile(
     """Return a registered, complete profile, or fail closed.
 
     Unverified profiles remain refused unless the caller explicitly passes
-    ``allow_unverified=True`` for a development trial.  Template completeness
-    and geometry checks still apply to those trials.
+    ``allow_unverified=True`` (the task policy enables this for all builds).
+    Template completeness and geometry checks still apply to those trials.
     """
     table = calibration if calibration is not None else load_calibration()
     profile = table.profile_for(int(width), int(height))

@@ -152,8 +152,7 @@ class TrainingEnergy:
         """Whether the remaining run budget cannot pay the cheapest next bill."""
         if self.budget.total_budget == 0:
             return self.budget.confirmed_runs >= 1
-        minimum = self.budget.unit * (2 if self.budget.multiplier == "2x" else 1)
-        return self.budget.total_budget - self.budget.confirmed_points < minimum
+        return self.budget.total_budget - self.budget.confirmed_points < self.budget.unit
 
     def confirm_stabilizer(self, receipt):
         """Verify a use.  A mismatch keeps the plan pending forever (no retry)."""

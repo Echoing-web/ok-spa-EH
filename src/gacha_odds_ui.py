@@ -1,4 +1,4 @@
-"""Qt presentation for upstream-style single-target drop forecasts.
+"""Qt presentation for single-target drop forecasts.
 
 All probability math and wording live in :mod:`src.gacha_odds` and
 :mod:`src.gacha_insights`; this module only binds them to widgets.

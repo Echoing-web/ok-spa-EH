@@ -38,12 +38,34 @@ _FIELD_HELP = {
         "Number of runs to complete in Fixed number of runs mode.",
     ),
     "trainingMultiplier": (
-        "领取历练奖励时的倍率：自动、单倍或双倍。",
-        "Reward claim multiplier: Auto, 1×, or 2×.",
+        "领取历练奖励时的倍率：自动、单倍或双倍。自动和双倍在精力或预算只够单倍时会自动降为单倍；单倍始终按单倍领取。",
+        "Reward claim multiplier: Auto, 1×, or 2×. Auto and 2× fall back to a single "
+        "claim when stamina or budget only affords 30; 1× always claims single.",
     ),
     "trainingTimeout": (
         "单场战斗的超时时间（秒）。",
         "Timeout for one battle, in seconds.",
+    ),
+    "trainingTotalBudget": (
+        "本次运行最多消耗的历练精力（0–480）。只统计已核验的战斗扣费，自然恢复和稳定剂不会提高上限；0 表示只打一场。",
+        "Maximum stamina this run may spend on battles (0–480). Only verified battle "
+        "charges count; natural recovery and stabilizers never raise the cap. 0 means "
+        "only one battle.",
+    ),
+    "trainingAllowEnergyUse": (
+        "显式允许在精力不足以支付下一场战斗时使用稳定剂。默认关闭；开启后仍需稳定剂上限大于 0。"
+        "每次使用前先写待核记录并核对药数和精力回执，结果不明会停止且不重试；历练队列永不使用稳定剂。",
+        "Explicitly allow using stabilizer bottles when stamina cannot pay the next "
+        "planned battle. Off by default; Training Stabilizer Limit must also be above "
+        "zero. Every use is written to the pending ledger before confirmation and "
+        "checked against its bottle/stamina receipt; an uncertain outcome stops without "
+        "retrying. The training queue never uses stabilizers.",
+    ),
+    "trainingStabilizerLimit": (
+        "本次运行最多使用的稳定剂瓶数（0–10）；0 表示即使允许也不使用。只有能解锁一场预算内战斗时才会使用。",
+        "Maximum stabilizer bottles this run may use (0–10); 0 disables use even when "
+        "allowed. A bottle is only used when it unlocks an affordable planned battle "
+        "under the same budget and reserve.",
     ),
     "trainingReserve": (
         "保留不参与历练的精力（0–240）。大于 0 时每场结算后不点「再来一次」，"
@@ -55,11 +77,9 @@ _FIELD_HELP = {
         "0 keeps the previous behaviour.",
     ),
     "trainingStabilizers": (
-        "只用于日常历练。先领城中漫游奖励。日活未满、精力消耗任务未完成，且当前精力不足"
-        "单次 30 点时，才用一瓶背包稳定剂。不会购买。每日 04:00（北京时间）重置上限。",
-        "Daily training only. Claim outstanding Roam rewards first. Use one bottle at a time "
-        "only if daily activity and stamina spending are incomplete and fewer than 30 points "
-        "remain for one run. No purchases. Limit resets at 04:00 UTC+8.",
+        "开启任务消费和道具使用后，本次和每日上限都须大于 0。仅在日常精力目标未完成且不足单场 30 点时使用背包稳定剂。每日 04:00（UTC+8）重置。",
+        "Enable task spending and stamina items, then set both limits above zero. "
+        "Only use owned bottles for an unfinished daily stamina objective below 30 stamina. Resets at 04:00 UTC+8.",
     ),
     "trainingQueueEnabled": (
         "按顺序执行多个历练条目。开启后，上方的副本分类、具体副本、模式和目标轮数不参与队列；"
@@ -230,16 +250,6 @@ class DailyTrainingOptions(QWidget):
         self.reserve_input.valueChanged.connect(self._on_reserve_changed)
         self._add_help_row(form, _tr("预留精力", "Reserve"), self.reserve_input)
 
-        if self._daily:
-            self.stabilizers = ComboBox(parent=self)
-            self.stabilizers.setObjectName("trainingStabilizers")
-            self.stabilizers.setAccessibleName(_tr("每日稳定剂上限", "Daily stabilizer limit"))
-            self.stabilizers.addItem(_tr("关闭", "Off"), 0)
-            for count in range(1, training_options.DAILY_STABILIZER_MAX + 1):
-                self.stabilizers.addItem(_tr(f"每天最多 {count} 瓶", f"Up to {count} per day"), count)
-            self.stabilizers.currentIndexChanged.connect(self._on_stabilizers_changed)
-            self._add_help_row(form, _tr("稳定剂", "Stabilizers"), self.stabilizers)
-
         self.timeout_input = NumberBox(
             int(training_options.TRAINING_COMBAT_TIMEOUT_DEFAULT),
             training_options.TRAINING_COMBAT_TIMEOUT_MIN,
@@ -250,6 +260,48 @@ class DailyTrainingOptions(QWidget):
         self.timeout_input.setAccessibleName(_tr("单场战斗超时（秒）", "Combat timeout in seconds"))
         self.timeout_input.valueChanged.connect(self._on_timeout_changed)
         self._add_help_row(form, _tr("战斗超时（秒）", "Combat timeout (s)"), self.timeout_input)
+
+        self.total_budget_input = NumberBox(
+            training_options.TRAINING_TOTAL_STAMINA_BUDGET_DEFAULT,
+            training_options.TRAINING_TOTAL_STAMINA_BUDGET_MIN,
+            training_options.TRAINING_TOTAL_STAMINA_BUDGET_MAX,
+            5, 0, self,
+        )
+        self.total_budget_input.setObjectName("trainingTotalBudget")
+        self.total_budget_input.setAccessibleName(_tr("历练精力预算", "Training stamina budget"))
+        self.total_budget_input.valueChanged.connect(self._on_total_budget_changed)
+        self._add_help_row(form, _tr("精力预算", "Stamina budget"), self.total_budget_input)
+
+        self.allow_energy_checkbox = QCheckBox(
+            _tr("允许使用稳定剂", "Allow stamina items"), self)
+        self.allow_energy_checkbox.setObjectName("trainingAllowEnergyUse")
+        self.allow_energy_checkbox.setAccessibleName(_tr("允许使用稳定剂", "Allow stamina items"))
+        self.allow_energy_checkbox.stateChanged.connect(self._on_allow_energy_changed)
+        self._add_help_row(form, _tr("稳定剂授权", "Stamina items"),
+                           self.allow_energy_checkbox)
+
+        self.stabilizer_limit_input = NumberBox(
+            training_options.TRAINING_STABILIZER_MAX_DEFAULT,
+            training_options.TRAINING_STABILIZER_MAX_MIN,
+            training_options.TRAINING_STABILIZER_MAX_MAX,
+            1, 0, self,
+        )
+        self.stabilizer_limit_input.setObjectName("trainingStabilizerLimit")
+        self.stabilizer_limit_input.setAccessibleName(
+            _tr("稳定剂使用上限", "Stabilizer limit"))
+        self.stabilizer_limit_input.valueChanged.connect(self._on_stabilizer_limit_changed)
+        self._add_help_row(form, _tr("本次上限", "Per run") if self._daily else _tr("稳定剂上限", "Stabilizer limit"),
+                           self.stabilizer_limit_input)
+
+        if self._daily:
+            self.stabilizers = ComboBox(parent=self)
+            self.stabilizers.setObjectName("trainingStabilizers")
+            self.stabilizers.setAccessibleName(_tr("每日稳定剂上限", "Daily stabilizer limit"))
+            self.stabilizers.addItem(_tr("关闭", "Off"), 0)
+            for count in range(1, training_options.DAILY_STABILIZER_MAX + 1):
+                self.stabilizers.addItem(_tr(f"每天最多 {count} 瓶", f"Up to {count} per day"), count)
+            self.stabilizers.currentIndexChanged.connect(self._on_stabilizers_changed)
+            self._add_help_row(form, _tr("每日上限", "Per day"), self.stabilizers)
 
         self.note = Label(
             self._note_text,
@@ -449,6 +501,24 @@ class DailyTrainingOptions(QWidget):
             ))
             if int(self.reserve_input.value()) != reserve:
                 self.reserve_input.setValue(reserve)
+            total_budget = int(config.get(
+                training_options.TRAINING_TOTAL_STAMINA_BUDGET,
+                training_options.TRAINING_TOTAL_STAMINA_BUDGET_DEFAULT,
+            ))
+            if int(self.total_budget_input.value()) != total_budget:
+                self.total_budget_input.setValue(total_budget)
+            allow_energy = bool(config.get(
+                training_options.TRAINING_ALLOW_ENERGY_USE,
+                training_options.TRAINING_ALLOW_ENERGY_USE_DEFAULT,
+            ))
+            if self.allow_energy_checkbox.isChecked() != allow_energy:
+                self.allow_energy_checkbox.setChecked(allow_energy)
+            stabilizer_limit = int(config.get(
+                training_options.TRAINING_STABILIZER_MAX,
+                training_options.TRAINING_STABILIZER_MAX_DEFAULT,
+            ))
+            if int(self.stabilizer_limit_input.value()) != stabilizer_limit:
+                self.stabilizer_limit_input.setValue(stabilizer_limit)
             queue_enabled = training_queue.enabled(config)
             if self.queue_checkbox.isChecked() != queue_enabled:
                 self.queue_checkbox.setChecked(queue_enabled)
@@ -457,6 +527,11 @@ class DailyTrainingOptions(QWidget):
             _sync_enabled(self.category_combo, self._editing and not queue_enabled)
             _sync_enabled(self.dungeon_combo,
                           self._editing and (follow or supported) and not queue_enabled)
+            _sync_enabled(self.total_budget_input, self._editing)
+            _sync_enabled(self.allow_energy_checkbox,
+                          self._editing and not queue_enabled)
+            _sync_enabled(self.stabilizer_limit_input,
+                          self._editing and not queue_enabled)
             _sync_enabled(self.mode_combo, self._editing and not queue_enabled)
             fixed = mode == training_options.TRAINING_MODE_FIXED
             _sync_visible(self.runs_input, fixed)
@@ -524,6 +599,16 @@ class DailyTrainingOptions(QWidget):
 
     def _on_reserve_changed(self, value) -> None:
         self._commit(training_options.TRAINING_RESERVED_STAMINA, int(value))
+
+    def _on_total_budget_changed(self, value) -> None:
+        self._commit(training_options.TRAINING_TOTAL_STAMINA_BUDGET, int(value))
+
+    def _on_allow_energy_changed(self, _state: int) -> None:
+        self._commit(training_options.TRAINING_ALLOW_ENERGY_USE,
+                     bool(self.allow_energy_checkbox.isChecked()))
+
+    def _on_stabilizer_limit_changed(self, value) -> None:
+        self._commit(training_options.TRAINING_STABILIZER_MAX, int(value))
 
     def _on_stabilizers_changed(self, _index: int) -> None:
         self._commit(training_options.DAILY_STABILIZER_LIMIT, self.stabilizers.currentData())

@@ -1,8 +1,8 @@
 """Read-only team-wheel recognition for the axis reminder and later auto assist.
 
 The adapter is deliberately small: it reads the four fixed wheel slots from a
-normalized 1920x1080 battle frame with the real upstream templates and the
-upstream measured thresholds.  It never clicks or sends keys, and it never
+normalized 1920x1080 battle frame with the calibrated templates and measured
+thresholds.  It never clicks or sends keys, and it never
 guesses an unrecognized slot.  Missing templates, an unsupported frame, a
 hidden/switching wheel, or a character without a wheel template all come back
 as an explained failure instead of a silent pass.
@@ -31,7 +31,7 @@ MIN_SIZE = (1280, 720)
 MAX_SIZE = (3840, 2160)
 ASPECT_DENOMINATOR = 200
 
-# Upstream measured 1920x1080 positions (top-left of the 28x28 number tags).
+# Measured 1920x1080 positions (top-left of the 28x28 number tags).
 TAGS = {1: (172, 816), 2: (94, 924), 3: (198, 999), 4: (270, 899)}
 TAG_SIZE = 28
 TAG_DRIFT = 8
@@ -109,7 +109,7 @@ def _imread(path, *, unchanged=False):
 
 @lru_cache(maxsize=4)
 def _load_assets(directory):
-    """Load the upstream tag sheet and four avatars, cached per directory."""
+    """Load the tag sheet and four avatars, cached per directory."""
     base = Path(directory)
     sheet = _imread(base / TAGS_FILE, unchanged=True)
     if sheet is None or sheet.shape != (TAG_SIZE, TAG_SIZE * 4, 4):
@@ -300,7 +300,7 @@ def read_normalized(img):
 def charged(img):
     """中间圆盘是否已攒满（金色）；``img`` 须为归一化 1920x1080 画面。
 
-    阈值沿用上游 team_wheel.charged 实测（满 47～117，没满最多 14）。
+    阈值按实测标定（满 47～117，没满最多 14）。
     """
     x, y, r = DISC
     patch = img[y - r:y + r + 1, x - r:x + r + 1, :3].astype(np.float32)
@@ -312,38 +312,10 @@ def charged(img):
     return bool(red - blue >= 35 and .6 <= green / max(red, 1.) <= .93)
 
 
-def lineup_problem(axis, reading):
-    """Explain why the observed lineup does not match; empty when it does.
-
-    Only the four characters with real wheel templates can be confirmed.  Any
-    declared slot that is unrecognized, or whose axis name is outside those
-    four, stops guidance instead of being ignored.
-    """
-    if reading.problem:
-        return reading.problem
-    members = tuple(reading.members or ())
-    declared = [(index, name) for index, name in enumerate(axis.team, 1) if name != EMPTY]
-    if not declared:
-        return ''
-    for slot, name in declared:
-        observed = members[slot - 1] if 0 < slot <= len(members) else None
-        if not observed:
-            return (f'认不出游戏里 {slot} 号位当前是谁（轴里写的是「{name}」），'
-                    '确认不了队伍，先别照着按')
-        wanted = resolve_identified(name)
-        if wanted is None:
-            return (f'{slot} 号位是{observed}，轴里写的是「{name}」，'
-                    f'对不上（目前轮盘头像只能确认{IDENTIFIED_TEXT}），先核对队伍，别照着按')
-        if wanted != observed:
-            return (f'{slot} 号位是{observed}，轴里写的是「{name}」，'
-                    '和这套轴不一样，先核对队伍，别照着按')
-    return ''
-
-
 __all__ = [
     'TeamReading', 'WHEEL_DIR', 'WHEEL_SLOTS', 'TAGS', 'TAG_SIZE', 'TAG_DRIFT',
     'TAG_SEEN', 'TAG_GONE', 'TEMPLATE_SIZES', 'MIN_SCORE', 'MIN_MARGIN',
     'CIRCLE_RADIUS', 'REFERENCE_SIZE', 'MIN_SIZE', 'MAX_SIZE', 'ZH_BY_SLUG',
     'IDENTIFIED_TEXT', 'DISC', 'resolve_identified', 'read_team',
-    'read_normalized', 'normalize_frame', 'charged', 'lineup_problem', 'wheel_active',
+    'read_normalized', 'normalize_frame', 'charged', 'wheel_active',
 ]

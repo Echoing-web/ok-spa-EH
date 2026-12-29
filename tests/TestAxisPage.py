@@ -11,9 +11,11 @@ import unittest
 SCRIPT = r'''
 import tempfile
 from pathlib import Path
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 from ok.ui.qt.common.config import Language, cfg
-from src.axis import model
+from src.axis import model, roster
 from src.axis.page import AxisPage
 from src.axis.model import Store
 
@@ -33,9 +35,51 @@ def settle():
 assert page.axis is None
 assert not page.editor.isVisible()
 assert page.empty_label.isVisible()
+assert page.empty_actions.isVisible()
+assert page.sample_button.isVisible()
 assert not page.open_button.isEnabled()
 assert page.new_button.isEnabled()
 assert page.pick.count() == 0
+
+# Preset sample: creates a usable axis, shows avatars, and can be re-suggested.
+page.sample_button.click()
+settle()
+assert page.current == '灰姑娘队（示例）', page.current
+assert page.editor.isVisible() and not page.empty_actions.isVisible()
+assert page.problems == [], page.problems
+assert page.team_avatars[0].pixmap() is not None
+assert not page.team_avatars[0].pixmap().isNull()
+assert not page.lists['loop'].item(0).icon().isNull()
+
+# A single left click on a team slot opens the full preset role list without typing.
+team_edit = page.team_edits[0]
+completer = team_edit.completer()
+assert completer is not None and not completer.popup().isVisible()
+local = QPointF(5, 5)
+glob = QPointF(team_edit.mapToGlobal(QPoint(5, 5)))
+QApplication.sendEvent(team_edit, QMouseEvent(
+    QEvent.Type.MouseButtonPress, local, glob,
+    Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+    Qt.KeyboardModifier.NoModifier))
+QApplication.sendEvent(team_edit, QMouseEvent(
+    QEvent.Type.MouseButtonRelease, local, glob,
+    Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+    Qt.KeyboardModifier.NoModifier))
+for _ in range(5):
+    settle()
+assert completer.popup().isVisible()
+assert completer.completionPrefix() == ''
+names = {completer.completionModel().index(i, 0).data()
+         for i in range(completer.completionCount())}
+assert names == {info['name'] for info in roster.ROLES.values()}, names
+completer.popup().hide()
+settle()
+
+assert page.suggest(ask=False) is True
+assert page.axis.opening == () and page.axis.loop
+assert '参考轴' in page.message
+assert page.delete_current(ask=False) is True
+assert page.axis is None and page.sample_button.isVisible()
 
 # New through the real button -> starts blank and explains what is missing.
 page.new_button.click()
@@ -184,9 +228,33 @@ assert page.axis is not None and page.axis.name == '周本'
 assert page.editor.isVisible()
 assert page.status_label.text()
 
+# Script axes expose the DSL editor and hide step-building buttons.
+assert page.import_text(
+    '名称: 脚本导入\n队伍: 甲, 乙\n[启动脚本]\nwait(0.2)\n[脚本]\nswitch(2), E, attack(0.5)\n'
+) is True
+assert page.current == '脚本导入' and page.axis.is_script
+assert page.script_panel.isVisible()
+assert page.script_edit.toPlainText() == 'switch(2), E, attack(0.5)'
+assert not page.add_button.isEnabled()
+assert not page.join_button.isEnabled()
+assert not page.suggest_button.isEnabled()
+assert page.save_script('E; import os') is False
+assert '没有保存' in page.message
+assert store.load('脚本导入').script == 'switch(2), E, attack(0.5)'
+assert page.save_script('switch(2), E, attack(1)') is True
+assert store.load('脚本导入').script == 'switch(2), E, attack(1)'
+assert page.save_script('   ') is False
+assert '不能为空' in page.message
+assert '[脚本]' in page.export_text(copy=False)
+page.import_text('名称: 旧式\n队伍: 甲\n[循环]\n甲 普攻 1秒\n')
+assert page.current == '旧式' and not page.axis.is_script
+assert not page.script_panel.isVisible()
+assert page.add_button.isEnabled()
+assert page.suggest_button.isEnabled()
+
 # Delete the active axis: the page falls back to another saved axis.
 page.delete_current(ask=False)
-assert set(store.names()) == {'新来的', '新来的 2', '周本 2', '坏的'}
+assert '旧式' not in store.names()
 assert page.axis is not None
 assert page.current in store.names()
 

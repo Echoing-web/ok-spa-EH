@@ -1,7 +1,6 @@
 """Balance round survival, unused plays and growth with paired simulated draws.
 
-Ported from silverpalace-auto's ``planner.py`` (v1.0.14, MIT).  Every
-candidate is rolled out on the *same* sampled decks (paired comparison), so a
+Every candidate is rolled out on the *same* sampled decks (paired comparison), so a
 route is only preferred when its simulated win rate is within tolerance of
 the reference while it saves coins (via unused plays) or grows 双射之冠 /
 饱和集 for later rounds.

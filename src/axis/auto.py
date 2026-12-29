@@ -33,12 +33,13 @@ from src.tasks.GameTriggerTask import GameTriggerTask
 from src.tasks.foreground import ForegroundGuard
 from src.tasks.fresh_frame import FreshFrameMixin
 
-from . import keys
+from . import keys, resources, roster
 from .combat_vision import read_state
+from .program import FrameView, ProgramPlay
 from .model import describe
 from .play import Play, Seen
 from .reminder import active, team_mismatch
-from .team_wheel import TeamReading, lineup_problem
+from .team_wheel import TeamReading
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +50,10 @@ __all__ = [
 ]
 
 TAP_DOWN = .05
-TAP_KEYS = frozenset({'1', '2', '3', '4', 'e', 'q', 'shift'})
+TAP_KEYS = frozenset({'1', '2', '3', '4', 'e', 'q', 'shift', 'space', 'f'})
 LOST_AFTER = 2.0
+YIELD_SECONDS = 1.0
+YIELD_MSG = '玩家接管中，已让开并松开按键'
 CONFLICT_TASK_NAMES = frozenset({'AutoBattleTask', 'AutoResolveTask', 'AutoDodgeTask'})
 
 NO_TEAM = '确认不了当前队伍，已停止自动打轴，先核对队伍或改用只提醒'
@@ -62,6 +65,8 @@ CONFLICT_MSG = '自动战斗还开着（{name}），已停止自动打轴并松�
 PAUSED_MSG = '游戏不在前台或任务已暂停，已停止自动打轴并松开按键'
 OWNED_MSG = '训练/日常正在使用战斗输入，已停止自动打轴并松开按键'
 STEP_MSG = '自动打轴：{step}'
+_MOUSE_NAMES = {'left': 'lmb', 'right': 'rmb', 'middle': 'mmb'}
+_MOUSE_CONTROLS = {'lmb': 'Left mouse button', 'rmb': 'Right mouse button', 'mmb': 'Middle mouse button'}
 
 
 def _clickable(task):
@@ -116,10 +121,11 @@ class AxisDrive:
         with self._lock:
             held = set(self._held)
         found = set()
-        if ('mouse', 'left') in held:
-            found.add('lmb')
-        if ('key', 'e') in held:
-            found.add('e')
+        for kind, name in held:
+            if kind == 'mouse':
+                found.add(_MOUSE_NAMES.get(str(name).lower(), str(name).lower()))
+            else:
+                found.add(str(name).lower())
         return frozenset(found)
 
     def forget(self):
@@ -184,28 +190,65 @@ class AxisDrive:
                 return DriveResult(False, 'press_error', '按键没有确认发出，已停止自动打轴并松开按键')
             return DriveResult()
 
+    @staticmethod
+    def _parse_move(move):
+        if move is None or move == 'idle':
+            return ('idle', None, None)
+        if move == 'keep':
+            return ('keep', None, None)
+        if move in TAP_KEYS:
+            return ('tap', None, move)
+        if move in ('attack', 'charge'):
+            return ('hold', 'mouse', 'left')
+        if move == 'hold_skill':
+            return ('hold', 'key', 'e')
+        if isinstance(move, str):
+            parts = move.split(':')
+            if len(parts) == 3 and parts[0] in ('hold', 'down', 'up'):
+                kind, name = parts[1], parts[2]
+                if kind in ('key', 'mouse') and name:
+                    return (parts[0], kind, name.lower())
+            if len(parts) == 2 and parts[0] == 'click':
+                button = parts[1]
+                if button.startswith('mouse:'):
+                    button = button.split(':', 1)[1]
+                if button in ('left', 'right'):
+                    return ('click', 'mouse', button)
+        return ('unknown', None, move)
+
+    def _tap_mouse_locked(self, button):
+        verdict = self._guard_now()
+        if not verdict.ok:
+            return self._denied(verdict)
+        pressed = self._press_locked('mouse', button)
+        if not pressed.ok:
+            return pressed
+        if not self._release_one_locked('mouse', button):
+            return DriveResult(False, 'release_failed', '松开按键没有确认，先不继续自动打轴')
+        return DriveResult()
+
     def execute(self, move):
-        """Apply one ``Play.next`` move; never raise toward the trigger loop."""
+        """Apply one controller move; never raise toward the trigger loop."""
         with self._lock:
             self.last_block = ''
-            if move in TAP_KEYS:
-                self.release_all('tap')
-                if self._held:
-                    return DriveResult(False, 'release_failed', '松开按键没有确认，先不继续自动打轴')
+            action, kind, name = self._parse_move(move)
+            if action == 'keep':
                 verdict = self._guard_now()
                 if not verdict.ok:
                     return self._denied(verdict)
-                try:
-                    ok = self.task._send_key(move)
-                except Exception:
-                    logger.warning('axis tap failed for %s', move, exc_info=True)
-                    return DriveResult(False, 'send_error', '按键没有确认发出，已停止自动打轴并松开按键')
-                if ok is False:
-                    return DriveResult(False, 'send_error', '按键没有确认发出，已停止自动打轴并松开按键')
                 return DriveResult()
-            if move in ('attack', 'charge', 'hold_skill'):
-                target = ('mouse', 'left') if move in ('attack', 'charge') else ('key', 'e')
+            if action == 'up':
+                target = (kind, name)
+                if target in self._held and not self._release_one_locked(kind, name):
+                    return DriveResult(False, 'release_failed', '松开按键没有确认，先不继续自动打轴')
+                return DriveResult()
+            if action in ('hold', 'down'):
+                target = (kind, name)
                 if self._held and set(self._held) == {target}:
+                    if action == 'down':
+                        verdict = self._guard_now()
+                        if not verdict.ok:
+                            return self._denied(verdict)
                     return DriveResult()
                 self.release_all('switch_hold')
                 if self._held:
@@ -213,8 +256,31 @@ class AxisDrive:
                 verdict = self._guard_now()
                 if not verdict.ok:
                     return self._denied(verdict)
-                return self._press_locked(*target)
-            # idle / None: release everything, never press.
+                return self._press_locked(kind, name)
+            if action == 'tap':
+                self.release_all('tap')
+                if self._held:
+                    return DriveResult(False, 'release_failed', '松开按键没有确认，先不继续自动打轴')
+                verdict = self._guard_now()
+                if not verdict.ok:
+                    return self._denied(verdict)
+                try:
+                    ok = self.task._send_key(name)
+                except Exception:
+                    logger.warning('axis tap failed for %s', name, exc_info=True)
+                    return DriveResult(False, 'send_error', '按键没有确认发出，已停止自动打轴并松开按键')
+                if ok is False:
+                    return DriveResult(False, 'send_error', '按键没有确认发出，已停止自动打轴并松开按键')
+                return DriveResult()
+            if action == 'click':
+                self.release_all('click')
+                if self._held:
+                    return DriveResult(False, 'release_failed', '松开按键没有确认，先不继续自动打轴')
+                return self._tap_mouse_locked(name)
+            if action == 'unknown':
+                self.release_all('unknown')
+                return DriveResult(False, 'unknown_move', '打轴判断返回了未知动作，已停止自动打轴并松开按键')
+            # idle: release everything, never press.
             self.release_all('idle')
             if self._held:
                 return DriveResult(False, 'release_failed', '松开按键没有确认，先不继续自动打轴')
@@ -252,6 +318,8 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         self._pause_listener_unregister = None
         self._obs_cache = None
         self._last_vision_problem = ''
+        self._classic_mode = None
+        self._yield_until = 0.0
 
     # ------------------------------------------------------------- hooks
     def _now(self):
@@ -262,6 +330,31 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
 
     def _read_keys(self):
         return keys.held_keys()
+
+    def _resolve_axis(self, frame):
+        """Return ``(axis, reason)`` for the active fight (subclass hook)."""
+        return active()
+
+    def _priority_move(self, frame, now):
+        """Optional one-shot move that preempts the axis this tick (subclass hook)."""
+        return None
+
+    def _lineup_problem(self, axis, team):
+        if isinstance(team, TeamReading):
+            return roster.lineup_problem(axis, team)
+        return team_mismatch(axis, team)
+
+    def _detect_combat(self, frame):
+        """Return ``'simple'``, ``'classic'`` or ``None``; vision exceptions propagate."""
+        if find_combat_hud(frame) is not None:
+            return 'simple'
+        try:
+            observation = self._observe(frame)
+        except Exception:
+            return None
+        if observation is not None and observation.fight_icon:
+            return 'classic'
+        return None
 
     def _read_team(self, frame):
         """Read the real team wheel for ``frame`` (returns a :class:`TeamReading`).
@@ -311,6 +404,22 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         self._obs_cache = (frame, observation)
         return observation
 
+    def _read_view(self, frame, axis, observation, slot):
+        """Build one DSL tick view from the same frame's calibrated readings.
+
+        Resource bars use the calibrated 720p readers; unreadable bars stay
+        ``None`` so conditions fail closed instead of reading as zero.
+        """
+        slot = 1 if len(axis.team) == 1 else slot
+        role = axis.team[slot - 1] if slot and 0 < slot <= len(axis.team) else ''
+        small = resources.prepare(frame)
+        reactor, bars = resources.read_small(small, role)
+        return FrameView(
+            slot=slot,
+            skill_lit=observation.skill_lit, skill_dark=observation.skill_dark,
+            ultimate_lit=observation.ultimate_lit, ultimate_dark=observation.ultimate_dark,
+            reactor=reactor, resources=bars)
+
     # ------------------------------------------------------------- lifecycle
     def on_create(self):
         super().on_create()
@@ -341,6 +450,7 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         self._last_combat = None
         self._obs_cache = None
         self._last_vision_problem = ''
+        self._classic_mode = None
 
     def _on_executor_paused(self, paused=False):
         if paused:
@@ -356,11 +466,13 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         """Release every held control and drop the session (safe to repeat)."""
         self._drive.release_all('finish')
         self._clear_play()
+        self._yield_until = 0.0
         self._logged = ''
 
     def disable(self):
         self._drive.release_all('disable')
         self._clear_play()
+        self._yield_until = 0.0
         self._logged = ''
         super().disable()
 
@@ -434,7 +546,7 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                 return GuardDecision.deny('training_owns_combat', OWNED_MSG)
         except Exception:
             return GuardDecision.deny('training_owns_combat', OWNED_MSG)
-        owned_controls = ('Left mouse button',) if 'lmb' in owned_probe else ()
+        owned_controls = tuple(name for key, name in _MOUSE_CONTROLS.items() if key in owned_probe)
         try:
             verdict = self._input_guard_check(owned_controls=owned_controls)
         except Exception as exc:
@@ -530,9 +642,12 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         self._say(text)
         return False
 
+    def _yield(self, now):
+        self._yield_until = now + YIELD_SECONDS
+
     def run(self):
         # Release before touching the frame source: a foreground loss or capture
-        # stall must not keep a held mouse button down while we wait for a frame.
+        # stall must not keep a held control down while we wait for a frame.
         try:
             foreground = self._is_foreground()
         except Exception:
@@ -546,6 +661,10 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             now = self._now()
         except Exception:
             return self._abort(NO_FRAME)
+        if now < self._yield_until:
+            self._drive.release_all('yield')
+            self._say(YIELD_MSG)
+            return False
         try:
             frame = self._read_frame()
         except Exception:
@@ -553,18 +672,19 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         if frame is None:
             return self._abort(NO_FRAME)
         try:
-            in_combat = find_combat_hud(frame) is not None
+            mode = self._detect_combat(frame)
         except Exception:
             return self._abort(NO_COMBAT_EVIDENCE)
-        if not in_combat:
+        if mode is None:
             self._drive.release_all('waiting_combat')
             if self._last_combat is not None and now - self._last_combat > LOST_AFTER:
                 self._clear_play()
             self._say('等待进入战斗画面')
             return False
+        classic = mode == 'classic'
 
         try:
-            axis, reason = active()
+            axis, reason = self._resolve_axis(frame)
         except Exception:
             axis, reason = None, '读取当前轴失败，先核对轴数据'
         if axis is None:
@@ -580,39 +700,66 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                 team = None
             if team is None:
                 return self._abort(NO_TEAM)
-            if isinstance(team, TeamReading):
-                problem = lineup_problem(axis, team)
-            else:
-                problem = team_mismatch(axis, team)
+            problem = self._lineup_problem(axis, team)
             if problem:
                 return self._abort(problem + '；已停止自动打轴并松开按键')
 
-        try:
-            seen = self._read_seen(frame, axis)
-        except Exception:
-            seen = None
-        if seen is None:
-            return self._abort(getattr(self, '_last_vision_problem', '') or NO_SEEN)
         observation = self._observe(frame)
-        if len(axis.team) > 1:
-            slot = seen.slot
-            if (isinstance(slot, bool) or not isinstance(slot, int)
-                    or not 1 <= slot <= len(axis.team)):
+        if getattr(axis, 'is_script', False):
+            if observation.problem and (not observation.readable or len(axis.team) > 1):
+                if (len(axis.team) == 1 and not observation.readable
+                        and observation.problem.startswith('看不清战斗画面')):
+                    return self._abort(NO_SEEN)
+                return self._abort(observation.problem)
+            slot = observation.active
+            if len(axis.team) > 1 and (isinstance(slot, bool) or not isinstance(slot, int)
+                                       or not 1 <= slot <= len(axis.team)):
                 return self._abort(NO_SLOT)
+            if len(axis.team) == 1:
+                slot = 1
+            view = self._read_view(frame, axis, observation, slot)
+            seen = None
+        else:
+            try:
+                seen = self._read_seen(frame, axis)
+            except Exception:
+                seen = None
+            if seen is None:
+                return self._abort(getattr(self, '_last_vision_problem', '') or NO_SEEN)
+            if len(axis.team) > 1:
+                slot = seen.slot
+                if (isinstance(slot, bool) or not isinstance(slot, int)
+                        or not 1 <= slot <= len(axis.team)):
+                    return self._abort(NO_SLOT)
+            view = None
 
-        if self._play is None or self._axis != axis:
-            self._play = Play(axis)
+        if (self._play is None or self._axis != axis
+                or self._classic_mode != classic
+                or isinstance(self._play, ProgramPlay) != bool(getattr(axis, 'is_script', False))):
+            if getattr(axis, 'is_script', False):
+                self._play = ProgramPlay(axis, classic=classic)
+            else:
+                self._play = Play(axis, classic=classic)
             self._axis = axis
+            self._classic_mode = classic
         self._last_combat = now
 
         verdict = self._allow_input(self._drive.owned_probe_keys())
         if not verdict.ok:
             self._drive.release_all(verdict.code or 'blocked')
             self._clear_play()
+            if verdict.code == 'user_busy':
+                self._yield(now)
             self._say(verdict.detail or '输入保护未通过，已停止自动打轴并松开按键')
             return False
         try:
-            move = self._play.next(seen, now)
+            priority = self._priority_move(frame, now)
+            if priority is not None:
+                move = priority
+            elif isinstance(self._play, ProgramPlay):
+                move = self._play.next(view, now)
+            else:
+                move = self._play.next(seen, now)
         except Exception:
             logger.warning('axis play judgement failed', exc_info=True)
             return self._abort('打轴判断出错，已停止自动打轴并松开按键')
@@ -621,8 +768,13 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             self._clear_play()
             self._say(result.detail or '输入没有确认发出，已停止自动打轴并松开按键')
             return False
-        shown = describe(self._play.track.step, axis.team)
+        if isinstance(self._play, ProgramPlay):
+            shown = self._play.describe()
+        else:
+            shown = describe(self._play.track.step, axis.team)
         if observation.warning:
             shown = f'{shown}（{observation.warning}）'
+        if classic:
+            shown = f'{shown}（经典模式）'
         self._say(STEP_MSG.format(step=shown))
         return False

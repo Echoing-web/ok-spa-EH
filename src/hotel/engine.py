@@ -18,6 +18,8 @@ from src.battle_vision import find_combat_hud
 from src.camera_control import turn_view
 from src.hotel.combat import HotelCombat
 from src.hotel import vision
+from src.hotel.lobby_cleanup import LobbyCleanup
+from src.hotel.reward_policy import REWARD_MODES, RewardBudget, VALID_BUDGETS
 from src.hotel.vision import (
     FrameView,
     HotelAction,
@@ -48,6 +50,7 @@ SEEK_TURN = "right"
 SUPPLY_BYPASS_WALK_SECONDS = 1.0
 SUPPLY_BYPASS_WALK_LIMIT = 3
 CARD_SELECT_RETRY_SECONDS = 1.0
+CARD_READ_GRACE_SECONDS = 2.0
 CARD_SELECT_TIMEOUT_SECONDS = 30.0
 CARD_CONFIRM_TIMEOUT_SECONDS = 6.0
 CARD_TOOLTIP_RETRY_SECONDS = 1.0
@@ -99,6 +102,18 @@ MAX_BONUS_CLICKS = 3
 # 连续两帧确认余额不足时不点付费按钮，改点「放弃」并继续寻路退房离店；
 # 读不到、读数持续变化，或已发出付费点击后弹窗仍未关闭，仍停止并保留画面。
 PAID_REWARD_COSTS = {"single": 60, "double": 120}
+RUN_MODES = ("full", "first_room_weekly", "four_floor")
+EARLY_EXIT_ESC_LABEL = "速刷目标完成：按Esc提前结算"
+EARLY_EXIT_ESC_RETRY_SECONDS = 2.0
+MAX_EARLY_EXIT_ESC_PRESSES = 3
+EARLY_EXIT_RETRY_SECONDS = 2.0
+MAX_EARLY_QUIT_CLICKS = 3
+MAX_EARLY_CONFIRM_CLICKS = 3
+MAX_EARLY_EXIT_CLICKS = 3
+EARLY_EXIT_TIMEOUT_SECONDS = 30.0
+CHEST_SEARCH_TIMEOUT_SECONDS = 20.0
+CHEST_GET_MAX_PRESSES = 3
+CHEST_INTERACT_COOLDOWN_SECONDS = 1.5
 PAID_REWARD_BALANCE_POLLS = 2
 PAID_REWARD_QUOTE_TIMEOUT_SECONDS = 5.0
 PAID_REWARD_VERIFY_SECONDS = 8.0
@@ -146,7 +161,7 @@ DOOR_MEMORY_SECONDS = 1.5
 # recently seen shop in the same room so the NPC's overhead icon cannot win a
 # template-only battle match during that flicker.
 SHOP_LABEL_MEMORY_SECONDS = 2.0
-# MAA approaches a room objective in short 460 ms forward steps and re-reads
+# Approaching a room objective uses short 460 ms forward steps and re-reads
 # the interaction prompt after every step.  A merchant approach must not use
 # the multi-second battle-door walk: momentum carried the character past the
 # shop prompt and straight into the next room's fight.
@@ -184,6 +199,14 @@ HOURGLASS_WALK_SECONDS = 3.0
 # onto with the same proportional camera gain as a battle door.
 FINAL_TARGET_WALK_SECONDS = 3.0
 FINAL_TARGET_SEARCH_TIMEOUT_SECONDS = 30.0
+# Walking toward the final-room settlement/checkout point can press the
+# character against the doorway.  After two full W holds without the matching
+# interaction prompt, strafe sideways (A and D alternating) to clear the
+# doorframe before steering onto the floating label again.
+FINAL_BLOCKED_WALK_LIMIT = 2
+FINAL_SIDESTEP_SECONDS = 1.0
+FINAL_SIDESTEP_SIDES = ("a", "d")
+MAX_FINAL_SIDESTEPS = 4
 # Distant door labels can fade while a floating 住宿激励 label is still
 # readable.  That label is only a temporary walking waypoint in any room: no F
 # is pressed from it, and a readable battle door always wins.
@@ -225,11 +248,26 @@ DOOR_GAIN_DIRTY_LIMIT = 3
 
 
 @dataclass(frozen=True)
+class HotelRoomDetail:
+    """Confirmed timing and stamina facts for one hotel room progress row."""
+
+    progress: tuple[int, int] | None
+    seconds: float | None = None
+    door_seconds: float | None = None
+    renew_seconds: float | None = None
+    stamina: int | None = None
+
+
+@dataclass(frozen=True)
 class HotelResult:
     ok: bool
     message: str
     rooms: tuple[tuple[int, int], ...] = ()
     actions: int = 0
+    stamina_spent: int = 0
+    next_run_allowed: bool = True
+    room_details: tuple[HotelRoomDetail, ...] = ()
+    unattributed_stamina: int = 0
 
 
 def _same_action(left: HotelAction | None, right: HotelAction | None) -> bool:
@@ -292,6 +330,11 @@ class HotelEngine:
         resume: bool = False,
         reward: str = "decline",
         max_rooms: int = 0,
+        run_mode: str = "full",
+        stamina_budget: int = 0,
+        weekly_free: bool = False,
+        perks: bool = False,
+        ledger=None,
     ):
         if mode not in vision.TIER_MODES:
             raise ValueError("旅馆难度模式无效")
@@ -301,10 +344,18 @@ class HotelEngine:
             raise ValueError("旅馆队伍设置无效")
         if not isinstance(resume, bool):
             raise ValueError("旅馆中途继续设置无效")
-        if reward not in ("double", "single", "decline"):
+        if reward not in REWARD_MODES:
             raise ValueError("旅馆结算奖励设置无效")
         if type(max_rooms) is not int or max_rooms not in QUOTA_MAX_ROOMS:
             raise ValueError("旅馆最大房间数设置无效")
+        if run_mode not in RUN_MODES:
+            raise ValueError("旅馆运行模式设置无效")
+        if type(stamina_budget) is not int or stamina_budget not in VALID_BUDGETS:
+            raise ValueError("旅馆单局精力预算设置无效")
+        if not isinstance(weekly_free, bool):
+            raise ValueError("旅馆每周免费报酬设置无效")
+        if not isinstance(perks, bool):
+            raise ValueError("旅馆会员特权设置无效")
         self.session = session
         self.mode = mode
         self.offset = offset
@@ -312,7 +363,44 @@ class HotelEngine:
         self.team = team
         self.resume = resume
         self.reward = reward
-        self.max_rooms = max_rooms
+        self.run_mode = run_mode
+        self.max_rooms = max_rooms if run_mode == "full" else 0
+        self.stamina_budget = stamina_budget
+        self.weekly_free = weekly_free
+        self.perks = perks
+        self.ledger = ledger
+        self._budget = RewardBudget(reward, stamina_budget)
+        self._lobby = LobbyCleanup(self, weekly=weekly_free, perks=perks)
+        self._charge_record_id: str | None = None
+        self._charge_group: str | None = None
+        self._reward_choice_used: str | None = None
+        self._base_completion_message = ""
+        self._new_run_registered = False
+        self._won_rooms: set[tuple[int, int]] = set()
+        self._won_orphan_victory = False
+        self._room_elite: dict[tuple[int, int], bool] = {}
+        self._early_exit_active = False
+        self._early_room: tuple[int, int] | None = None
+        self._early_started_at = None
+        self._early_esc_at = None
+        self._early_esc_presses = 0
+        self._early_quit_at = None
+        self._early_quit_clicks = 0
+        self._early_confirm_at = None
+        self._early_confirm_clicks = 0
+        self._early_exit_at = None
+        self._early_exit_clicks = 0
+        self._early_exit_clicked = False
+        self._speedrun_wait_room = None
+        self._speedrun_wait_since = None
+        self._mid_chest_room: tuple[int, int] | None = None
+        self._mid_chest_active = False
+        self._mid_chest_clicked = False
+        self._chest_done_rooms: set[tuple[int, int]] = set()
+        self._chest_search_since = None
+        self._chest_presses = 0
+        self._chest_pressed_at = None
+        self._mid_chest_fallback_note: str | None = None
         self._rooms_cleared = 0
         self._quota_orphan_victory = False
         self._quota_exit_active = False
@@ -369,6 +457,9 @@ class HotelEngine:
         self._training_enter_presses = 0
         self.last_progress: tuple[int, int] | None = None
         self.rooms: list[tuple[int, int]] = []
+        self._room_timing_history: list[dict] = []
+        self._room_timing_active: dict | None = None
+        self._timing_unattributed_stamina = 0
         self.actions = 0
         self._pending: HotelAction | None = None
         self._walk_stop_frame = None
@@ -379,6 +470,8 @@ class HotelEngine:
         self._card_page = None
         self._card_select_at = None
         self._card_select_started_at = None
+        self._card_read_started_at = None
+        self._card_pick_unreadable = False
         self._card_confirm_at = None
         self._pending_card_title = None
         self._card_tooltip_at = None
@@ -396,6 +489,8 @@ class HotelEngine:
         self._paid_quote_polls = 0
         self._paid_reward_fallback_note = None
         self._settlement_presses = 0
+        self._final_walks_without_prompt = 0
+        self._final_side_steps = 0
         self._reward_clicks = 0
         self._reward_clicked_at = None
         self._reward_card_clicks = 0
@@ -474,6 +569,100 @@ class HotelEngine:
         except Exception:
             pass
 
+    def _timing_now(self):
+        try:
+            return float(self.clock())
+        except Exception:
+            return None
+
+    def _timing_pause_door(self, now):
+        active = self._room_timing_active
+        if active is not None and active["door_started"] is not None:
+            active["door"] += max(0.0, now - active["door_started"])
+            active["door_started"] = None
+
+    def _timing_pause_renew(self, now):
+        active = self._room_timing_active
+        if active is not None and active["renew_started"] is not None:
+            active["renew"] += max(0.0, now - active["renew_started"])
+            active["renew_started"] = None
+
+    def _timing_start_door(self, now=None):
+        if now is None:
+            now = self._timing_now()
+        active = self._room_timing_active
+        if active is None or now is None:
+            return
+        active["door_seen"] = True
+        if active["door_started"] is None:
+            active["door_started"] = now
+
+    def _timing_start_renew(self, now=None):
+        if now is None:
+            now = self._timing_now()
+        active = self._room_timing_active
+        if active is None or now is None:
+            return
+        active["renew_seen"] = True
+        if active["renew_started"] is None:
+            active["renew_started"] = now
+
+    def _timing_row(self, active, now):
+        if now is None:
+            now = active["started"]
+        door = active["door"]
+        if active["door_started"] is not None:
+            door += max(0.0, now - active["door_started"])
+        renew = active["renew"]
+        if active["renew_started"] is not None:
+            renew += max(0.0, now - active["renew_started"])
+        return HotelRoomDetail(
+            progress=active["progress"],
+            seconds=round(max(0.0, now - active["started"]), 3),
+            door_seconds=round(door, 3) if active["door_seen"] else None,
+            renew_seconds=round(renew, 3) if active["renew_seen"] else None,
+            stamina=active.get("stamina"),
+        )
+
+    def _timing_start_room(self, room):
+        now = self._timing_now()
+        active = self._room_timing_active
+        if active is not None and tuple(active["progress"]) == tuple(room):
+            return
+        if active is not None:
+            self._timing_pause_door(now)
+            self._timing_pause_renew(now)
+            self._room_timing_history.append(self._timing_row(active, now))
+            self._room_timing_active = None
+        if now is None:
+            return
+        self._room_timing_active = {
+            "progress": tuple(room),
+            "started": now,
+            "door_started": None,
+            "door": 0.0,
+            "door_seen": False,
+            "renew_started": None,
+            "renew": 0.0,
+            "renew_seen": False,
+            "stamina": 0,
+        }
+
+    def _timing_details(self):
+        now = self._timing_now()
+        rows = [
+            item if isinstance(item, HotelRoomDetail) else HotelRoomDetail(
+                progress=item["progress"], seconds=item.get("seconds"),
+                door_seconds=item.get("door_seconds"),
+                renew_seconds=item.get("renew_seconds"),
+                stamina=item.get("stamina"),
+            )
+            for item in self._room_timing_history
+        ]
+        if self._room_timing_active is not None:
+            rows.append(self._timing_row(self._room_timing_active, now))
+        return tuple(rows)
+
     def _stop(self, message: str, frame=None) -> HotelResult:
         self._info("旅馆停止", message)
         self._log(message)
@@ -484,7 +673,109 @@ class HotelEngine:
                     save(frame, "stop")
                 except Exception:
                     pass
-        return HotelResult(False, message, tuple(self.rooms), self.actions)
+        return HotelResult(
+            False, message, tuple(self.rooms), self.actions,
+            stamina_spent=self._budget.spent,
+            room_details=self._timing_details(),
+            unattributed_stamina=self._timing_unattributed_stamina,
+        )
+
+    # ---- pending-charge ledger -------------------------------------------
+    def _ledger_blocked(self, group: str) -> bool:
+        if self.ledger is None:
+            return False
+        try:
+            return bool(self.ledger.blocked_for(group))
+        except Exception:
+            return True
+
+    def _ledger_prepare(
+        self, group: str, kind: str, detail: dict, expected: dict | None = None,
+    ) -> tuple[str | None, str | None]:
+        if self.ledger is None:
+            return None, None
+        try:
+            if self.ledger.blocked_for(group):
+                return None, (
+                    f"旅馆扣费守卫：{group} 存在待核记录或待核记录文件损坏，"
+                    "未发送点击，请先手动核对。"
+                )
+            record = self.ledger.begin(
+                kind,
+                task=str(getattr(self.task, "name", "") or ""),
+                detail=detail,
+                expected=expected or {},
+                group=group,
+            )
+            record_id = record.get("id") if isinstance(record, dict) else None
+            if not record_id or not self.ledger.mark_dispatched(record_id):
+                return None, (
+                    "旅馆扣费守卫：无法把待核记录标记为已发送，未发送点击，"
+                    "请检查待核记录文件。"
+                )
+            return record_id, None
+        except Exception as exc:
+            return None, (
+                f"旅馆扣费守卫：无法登记或保存待核记录（{type(exc).__name__}），"
+                "未发送点击，请检查待核记录文件。"
+            )
+
+    def _ledger_settle(self, record_id: str | None) -> tuple[bool, str | None]:
+        if not record_id or self.ledger is None:
+            return True, None
+        try:
+            if not self.ledger.settle(record_id):
+                return False, (
+                    "旅馆扣费守卫：待核记录不存在或无法核销，请手动核对待核记录。"
+                )
+            return True, None
+        except Exception as exc:
+            return False, (
+                f"旅馆扣费守卫：保存核销结果失败（{type(exc).__name__}），"
+                "请手动核对待核记录。"
+            )
+
+    def _startup_ledger_error(self) -> str | None:
+        groups = []
+        if self.run_mode == "full" and self.reward != "decline":
+            groups.append("hotel_reward")
+        if self.weekly_free:
+            groups.append("hotel_weekly")
+        if self.perks:
+            groups.append("hotel_perk")
+        for group in groups:
+            if self._ledger_blocked(group):
+                return (
+                    f"旅馆启动前发现 {group} 有待核验记录或待核记录文件损坏，"
+                    "未操作游戏，请先核对后再运行。"
+                )
+        return None
+
+    def _reset_early_exit_state(self):
+        self._early_exit_active = False
+        self._early_room = None
+        self._early_started_at = None
+        self._early_esc_at = None
+        self._early_esc_presses = 0
+        self._early_quit_at = None
+        self._early_quit_clicks = 0
+        self._early_confirm_at = None
+        self._early_confirm_clicks = 0
+        self._early_exit_at = None
+        self._early_exit_clicks = 0
+        self._early_exit_clicked = False
+        self._speedrun_wait_room = None
+        self._speedrun_wait_since = None
+
+    def _reset_mid_chest_state(self):
+        self._mid_chest_room = None
+        self._mid_chest_active = False
+        self._mid_chest_clicked = False
+        self._chest_done_rooms.clear()
+        self._chest_search_since = None
+        self._chest_presses = 0
+        self._chest_pressed_at = None
+        self._mid_chest_fallback_note = None
 
     def _reset_abort_state(self):
         """Clear H3 abort/客房寻珍 whitelist-chain state."""
@@ -569,6 +860,13 @@ class HotelEngine:
         if self._card_policy is not None:
             self._card_policy.reset_stay()
         self._reset_abort_state()
+        self._won_rooms.clear()
+        self._won_orphan_victory = False
+        self._room_elite.clear()
+        self._new_run_registered = False
+        self._reset_early_exit_state()
+        self._reset_mid_chest_state()
+        self._reward_choice_used = None
 
     def _abort_complete_message(self) -> str:
         pages = []
@@ -750,6 +1048,7 @@ class HotelEngine:
         self, room: tuple[int, int], label: str, now: float,
     ) -> HotelAction:
         """Blind turn-sweep; recover the run when it finds nothing for too long."""
+        self._timing_start_door(now)
         if self._search_since is None or self._search_room != room:
             self._search_since = now
             self._search_room = room
@@ -771,6 +1070,7 @@ class HotelEngine:
         self._search_recoveries += 1
         self._recovery_active = True
         self._recovery_started_at = now
+        self._timing_start_renew(now)
         self._recovery_reason = reason
         self._recovery_esc_at = None
         self._recovery_esc_presses = 0
@@ -847,6 +1147,7 @@ class HotelEngine:
         return None
 
     def _finish_recovery(self, now: float, room: tuple[int, int]):
+        self._timing_pause_renew(now)
         self._recovery_active = False
         self._recovery_started_at = None
         self._recovery_reason = ""
@@ -868,6 +1169,8 @@ class HotelEngine:
             # 必须保留领奖/退房阶段，避免重新寻找已经消失的「住宿激励」。
             self._final_cleared_room = final_cleared_room
             self._final_stage = final_stage
+            self._final_walks_without_prompt = 0
+            self._final_side_steps = 0
         if self._shop_visited_room == room:
             # 重新进入同一房间后给它一个新的战斗门搜索窗口；商店仍记为
             # 已离开，避免再次走进商店形成循环。
@@ -878,6 +1181,11 @@ class HotelEngine:
         )
 
     def _begin_retry(self, outcome) -> HotelResult | None:
+        if self.run_mode != "full":
+            return self._stop(
+                "速刷模式战斗失败，已停止并保留当前画面（不自动重试、不重新登记）。",
+                outcome.frame,
+            )
         if self._combat_retries >= MAX_COMBAT_RETRIES:
             return self._stop(
                 f"旅馆战斗失败后已自动重试 {MAX_COMBAT_RETRIES} 次仍未通过，"
@@ -1055,7 +1363,10 @@ class HotelEngine:
             return False
         if not room_prompt(view, room):
             return False
-        if self._room_start(view) or vision.room_start_hint(view):
+        hint = vision.room_start_hint(view)
+        if self._room_start(view) or (
+            "开启战斗" in hint and "选择一扇门" not in hint
+        ):
             return False
         return True
 
@@ -1142,7 +1453,363 @@ class HotelEngine:
             f"已通过暂停菜单「保留进度」保存进度并退出对局（当前停留 {progress}）。"
         )
 
+    # ---- completion / speedrun / mid-run chest ---------------------------
+    def _begin_lobby_cleanup(self, message: str) -> None:
+        self._base_completion_message = message
+        saved_rooms = list(self.rooms)
+        self._reset_run_state()
+        self.rooms = saved_rooms
+        self._exit_clicked_at = None
+        self._early_exit_clicked = False
+        self._home_frames = 0
+        self._known_wait = False
+        self._lobby.start(self.clock())
+        self._log("本轮完成，开始处理每周报酬/会员特权大厅收尾")
+        self.session.sleep(ACTION_POLL_SECONDS)
+
+    def _finish_result(self, message: str, *, next_run_allowed: bool = True) -> HotelResult:
+        self._info("旅馆完成", message)
+        self._log(message)
+        return HotelResult(
+            True, message, tuple(self.rooms), self.actions,
+            stamina_spent=self._budget.spent,
+            next_run_allowed=next_run_allowed,
+            room_details=self._timing_details(),
+            unattributed_stamina=self._timing_unattributed_stamina,
+        )
+
+    def _completion_message(self) -> str:
+        progress = (
+            f"{self.last_progress[0]}/{self.last_progress[1]}"
+            if self.last_progress else "未知"
+        )
+        spent = self._budget.spent
+        if self.reward == "decline":
+            return f"已完成希尔伯特旅馆免费流程并退出（本轮 {progress}）。"
+        if self._paid_reward_fallback_note is not None:
+            if spent:
+                return (
+                    f"已完成希尔伯特旅馆流程并退出（本轮 {progress}，"
+                    f"{self._paid_reward_fallback_note}，最终奖励已放弃，"
+                    f"本轮已消耗精力 {spent}）。"
+                )
+            return (
+                f"已完成希尔伯特旅馆流程并退出（本轮 {progress}，"
+                f"{self._paid_reward_fallback_note}，已改为放弃并离店，"
+                "未消耗精力）。"
+            )
+        choice = self._reward_choice_used
+        if choice not in ("single", "double"):
+            choice = self.reward if self.reward in ("single", "double") else "single"
+        reward_name = "单倍" if choice == "single" else "双倍"
+        spent_part = f"，本轮消耗精力 {spent}" if spent else ""
+        return (
+            f"已完成希尔伯特旅馆流程并退出（本轮 {progress}，"
+            f"结算奖励：{reward_name}领取{spent_part}）。"
+        )
+
+    def _early_completion_message(self) -> str:
+        room = self._early_room or self.last_progress
+        progress = f"{room[0]}/{room[1]}" if room else "未知"
+        mode_name = (
+            "四层速刷" if self.run_mode == "four_floor" else "首房周常"
+        )
+        return (
+            f"速刷完成（{mode_name}）：本轮 {progress}，已通过暂停菜单退出战斗、"
+            "确认退出并退出住宿中止结算页。"
+        )
+
+    def _finish_mid_chest(self, now: float) -> None:
+        room = self._mid_chest_room
+        if room is not None:
+            self._chest_done_rooms.add(room)
+        note = self._paid_reward_fallback_note
+        if note:
+            self._log(f"房间 {room} 住宿激励已放弃：{note}")
+        self._mid_chest_active = False
+        self._mid_chest_room = None
+        self._mid_chest_clicked = False
+        self._final_cleared_room = None
+        self._final_stage = None
+        self._prompt_missing_since = None
+        self._settlement_search_since = None
+        self._settlement_pressed_at = None
+        self._settlement_presses = 0
+        self._door_x = None
+        self._door_seen_at = None
+        self._door_turn_sample = None
+        self._door_turn_sample_source = None
+        self._bonus_waypoint_x = None
+        self._bonus_waypoint_seen_at = None
+        self._chest_search_since = None
+        self._chest_presses = 0
+        self._chest_pressed_at = None
+        self._bonus_clicks = 0
+        self._bonus_clicked_at = None
+        self._paid_quote_started_at = None
+        self._paid_quote_value = None
+        self._paid_quote_polls = 0
+        self._paid_reward_fallback_note = None
+        self._reward_choice_used = None
+
+    def _mid_chest_safe(self, view: FrameView, frame) -> bool:
+        if view.text(vision.ROOM_TITLE, scale=view.text_scale) in vision._CARD_TITLES:
+            return False
+        if self._card_page is not None or self._pending_card_title is not None:
+            return False
+        if vision.battle_result(view) is not None:
+            return False
+        if find_combat_hud(frame) is not None:
+            return False
+        if self._room_start(view):
+            return False
+        return True
+
+    def _begin_mid_chest(self, room: tuple[int, int]) -> None:
+        self._mid_chest_active = True
+        self._mid_chest_room = room
+        self._mid_chest_clicked = False
+        self._final_cleared_room = room
+        self._set_final_stage("reward")
+        self._chest_search_since = None
+        self._chest_presses = 0
+        self._chest_pressed_at = None
+        self._log(
+            f"房间 {room[0]}/{room[1]} 战斗胜利：开始寻找「住宿激励」宝箱，"
+            f"本轮预算剩余 {self._budget.remaining if not self._budget.unlimited else '不限'}"
+        )
+
+    def _mid_chest_step(
+        self, view: FrameView, frame, now: float, room: tuple[int, int],
+    ) -> tuple[HotelAction | None, bool]:
+        if not self._mid_chest_active or self._mid_chest_room != room:
+            return None, False
+        if self._mid_chest_clicked or not self._mid_chest_safe(view, frame):
+            return None, True
+        prompt = vision.chest_interact_action(view)
+        if prompt is not None:
+            if self._chest_presses >= CHEST_GET_MAX_PRESSES:
+                return HotelAction(
+                    "stop",
+                    f"5/12 住宿激励宝箱已按 F {CHEST_GET_MAX_PRESSES} 次仍未打开弹窗，"
+                    "已停止并保留当前画面。",
+                ), False
+            if (
+                self._chest_pressed_at is None
+                or now - self._chest_pressed_at >= CHEST_INTERACT_COOLDOWN_SECONDS
+            ):
+                self._chest_search_since = None
+                return prompt, False
+            return None, True
+        target = vision.final_room_target(view, "reward")
+        if target is not None:
+            self._settlement_search_since = None
+            self._chest_search_since = None
+            x = target[0]
+            self._learn_door_gain(x, now)
+            self._door_x = x
+            self._door_seen_at = now
+            return self._final_target_action(x, "reward"), False
+        recent = (
+            self._door_x is not None
+            and self._door_seen_at is not None
+            and now - self._door_seen_at <= DOOR_MEMORY_SECONDS
+        )
+        if recent:
+            self._chest_search_since = None
+            if self._door_turn_sample is None:
+                return self._final_target_action(self._door_x, "reward"), False
+            return None, True
+        if self._chest_search_since is None:
+            self._chest_search_since = now
+        if now - self._chest_search_since >= CHEST_SEARCH_TIMEOUT_SECONDS:
+            self._log(
+                f"房间 {room[0]}/{room[1]} 在 {CHEST_SEARCH_TIMEOUT_SECONDS:g} 秒内"
+                "未找到住宿激励宝箱，跳过并继续前进"
+            )
+            self._finish_mid_chest(now)
+            return None, False
+        return HotelAction(
+            "turn", "寻找住宿激励宝箱", key=SEEK_TURN,
+        ), False
+
+    def _speedrun_step(
+        self, view: FrameView, frame, now: float, room: tuple[int, int],
+    ) -> tuple[HotelAction | None, bool]:
+        if self.run_mode == "full" or not self._new_run_registered:
+            return None, False
+        if self.run_mode == "four_floor":
+            if room[1] != 12:
+                return HotelAction(
+                    "stop",
+                    f"四层速刷仅适用于 12 间路线，当前为 {room[0]}/{room[1]}，"
+                    "已停止并保留当前画面。",
+                ), False
+            if room[0] > 5:
+                return HotelAction(
+                    "stop",
+                    f"四层速刷已超过目标房间 5/12（当前 {room[0]}/{room[1]}），"
+                    "已停止并保留当前画面。",
+                ), False
+            target = (5, 12)
+        else:
+            target = (1, room[1])
+        if room != target or room not in self._won_rooms:
+            return None, False
+        if not self._quota_safe(view, frame, room):
+            if self._speedrun_wait_room != room or self._speedrun_wait_since is None:
+                self._speedrun_wait_room = room
+                self._speedrun_wait_since = now
+            if now - self._speedrun_wait_since >= QUOTA_SAFE_TIMEOUT_SECONDS:
+                return HotelAction(
+                    "stop",
+                    f"速刷目标房间 {room[0]}/{room[1]} 战斗已结束，但 "
+                    f"{QUOTA_SAFE_TIMEOUT_SECONDS:g} 秒内未确认选卡完成、脱战且"
+                    "选门提示稳定的安全状态，已停止并保留当前画面。",
+                ), False
+            return None, True
+        self._speedrun_wait_room = None
+        self._speedrun_wait_since = None
+        return self._begin_early_exit(now, room), False
+
+    def _begin_early_exit(self, now: float, room: tuple[int, int]) -> HotelAction:
+        self._early_exit_active = True
+        self._early_room = room
+        self._early_started_at = now
+        self._early_esc_at = None
+        self._early_esc_presses = 0
+        self._early_quit_at = None
+        self._early_quit_clicks = 0
+        self._early_confirm_at = None
+        self._early_confirm_clicks = 0
+        self._early_exit_at = None
+        self._early_exit_clicks = 0
+        self._early_exit_clicked = False
+        mode_name = "四层速刷" if self.run_mode == "four_floor" else "首房周常"
+        self._log(
+            f"{mode_name}：目标房间 {room[0]}/{room[1]} 战斗胜利、选卡完成并确认"
+            "选门提示，按 Esc 提前结算"
+        )
+        return HotelAction("press", EARLY_EXIT_ESC_LABEL, key="esc")
+
+    def _early_exit_step(self, view: FrameView, frame, now: float) -> HotelAction | None:
+        quit_action = vision.pause_quit_action(view)
+        if quit_action is not None:
+            if self._early_quit_clicks >= MAX_EARLY_QUIT_CLICKS:
+                return HotelAction(
+                    "stop",
+                    "速刷提前结算：点击暂停菜单「退出战斗」后页面未切换，"
+                    "已停止并保留当前画面。",
+                )
+            if (
+                self._early_quit_at is None
+                or now - self._early_quit_at >= EARLY_EXIT_RETRY_SECONDS
+            ):
+                return quit_action
+            return None
+        confirm = vision.early_settle_confirm_action(view)
+        if confirm is not None:
+            if self._early_confirm_clicks >= MAX_EARLY_CONFIRM_CLICKS:
+                return HotelAction(
+                    "stop",
+                    "速刷提前结算：点击退出战斗确认按钮后页面未切换，"
+                    "已停止并保留当前画面。",
+                )
+            if (
+                self._early_confirm_at is None
+                or now - self._early_confirm_at >= EARLY_EXIT_RETRY_SECONDS
+            ):
+                return confirm
+            return None
+        summary = vision.early_settlement_exit_action(view)
+        if summary is not None:
+            if self._early_exit_clicks >= MAX_EARLY_EXIT_CLICKS:
+                return HotelAction(
+                    "stop",
+                    "速刷提前结算：点击「住宿中止」结算页「退出」后页面未关闭，"
+                    "已停止并保留当前画面（未点击重新挑战）。",
+                )
+            if (
+                self._early_exit_at is None
+                or now - self._early_exit_at >= EARLY_EXIT_RETRY_SECONDS
+            ):
+                return summary
+            return None
+        if vision.returned_home(view):
+            return None
+        if (
+            self._early_quit_clicks == 0
+            and self._early_confirm_clicks == 0
+            and self._early_exit_clicks == 0
+            and (
+                self._early_esc_at is None
+                or (
+                    now - self._early_esc_at >= EARLY_EXIT_ESC_RETRY_SECONDS
+                    and self._early_esc_presses < MAX_EARLY_EXIT_ESC_PRESSES
+                )
+            )
+        ):
+            return HotelAction("press", EARLY_EXIT_ESC_LABEL, key="esc")
+        if (
+            self._early_started_at is not None
+            and now - self._early_started_at >= EARLY_EXIT_TIMEOUT_SECONDS
+        ):
+            return HotelAction(
+                "stop",
+                "速刷提前结算：等待暂停菜单「退出战斗」、退出确认或"
+                "「住宿中止」结算页超时，已停止并保留当前画面。",
+            )
+        return None
+
     # ---- input -----------------------------------------------------------
+    def _before_click(self, action: HotelAction) -> str | None:
+        now = self.clock()
+        if self._lobby.handles(action):
+            return self._lobby.before_execute(action, now)
+        if action.label.startswith("住宿激励：") and "领取" in action.label and "放弃" not in action.label:
+            choice = (
+                "double" if "双倍领取" in action.label
+                else "single" if "单倍领取" in action.label
+                else None
+            )
+            if choice in PAID_REWARD_COSTS:
+                cost = PAID_REWARD_COSTS[choice]
+                if (
+                    self._budget.limit
+                    and self._budget.spent + cost > self._budget.limit
+                ):
+                    return (
+                        f"住宿激励：本轮剩余精力预算不足（剩余 "
+                        f"{self._budget.remaining}，需要 {cost}），未发送点击。"
+                    )
+                record_id, error = self._ledger_prepare(
+                    "hotel_reward", "hotel_lodging_reward",
+                    {
+                        "room": list(self.last_progress) if self.last_progress else None,
+                        "choice": choice,
+                        "cost": cost,
+                        "budget": self.stamina_budget,
+                        "spent_before": self._budget.spent,
+                    },
+                    expected={"choice": choice, "cost": cost},
+                )
+                if error:
+                    return error
+                self._charge_record_id = record_id
+                self._charge_group = "hotel_reward"
+                try:
+                    self._budget.record(cost)
+                except ValueError as exc:
+                    return f"住宿激励：无法记录本轮精力预算（{exc}），已停止。"
+                if self._room_timing_active is not None:
+                    self._room_timing_active["stamina"] = int(
+                        self._room_timing_active.get("stamina") or 0
+                    ) + cost
+                else:
+                    self._timing_unattributed_stamina += cost
+                self._reward_choice_used = choice
+        return None
+
     def _execute(self, action: HotelAction) -> HotelResult | None:
         """Perform a confirmed action.  Returns a result only when stopping."""
         kind = action.kind
@@ -1181,6 +1848,7 @@ class HotelEngine:
             self._reshape_pressed_at = None
             self._reshape_presses = 0
         if kind in ("battle", "combat"):
+            self._timing_pause_door(self.clock())
             self._reset_approach()
             if kind == "battle":
                 if not action.key:
@@ -1192,13 +1860,16 @@ class HotelEngine:
         elif kind == "click":
             if action.point is None:
                 return self._stop("旅馆点击目标缺失，已停止")
+            click_error = self._before_click(action)
+            if click_error:
+                return self._stop(click_error)
             self.session.click(*action.point)
         elif kind == "press":
             if not action.key:
                 return self._stop("旅馆按键目标缺失，已停止")
             self.session.press(action.key)
         elif kind == "shop":
-            # _perform_shop already sent the complete MAA purchase sequence.
+            # _perform_shop already sent the complete purchase sequence.
             pass
         elif kind == "turn":
             if not action.key:
@@ -1280,6 +1951,11 @@ class HotelEngine:
                 self._bonus_clicked_at = now
                 self._bonus_clicks += 1
                 if (
+                    self._mid_chest_active
+                    and self._mid_chest_room == self.last_progress
+                ):
+                    self._mid_chest_clicked = True
+                elif (
                     self._final_cleared_room is not None
                     and self._final_cleared_room == self.last_progress
                 ):
@@ -1304,6 +1980,16 @@ class HotelEngine:
             elif action.label.startswith("结算页：退出"):
                 self._exit_clicked_at = now
                 self._exit_clicks += 1
+            elif action.label in ("暂停菜单：退出战斗", "暂停菜单：退出旅馆"):
+                self._early_quit_at = now
+                self._early_quit_clicks += 1
+            elif action.label == vision.EARLY_CONFIRM_LABEL:
+                self._early_confirm_at = now
+                self._early_confirm_clicks += 1
+            elif action.label == vision.EARLY_SETTLEMENT_EXIT_LABEL:
+                self._early_exit_at = now
+                self._early_exit_clicks += 1
+                self._early_exit_clicked = True
             elif action.label == "暂停菜单：保留进度":
                 self._keep_progress_at = now
                 self._keep_progress_clicks += 1
@@ -1315,6 +2001,7 @@ class HotelEngine:
             elif action.label == "续订客房":
                 self._rebook_at = now
                 self._rebook_clicks += 1
+                self._timing_start_renew(now)
             elif action.label == "终止并结算":
                 # 只点一次：结算过程可能仍有过渡帧，重复点击可能误触其它按钮。
                 self._abandon_clicked_at = now
@@ -1346,6 +2033,9 @@ class HotelEngine:
             ):
                 self._settlement_pressed_at = now
                 self._settlement_presses += 1
+            elif action.label == vision.CHEST_INTERACT_LABEL:
+                self._chest_pressed_at = now
+                self._chest_presses += 1
             elif action.label == "打开待办事项":
 
                 self._training_panel_at = now
@@ -1359,6 +2049,9 @@ class HotelEngine:
             elif action.label == QUOTA_ESC_LABEL:
                 self._quota_esc_at = now
                 self._quota_esc_presses += 1
+            elif action.label == EARLY_EXIT_ESC_LABEL:
+                self._early_esc_at = now
+                self._early_esc_presses += 1
         if kind == "shop" or (
             kind == "press" and action.label == vision.SHOP_EXIT_LABEL
         ):
@@ -1366,6 +2059,8 @@ class HotelEngine:
             self._shop_exits += 1
             self._shop_visited_room = self.last_progress
             self._shop_visited_at = now
+        if self._lobby.handles(action):
+            self._lobby.after_execute(action, now)
         self._pending_card_title = None
         # Searching for a door must not consume the action budget: rooms may
         # need more than a few full-width sweeps before a door label is seen.
@@ -1387,10 +2082,9 @@ class HotelEngine:
         return None
 
     def _perform_shop(self):
-        """Port MAA handleShopModal (runner.go:310-335), including its error path.
+        """Run the shop-open modal purchase sequence, including its error path.
 
-        The entry frame is the shop-open capture used by MAA SelectCardAction to
-        detect the carry.  Courtesy slots are selected and bought in order with
+        The entry frame is the shop-open capture used to detect the carry.  Courtesy slots are selected and bought in order with
         no other condition.  Each catalyst is selected, then a new frame is
         captured and its description scored; only score >= 32 is bought.  A
         capture failure skips the remaining catalysts and still sends Esc.
@@ -1438,6 +2132,10 @@ class HotelEngine:
         self._log("开始旅馆简化战斗")
         outcome = combat.run()
         if outcome.ok:
+            if self.last_progress is not None:
+                self._won_rooms.add(self.last_progress)
+            else:
+                self._won_orphan_victory = True
             if self.max_rooms > 0:
                 self._rooms_cleared += 1
                 if self.last_progress is None:
@@ -1454,6 +2152,14 @@ class HotelEngine:
                 self._final_cleared_room = self.last_progress
                 self._set_final_stage("reward")
                 self._log("首领已击败，开始寻找「住宿激励」结算点")
+            elif (
+                self.run_mode == "full"
+                and self.last_progress == (5, 12)
+                and self.reward != "decline"
+                and self._budget.allows_claim()
+                and self.last_progress not in self._chest_done_rooms
+            ):
+                self._begin_mid_chest(self.last_progress)
             elif self._quota_blocks_combat():
                 self._log(
                     f"已达最大房间数 {self.max_rooms} 间（本轮已清 "
@@ -1480,10 +2186,13 @@ class HotelEngine:
         self, seconds: float, *, final: bool = False, bonus: bool = False,
         hourglass: bool = False,
         back: bool = False, back_side: str | None = None, bypass: bool = False,
+        strafe: str | None = None,
     ):
-        """Hold W (optionally with D), S, or S plus a strafe key while polling frames."""
+        """Hold W (optionally with D), S, a strafe key, or A/D alone while polling frames."""
         session = self.session
-        if back:
+        if strafe in FINAL_SIDESTEP_SIDES:
+            keys = [strafe]
+        elif back:
             side = back_side if back_side in APPROACH_BACK_SIDES else None
             keys = ["s", side] if side is not None else ["s"]
         else:
@@ -1537,9 +2246,12 @@ class HotelEngine:
                     and self._final_cleared_room is not None
                     and self._final_cleared_room == self.last_progress
                 ):
-                    prompt = vision.settlement_action(
-                        view, self._final_stage or "reward",
-                    )
+                    if self._mid_chest_active:
+                        prompt = vision.chest_interact_action(view)
+                    else:
+                        prompt = vision.settlement_action(
+                            view, self._final_stage or "reward",
+                        )
                     if prompt is not None:
                         self._walk_stop_frame = frame
                         return ("settlement", prompt)
@@ -1725,6 +2437,7 @@ class HotelEngine:
         self, *, final: bool = False, bonus: bool = False,
         hourglass: bool = False,
         back: bool = False, back_key: str | None = None, bypass: bool = False,
+        strafe: str | None = None,
     ) -> HotelResult | None:
         if hourglass:
             return self._perform_hourglass_walk()
@@ -1732,29 +2445,40 @@ class HotelEngine:
             return self._perform_supply_bypass()
         if back:
             return self._perform_back_walk(back_key)
+        strafe = strafe if strafe in FINAL_SIDESTEP_SIDES else None
         if not final and not bonus and self._approach_started_at is None:
             self._approach_started_at = self.clock()
             self._approach_room = self.last_progress
+            self._timing_start_door(self._approach_started_at)
         if not final and not bonus and self._approach_walk_blind:
             self._approach_blind_walks += 1
             self._approach_walk_blind = False
+        if strafe is not None:
+            self._final_walks_without_prompt = 0
+            self._final_side_steps += 1
         self.actions += 1
         self._pending = None
         self._walk_stop_frame = None
+        side_name = "左" if strafe == "a" else "右"
         phase = (
-            "靠近最终房交互点" if final
+            f"最终房卡门：向{side_name}平移纠正路线" if strafe
+            else "靠近最终房交互点" if final
             else "靠近住宿激励路标" if bonus
             else "靠近补给商店" if self._approach_supply
             else "靠近战斗门"
         )
         self._info("旅馆阶段", phase)
         self._log(
-            "按住前进前往最终房交互点并监听中央交互提示"
+            f"最终房卡门：按住 {strafe.upper()} 向{side_name}平移纠正路线"
+            if strafe
+            else "按住前进前往最终房交互点并监听中央交互提示"
             if final
             else "按住前进前往住宿激励临时路标，发现门牌后切换"
             if bonus else "按住前进并监听新帧"
         )
-        if final:
+        if strafe is not None:
+            seconds = FINAL_SIDESTEP_SECONDS
+        elif final:
             seconds = FINAL_TARGET_WALK_SECONDS
         elif bonus:
             seconds = BONUS_WAYPOINT_WALK_SECONDS
@@ -1765,8 +2489,10 @@ class HotelEngine:
                 else ROOM_WALK_SECONDS
             )
         outcome = self._hold_walk(
-            seconds, final=final, bonus=bonus,
+            seconds, final=final, bonus=bonus, strafe=strafe,
         )
+        if final and strafe is None:
+            self._final_walks_without_prompt += 1
         if outcome is not None:
             kind, value = outcome
             if kind == "stop":
@@ -1775,6 +2501,8 @@ class HotelEngine:
                 self.session.sleep(ACTION_POLL_SECONDS)
                 return None
             if kind == "settlement":
+                self._final_walks_without_prompt = 0
+                self._final_side_steps = 0
                 return self._press_settlement_from_walk(value)
             if kind == "shop_prompt":
                 return self._press_shop_entry_from_walk(value)
@@ -1788,6 +2516,26 @@ class HotelEngine:
     ) -> HotelResult | None:
         """Press F immediately after spotting a final-room prompt mid-walk."""
         stage = self._final_stage or "reward"
+        if self._mid_chest_active:
+            if self._chest_presses >= CHEST_GET_MAX_PRESSES:
+                return self._stop(
+                    f"5/12 住宿激励宝箱已按 F {CHEST_GET_MAX_PRESSES} 次仍未打开弹窗，"
+                    "已停止并保留当前画面。",
+                    self._walk_stop_frame,
+                )
+            now = self.clock()
+            if (
+                self._chest_pressed_at is not None
+                and now - self._chest_pressed_at < CHEST_INTERACT_COOLDOWN_SECONDS
+            ):
+                self._known_wait = True
+                self.session.sleep(ACTION_POLL_SECONDS)
+                return None
+            self._log(
+                "奔跑途中识别到「5/12 住宿激励宝箱」F 交互提示，"
+                "立即松开前进并按 F"
+            )
+            return self._execute(action)
         if self._settlement_presses >= MAX_SETTLEMENT_PRESSES:
             return self._stop(
                 self._final_press_failure_message(stage),
@@ -1833,6 +2581,7 @@ class HotelEngine:
         self.actions += 1
         self._pending = None
         self._walk_stop_frame = None
+        self._timing_start_door(self._timing_now())
         self._info("旅馆阶段", "斜向后撤寻找战斗门图标")
         self._log(f"按住 S+{side.upper()} 斜向后撤寻找战斗门图标")
         outcome = self._hold_walk(
@@ -1860,6 +2609,8 @@ class HotelEngine:
         self._settlement_search_since = None
         self._settlement_pressed_at = None
         self._settlement_presses = 0
+        self._final_walks_without_prompt = 0
+        self._final_side_steps = 0
         self._door_x = None
         self._door_seen_at = None
         self._door_turn_sample = None
@@ -1924,6 +2675,9 @@ class HotelEngine:
             # during a post-victory transition.
             self._register_clicked_at = None
             self._register_clicks = 0
+        if self._won_orphan_victory:
+            self._won_rooms.add(room)
+            self._won_orphan_victory = False
         if self.max_rooms > 0:
             if self._quota_orphan_victory:
                 # The fight won before the HUD was readable belongs to this room.
@@ -1937,6 +2691,7 @@ class HotelEngine:
         self.last_progress = room
         if not self.rooms or self.rooms[-1] != room:
             self.rooms.append(room)
+        self._timing_start_room(room)
         self._info("旅馆房间", f"{room[0]}/{room[1]}")
         self._log(f"已确认房间 {room[0]}/{room[1]}")
         return True
@@ -1971,6 +2726,8 @@ class HotelEngine:
         self._card_page = None
         self._card_select_at = None
         self._card_select_started_at = None
+        self._card_read_started_at = None
+        self._card_pick_unreadable = False
         self._card_confirm_at = None
         self._pending_card_title = None
         self._card_tooltip_at = None
@@ -2016,20 +2773,27 @@ class HotelEngine:
 
         stage = CARD_STAGE_BY_TITLE.get(title)
         policy = self._card_policy_or_none()
+        self._card_pick_unreadable = False
         if stage is None or policy is None:
             return None
         note = None
         choice = None
+        retry_wait = False
         try:
             offers = offers_for_view(stage, view, policy.data)
-            choice = policy.choose(stage, offers)
             if offers is None:
+                self._card_pick_unreadable = True
+                if self._card_read_started_at is None:
+                    self._card_read_started_at = now
+                retry_wait = now - self._card_read_started_at < CARD_READ_GRACE_SECONDS
                 note = f"{title}：三张牌的名称/等级/徽章未全部可靠识别，沿用中间卡，不记录词条"
-            elif choice is None:
-                note = f"{title}：三张牌均未达到正分阈值，沿用中间卡，不记录词条"
+            else:
+                choice = policy.choose(stage, offers)
+                if choice is None:
+                    note = f"{title}：三张牌均未达到正分阈值，沿用中间卡，不记录词条"
         except Exception as exc:
             note = f"{title}：自动评分异常，沿用中间卡：{type(exc).__name__}: {exc}"
-        if note is not None and note != self._card_policy_last_note:
+        if note is not None and not retry_wait and note != self._card_policy_last_note:
             self._log(note)
             self._card_policy_last_note = note
         if choice is None:
@@ -2070,6 +2834,8 @@ class HotelEngine:
             self._card_page = title
             self._card_select_at = None
             self._card_select_started_at = None
+            self._card_read_started_at = None
+            self._card_pick_unreadable = False
             self._card_confirm_at = None
             self._card_tooltip_at = None
             self._card_tooltip_clicks = 0
@@ -2093,6 +2859,8 @@ class HotelEngine:
                 self._card_confirm_at = None
                 self._card_select_at = None
                 self._card_select_started_at = None
+                self._card_read_started_at = None
+                self._card_pick_unreadable = False
                 self._card_tooltip_at = None
                 self._card_tooltip_clicks = 0
                 # 同一个标题可能连续出现（一张天赋给多次选牌）。确认键
@@ -2112,7 +2880,16 @@ class HotelEngine:
                     return None
             self._pending_card_title = title
             pick = self._card_pick_action(title, view, now)
-            return pick if pick is not None else action
+            if pick is not None:
+                return pick
+            if (self._card_pick_unreadable
+                    and self._card_read_started_at is not None
+                    and now - self._card_read_started_at < CARD_READ_GRACE_SECONDS):
+                # 选卡页刚入场时卡牌仍在滑入/淡入，先等画面稳定再读；
+                # 不在第一两帧读不全时立刻退回中间键。
+                self._known_wait = True
+                return None
+            return action
         if self._card_confirm_at is not None:
             if now - self._card_confirm_at >= CARD_CONFIRM_TIMEOUT_SECONDS:
                 return HotelAction(
@@ -2344,6 +3121,49 @@ class HotelEngine:
         self._approach_walk_blind = False
         now = self.clock()
 
+        if self._lobby.active:
+            step = self._lobby.propose(view, frame, now)
+            if step.status == "action" and step.action is not None:
+                return step.action
+            if step.status == "wait":
+                self._known_wait = True
+                return None
+            if step.status == "done":
+                return HotelAction(
+                    "cleanup_done", step.message or self._lobby.summary(),
+                )
+            if step.status == "stop" and step.action is not None:
+                return step.action
+        if self._early_exit_active:
+            early = self._early_exit_step(view, frame, now)
+            if early is not None:
+                return early
+            self._known_wait = True
+            return None
+        if (
+            self.run_mode != "full"
+            and not self._new_run_registered
+            and not self._lobby.active
+        ):
+            if find_combat_hud(view.frame) is not None:
+                return HotelAction(
+                    "stop",
+                    "速刷模式检测到进行中的战斗，未接管已有存档，已停止并保留当前画面。",
+                )
+            existing_room = room_evidence(view, include_tier=False)[0]
+            if existing_room is not None:
+                return HotelAction(
+                    "stop",
+                    f"速刷模式检测到已有对局存档（当前 {existing_room[0]}/{existing_room[1]}），"
+                    "未接管或续订，已停止并保留当前画面。",
+                )
+            if vision.existing_save(view):
+                return HotelAction(
+                    "stop",
+                    "速刷模式检测到已有存档按钮（终止并结算/续订客房），"
+                    "已停止并保留当前画面。",
+                )
+
         # H3 中止/客房寻珍收尾链优先于失败重试与寻路恢复；处理完成回到
         # 可继续状态后再交回原有重试/配额/恢复流程。
         abort_action = self._abort_recovery_action(view, frame, now)
@@ -2403,7 +3223,7 @@ class HotelEngine:
                 return shop_action
             if now - self._shop_exit_at >= RETRY_SECONDS:
                 # The purchase sequence ran exactly once on entry.  If the
-                # shop remains open, repeat only Esc: MAA has no second
+                # shop remains open, repeat only Esc: there is no second
                 # purchase retry, and reselecting slots could buy again.
                 return HotelAction("press", vision.SHOP_EXIT_LABEL, key="esc")
             self._known_wait = True
@@ -2436,27 +3256,47 @@ class HotelEngine:
             if frame_after_bypass:
                 return None
 
-        bonus_reward = (
-            "decline" if self._paid_reward_fallback_note is not None
-            else self.reward
+        modal_gone = (
+            view.text(vision.MODAL_TITLE, scale=view.text_scale) != "住宿激励"
         )
-        bonus = vision.lodging_bonus_action(view, bonus_reward)
-        if bonus is not None:
-            if self._bonus_clicks >= MAX_BONUS_CLICKS:
-                return HotelAction("stop", self._bonus_failure_message())
-            if (
-                self.reward in PAID_REWARD_COSTS
-                and self._paid_reward_fallback_note is None
-            ):
-                return self._paid_bonus_action(bonus, view, now)
-            if (self._bonus_clicked_at is None
-                    or now - self._bonus_clicked_at >= RETRY_SECONDS):
-                return bonus
-            self._known_wait = True
-            return None
-        elif (
+        if modal_gone and self._charge_record_id is not None:
+            ok, error = self._ledger_settle(self._charge_record_id)
+            self._charge_record_id = None
+            self._charge_group = None
+            if not ok:
+                return HotelAction("stop", error)
+        if modal_gone and self._mid_chest_active and self._mid_chest_clicked:
+            self._finish_mid_chest(now)
+        effective_reward = (
+            "decline" if self.run_mode != "full" else self.reward
+        )
+        if self._paid_reward_fallback_note is not None:
+            effective_reward = "decline"
+        if effective_reward == "decline":
+            bonus = vision.lodging_bonus_action(view, "decline")
+            if bonus is not None:
+                if self._bonus_clicks >= MAX_BONUS_CLICKS:
+                    return HotelAction("stop", self._bonus_failure_message())
+                if (self._bonus_clicked_at is None
+                        or now - self._bonus_clicked_at >= RETRY_SECONDS):
+                    return bonus
+                self._known_wait = True
+                return None
+        else:
+            if effective_reward == "prefer_double":
+                configured_present = (
+                    vision.lodging_bonus_action(view, "double") is not None
+                    or vision.lodging_bonus_action(view, "single") is not None
+                )
+            else:
+                configured_present = (
+                    vision.lodging_bonus_action(view, effective_reward) is not None
+                )
+            if configured_present:
+                return self._paid_bonus_action(view, now)
+        if (
             self._paid_quote_started_at is not None
-            and view.text(vision.MODAL_TITLE, scale=view.text_scale) != "住宿激励"
+            and modal_gone
         ):
             # 弹窗已关闭（或离开该页）：清掉报价确认状态。付费点击次数
             # `_bonus_clicks` 不清零，因此本局即使弹窗再次出现也不会再点。
@@ -2687,6 +3527,8 @@ class HotelEngine:
                 prompt = vision.settlement_action(view, stage)
                 if prompt is not None:
                     self._settlement_search_since = None
+                    self._final_walks_without_prompt = 0
+                    self._final_side_steps = 0
                     if self._settlement_presses >= MAX_SETTLEMENT_PRESSES:
                         return HotelAction(
                             "stop", self._final_press_failure_message(stage),
@@ -2697,6 +3539,26 @@ class HotelEngine:
                         return prompt
                     self._known_wait = True
                     return None
+                if (
+                    self._final_walks_without_prompt
+                    >= FINAL_BLOCKED_WALK_LIMIT
+                ):
+                    if self._final_side_steps >= MAX_FINAL_SIDESTEPS:
+                        return HotelAction(
+                            "stop",
+                            f"最终房向「{target_name}」前进时连续被挡住，"
+                            f"左右平移 {MAX_FINAL_SIDESTEPS} 次后仍未到达，"
+                            "已停止并保留当前画面。",
+                        )
+                    side = FINAL_SIDESTEP_SIDES[
+                        self._final_side_steps % len(FINAL_SIDESTEP_SIDES)
+                    ]
+                    side_name = "左" if side == "a" else "右"
+                    return HotelAction(
+                        "walk_final_side",
+                        f"最终房卡门：向{side_name}平移纠正路线",
+                        key=side,
+                    )
                 target = vision.final_room_target(view, stage)
                 if target is not None:
                     self._settlement_search_since = None
@@ -2712,7 +3574,18 @@ class HotelEngine:
                 )
                 if recent:
                     self._settlement_search_since = None
-                    if self._door_turn_sample is None:
+                    aligned = (
+                        abs(self._door_x - vision.FINAL_AIM_X)
+                        <= vision.FINAL_ALIGN_PX
+                    )
+                    if self._door_turn_sample is None or aligned:
+                        # Label lost after it was already lined up: keep
+                        # holding W toward the point instead of waiting for
+                        # the turn sample and sweeping away.  The floating
+                        # label can drop out over the bright doorway right
+                        # before the interaction prompt appears.
+                        self._door_turn_sample = None
+                        self._door_turn_sample_source = None
                         return self._final_target_action(self._door_x, stage)
                     self._known_wait = True
                     return None
@@ -2728,6 +3601,22 @@ class HotelEngine:
                         f"{FINAL_TARGET_SEARCH_TIMEOUT_SECONDS:g} 秒未找到可寻路目标",
                     )
                 return self._search_turn_action(room, f"寻找{target_name}", now)
+            speedrun_action, speedrun_hold = self._speedrun_step(
+                view, frame, now, room,
+            )
+            if speedrun_action is not None:
+                return speedrun_action
+            if speedrun_hold:
+                self._known_wait = True
+                return None
+            chest_action, chest_hold = self._mid_chest_step(
+                view, frame, now, room,
+            )
+            if chest_action is not None:
+                return chest_action
+            if chest_hold:
+                self._known_wait = True
+                return None
             quota_action, quota_hold = self._quota_room(view, frame, now, room)
             if quota_action is not None:
                 return quota_action
@@ -2914,7 +3803,7 @@ class HotelEngine:
                 self._log("识别到补给商店门牌，直接寻路前往，不再继续扫门")
                 entry = vision.shop_entry_prompt(view)
                 if entry is not None:
-                    # MAA checks the interact prompt before taking another step.
+                    # Check the interact prompt before taking another step.
                     # If it is already readable on the choosing frame, press F
                     # now instead of walking first and risking overshooting.
                     return entry
@@ -3102,6 +3991,7 @@ class HotelEngine:
                     # more click; a loading screen or first room is still
                     # waited for normally.
                     self.register_sent = False
+                    self._new_run_registered = False
                 elif elapsed >= REGISTER_TRANSITION_TIMEOUT_SECONDS:
                     return HotelAction(
                         "stop",
@@ -3293,34 +4183,72 @@ class HotelEngine:
                 f"住宿激励：{self._paid_reward_fallback_note}，已改为放弃，"
                 "但点击放弃后仍未关闭，已停止（未消耗精力）。"
             )
-        if self.reward == "single":
+        if self.reward == "decline":
+            return "住宿激励：点击放弃后仍未关闭，已停止（未消耗精力）。"
+        choice = self._reward_choice_used
+        if choice not in ("single", "double") and self.reward in ("single", "double"):
+            choice = self.reward
+        if choice == "single":
             return "住宿激励：点击单倍领取后仍未关闭，已停止（请确认精力充足）。"
-        if self.reward == "double":
+        if choice == "double":
             return "住宿激励：点击双倍领取后仍未关闭，已停止（请确认精力充足）。"
-        return "住宿激励：点击放弃后仍未关闭，已停止（未消耗精力）。"
+        return "住宿激励：点击领取后仍未关闭，已停止（请确认精力与奖励）。"
+
+    def _fallback_decline(self, view: FrameView, note: str):
+        """Stop paid selection when needed and click the free Decline button."""
+        self._paid_reward_fallback_note = note
+        decline = vision.lodging_bonus_action(view, "decline")
+        if decline is None:
+            return HotelAction(
+                "stop",
+                f"住宿激励：{note}，已改为放弃，但未识别到放弃按钮；"
+                "未点击、未消耗精力，已停止。",
+            )
+        self._log(
+            f"住宿激励：{note}，改为放弃并继续寻路离店（不消耗精力）。"
+        )
+        return decline
 
     def _paid_bonus_action(
-        self, bonus: HotelAction, view: FrameView, now: float,
+        self, view: FrameView, now: float,
     ) -> HotelAction | None:
-        """Confirm the balance, or fall back to abandoning an unaffordable reward."""
-        cost = PAID_REWARD_COSTS[self.reward]
-        label = "双倍领取" if self.reward == "double" else "单倍领取"
+        """Confirm budget and stamina, or fall back to abandoning the reward."""
         maximum = vision.LODGING_STAMINA_MAX
+        fallback_label = (
+            "双倍领取" if self.reward == "double"
+            else "单倍领取" if self.reward == "single"
+            else "住宿激励"
+        )
+        need_text = (
+            "60 或 120" if self.reward == "prefer_double"
+            else str(PAID_REWARD_COSTS[self.reward])
+        )
         if self._bonus_clicks > 0:
-            # 付费领取只允许发送一次点击。游戏对一次点击的结算/动画可能
-            # 有延迟：在验证窗口内等待弹窗关闭；窗口结束仍在则停，绝不重按。
+            # Paid claims send at most one click.  After it is sent, wait for
+            # the modal to close; if it stays open stop and never re-click.
             if (
                 self._bonus_clicked_at is not None
                 and now - self._bonus_clicked_at < PAID_REWARD_VERIFY_SECONDS
             ):
                 self._known_wait = True
                 return None
+            choice = self._reward_choice_used
+            if choice not in ("single", "double"):
+                choice = self.reward if self.reward in ("single", "double") else None
+            label = (
+                "单倍领取" if choice == "single"
+                else "双倍领取" if choice == "double"
+                else "住宿激励"
+            )
             return HotelAction(
                 "stop",
                 f"住宿激励：已发送一次{label}点击但弹窗仍未关闭，结果未知；"
                 f"已停止且不会重复点击{label}（请手动核对精力与奖励，"
                 "不会改选其他选项或重新挑战）。",
             )
+        precheck = self._budget.choose(None)
+        if precheck.choice == "decline" and precheck.note:
+            return self._fallback_decline(view, precheck.note)
         if self._paid_quote_started_at is None:
             self._paid_quote_started_at = now
             self._paid_quote_value = None
@@ -3333,8 +4261,9 @@ class HotelEngine:
             if elapsed >= PAID_REWARD_QUOTE_TIMEOUT_SECONDS:
                 return HotelAction(
                     "stop",
-                    f"住宿激励：无法确认当前精力余额（需要 {cost} 精力，上限 {maximum}），"
-                    f"未领取、未点击{label}，已停止（不消耗精力，请手动核对）。",
+                    f"住宿激励：无法确认当前精力余额（需要 {need_text} 精力，"
+                    f"上限 {maximum}），未领取、未点击{fallback_label}，"
+                    "已停止（不消耗精力，请手动核对）。",
                 )
             self._known_wait = True
             return None
@@ -3344,36 +4273,36 @@ class HotelEngine:
             self._paid_quote_value = balance
             self._paid_quote_polls = 1
         if self._paid_quote_polls >= PAID_REWARD_BALANCE_POLLS:
-            if balance < cost:
-                note = (
-                    f"当前精力 {balance}/{maximum} 不足以领取{label}"
-                    f"（需要 {cost}）"
+            decision = self._budget.choose(balance)
+            if decision.choice == "decline":
+                note = decision.note or (
+                    f"本轮剩余精力预算或当前精力不足（当前 {balance}/{maximum}）"
                 )
-                self._paid_reward_fallback_note = note
-                decline = vision.lodging_bonus_action(view, "decline")
-                if decline is None:
-                    return HotelAction(
-                        "stop",
-                        f"住宿激励：{note}，已改为放弃，但未识别到放弃按钮；"
-                        "未点击、未消耗精力，已停止。",
-                    )
-                self._log(
-                    f"住宿激励：{note}，改为放弃并继续寻路离店（不消耗精力）。"
+                return self._fallback_decline(view, note)
+            chosen = vision.lodging_bonus_action(view, decision.choice)
+            if chosen is None:
+                label = "单倍领取" if decision.choice == "single" else "双倍领取"
+                return HotelAction(
+                    "stop",
+                    f"住宿激励：未能识别到所选{label}按钮，未点击、未领取，"
+                    "已停止（不会改选其它档位）。",
                 )
-                return decline
-            return bonus
+            return chosen
         if elapsed >= PAID_REWARD_QUOTE_TIMEOUT_SECONDS:
             return HotelAction(
                 "stop",
                 f"住宿激励：精力余额读数未能连续两次确认"
-                f"（最近读到 {balance}/{maximum}，需要 {cost}），"
-                f"未领取、未点击{label}，已停止（不消耗精力，请手动核对）。",
+                f"（最近读到 {balance}/{maximum}，需要 {need_text}），"
+                f"未领取、未点击{fallback_label}，已停止（不消耗精力，请手动核对）。",
             )
         self._known_wait = True
         return None
 
     def run(self) -> HotelResult:
         self._log("开始识别旅馆流程")
+        startup_error = self._startup_ledger_error()
+        if startup_error is not None:
+            return self._stop(startup_error)
         while True:
             self.guard()
             frame = self.session.screen()
@@ -3382,36 +4311,22 @@ class HotelEngine:
                 self._debug_grab = False
                 self.session.save(frame, "after_turn")
             if (
-                self._exit_clicked_at is not None
+                (self._exit_clicked_at is not None or self._early_exit_clicked)
                 and not self._retry_pending
                 and not self._recovery_active
                 and vision.returned_home(view)
             ):
                 self._home_frames += 1
                 if self._home_frames >= HOME_CONFIRM_FRAMES:
-                    progress = (
-                        f"{self.last_progress[0]}/{self.last_progress[1]}"
-                        if self.last_progress else "未知"
+                    message = (
+                        self._early_completion_message()
+                        if self._early_exit_clicked
+                        else self._completion_message()
                     )
-                    if self.reward == "decline":
-                        message = (
-                            f"已完成希尔伯特旅馆免费流程并退出（本轮 {progress}）。"
-                        )
-                    elif self._paid_reward_fallback_note is not None:
-                        message = (
-                            f"已完成希尔伯特旅馆流程并退出（本轮 {progress}，"
-                            f"{self._paid_reward_fallback_note}，已改为放弃并离店，"
-                            "未消耗精力）。"
-                        )
-                    else:
-                        reward_name = "单倍" if self.reward == "single" else "双倍"
-                        message = (
-                            f"已完成希尔伯特旅馆流程并退出（本轮 {progress}，"
-                            f"结算奖励：{reward_name}领取）。"
-                        )
-                    self._info("旅馆完成", message)
-                    self._log(message)
-                    return HotelResult(True, message, tuple(self.rooms), self.actions)
+                    if self._lobby.weekly_enabled or self._lobby.perks_enabled:
+                        self._begin_lobby_cleanup(message)
+                        continue
+                    return self._finish_result(message)
             else:
                 self._home_frames = 0
             stop = special_stop(view)
@@ -3434,13 +4349,17 @@ class HotelEngine:
             if action.kind == "stop":
                 return self._stop(action.label, frame)
             if action.kind == "quota_done":
-                message = self._quota_complete_message()
-                self._info("旅馆完成", message)
-                self._log(message)
-                return HotelResult(True, message, tuple(self.rooms), self.actions)
+                return self._finish_result(
+                    self._quota_complete_message(), next_run_allowed=False,
+                )
+            if action.kind == "cleanup_done":
+                base = self._base_completion_message.rstrip("。")
+                summary = (action.label or "").strip().rstrip("。")
+                message = f"{base}；{summary}。" if summary else f"{base}。"
+                return self._finish_result(message)
             if action.kind in (
-                "walk", "walk_final", "walk_bonus", "walk_hourglass",
-                "walk_back", "walk_bypass",
+                "walk", "walk_final", "walk_final_side", "walk_bonus",
+                "walk_hourglass", "walk_back", "walk_bypass",
             ):
                 if not _same_action(self._pending, action):
                     self._pending = action
@@ -3453,12 +4372,15 @@ class HotelEngine:
                 if action.kind == "walk_bypass":
                     self._supply_bypass_walks += 1
                 result = self._perform_walk(
-                    final=action.kind == "walk_final",
+                    final=action.kind in ("walk_final", "walk_final_side"),
                     bonus=action.kind == "walk_bonus",
                     hourglass=action.kind == "walk_hourglass",
                     back=action.kind == "walk_back",
                     back_key=action.key,
                     bypass=action.kind == "walk_bypass",
+                    strafe=(
+                        action.key if action.kind == "walk_final_side" else None
+                    ),
                 )
                 if result is not None:
                     return result
@@ -3479,6 +4401,7 @@ class HotelEngine:
                 self._tier_missing_since = None
                 self._tier_verified = True
                 self.register_sent = True
+                self._new_run_registered = True
             elif action.label.startswith("选择难度"):
                 self.expected_tier = action.tier
                 self._tier_missing_since = None

@@ -45,9 +45,18 @@ nav:
       - 希尔伯特旅馆: hotel.md
       - 自动兑换兑换码: redeem.md
       - 自动悬赏: bounty.md
+      - 每日发报: newspaper.md
+      - 银河商港素材兑换: tradeport.md
+      - 打轴（手动提醒 / 自动按键）: axis.md
+      - 自动刷狼人: street-hunt.md
+      - 跟随任务与开荒辅助: quest-follow.md
+      - 采集路线（实验）: gather-route.md
+      - 创意工坊: workshop.md
       - 打轴（手动提醒 / 自动按键）: axis.md
       - 自动刷狼人: street-hunt.md
       - 创意工坊: workshop.md
+      - 创意工坊服务（自托管）: workshop-server.md
+      - 创意工坊服务（Cloudflare Workers）: workshop-cloudflare.md
       - 抽卡分析: gacha.md
       - 多账号（可选）: accounts.md
       - 常见问题: faq.md
@@ -65,9 +74,18 @@ nav:
       - Hilbert Hotel: en/hotel.md
       - Auto Redeem Codes: en/redeem.md
       - Auto Bounty: en/bounty.md
+      - Daily Newspaper: en/newspaper.md
+      - Trade Port Exchange: en/tradeport.md
+      - Axis (manual reminder / automatic driving): en/axis.md
+      - Auto Street Hunt: en/street-hunt.md
+      - Quest Follow and Prologue Assist: en/quest-follow.md
+      - Gather Routes (Experimental): en/gather-route.md
+      - Workshop: en/workshop.md
       - Axis (manual reminder / automatic driving): en/axis.md
       - Auto Street Hunt: en/street-hunt.md
       - Workshop: en/workshop.md
+      - Workshop Service (self-hosted): en/workshop-server.md
+      - Workshop Service (Cloudflare Workers): en/workshop-cloudflare.md
       - Gacha Analysis: en/gacha.md
       - Accounts (Optional): en/accounts.md
       - FAQ: en/faq.md

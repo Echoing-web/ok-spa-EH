@@ -18,7 +18,7 @@ from src.hotel.vision import FrameView, OcrWord
 
 
 class CardOcrView:
-    """Scripted OCR rows; word centres match the upstream fixture coordinates."""
+    """Scripted OCR rows; word centres match the fixture coordinates."""
 
     def __init__(self, *, gift=(), card=(), levels=(), badges=(), retry_fixes_gift=False):
         self.rows = {265: list(gift), 264: [*levels, *card], 420: list(badges)}
@@ -41,7 +41,7 @@ class RealFrameCardOcr:
     """OCR stub for a real 1920x1080 FrameView crop.
 
     It only returns words when the frame crop has the enlarged physical size
-    implied by the upstream 1280x720 boxes.  Coordinates are returned relative
+    implied by the 1280x720 boxes.  Coordinates are returned relative
     to the resized crop, as ok-script's task.ocr does.
     """
 
@@ -64,7 +64,7 @@ class RealFrameCardOcr:
         top_px = round(top * 1.5)
         result = []
         for text, x, y in words:
-            # The word centre is at (x, y) in the upstream 1280x720 frame.
+            # The word centre is at (x, y) in the 1280x720 frame.
             result.append(SimpleNamespace(
                 name=text,
                 x=((x - 20) * 1.5 - left_px) * scale,
@@ -97,7 +97,7 @@ class HotelCardPolicyTests(unittest.TestCase):
         view2 = CardOcrView(levels=[("Lv1>Lv3", 331, 281)], card=[("沸腾矾", 331, 305)])
         self.assertIsNone(offers_for_view("cards", view2, self.data))
 
-    def test_real_1920_frame_scales_upstream_boxes_before_ocr(self):
+    def test_real_1920_frame_scales_reference_boxes_before_ocr(self):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         task = RealFrameCardOcr(
             levels=[("Lv1>Lv2", 331, 281), ("Lv1>Lv2", 640, 281), ("Lv2>Lv3", 949, 281)],
@@ -182,6 +182,23 @@ class HotelCardPolicyTests(unittest.TestCase):
         bad.locate = drift
         self.assertIsNone(offers_for_view("gift", bad, self.data))
 
+    def test_gift_normalizes_dots_split_names_and_old_titles(self):
+        split = CardOcrView(gift=[
+            ("矩阵乘法", 330, 285), ("Ⅰ", 345, 285),
+            ("矩阵乘法", 633, 285), ("Ⅱ", 648, 285),
+            ("矩阵乘法", 931, 285), ("Ⅲ", 946, 285),
+        ])
+        offers = offers_for_view("gift", split, self.data)
+        self.assertEqual(
+            [o.name for o in offers],
+            ["矩阵乘法·Ⅰ", "矩阵乘法·Ⅱ", "矩阵乘法·Ⅲ"],
+        )
+        alias = CardOcrView(gift=[
+            ("烧录唱片", 344, 285), ("火海流淌", 643, 285), ("独舞之人", 941, 285),
+        ])
+        offers = offers_for_view("gift", alias, self.data)
+        self.assertEqual([(o.cid, o.name) for o in offers][0], ("10108", "刻录唱片"))
+
     def test_same_name_plain_catalyst_without_badges_falls_back_instead_of_guessing(self):
         view = CardOcrView(card=[("紫金砂", 332, 266), ("发烟硫", 640, 266), ("翠玉铜", 948, 266)])
         self.assertIsNone(offers_for_view("cards", view, self.data))
@@ -229,31 +246,39 @@ class HotelCardPolicyTests(unittest.TestCase):
 
 
 class HotelShopEntryPromptTests(unittest.TestCase):
-    def test_maa_shop_interact_terms_in_the_prompt_area_trigger_f(self):
-        # MAA OCRs the whole interact_prompt rectangle and accepts any
-        # hilbert.shop_interact substring.  It does not require a separate
-        # recognition of the key glyph beside the verb.
-        stub = SimpleNamespace(
+    def _view(self, *, key="F", words=()):
+        return SimpleNamespace(
             text_scale=1.0,
+            text=lambda box, scale=None: (
+                key if tuple(box) == vision.INTERACTION_KEY else ""
+            ),
             locate=lambda box, scale=None: (
-                OcrWord("恢复生命值", x=820, y=360, width=160, height=28),
-                OcrWord("购买", x=820, y=480, width=80, height=28),
-            ) if tuple(box) == vision.SHOP_INTERACT_PROMPT else (),
+                tuple(words) if tuple(box) == vision.SHOP_INTERACT_PROMPT else ()
+            ),
+        )
+
+    def test_interaction_panel_requires_f_key_and_a_prompt_verb(self):
+        panel = (
+            OcrWord("恢复生命值", x=1060, y=544, width=106, height=27),
+            OcrWord("购买", x=1058, y=620, width=48, height=26),
         )
         for verb in vision.SHOP_INTERACT_TERMS:
-            action = vision.shop_entry_prompt(stub)
+            action = vision.shop_entry_prompt(self._view(key="F", words=panel))
             self.assertIsNotNone(action)
             self.assertEqual((action.kind, action.key), ("press", "f"))
             self.assertIn(verb, action.label)
+
+        # The overhead 「购买补给品 / 恢复生命值」 marker has no F key glyph
+        # in the interaction panel and must never trigger a press by itself.
+        floating = (OcrWord("恢复生命值", x=929, y=408, width=166, height=40),)
+        self.assertIsNone(vision.shop_entry_prompt(self._view(key="", words=floating)))
+        self.assertIsNone(vision.shop_entry_prompt(self._view(key="F", words=())))
+
         for prompt in ("", "战争", "商品", "选择一扇门"):
-            empty = SimpleNamespace(
-                text_scale=1.0,
-                locate=lambda box, scale=None, prompt=prompt: (
-                    (OcrWord(prompt, x=820, y=360, width=160, height=28),)
-                    if prompt and tuple(box) == vision.SHOP_INTERACT_PROMPT else ()
-                ),
+            wrong = (OcrWord(prompt, x=1060, y=600, width=120, height=28),) if prompt else ()
+            self.assertIsNone(
+                vision.shop_entry_prompt(self._view(key="F", words=wrong))
             )
-            self.assertIsNone(vision.shop_entry_prompt(empty))
 
 
 if __name__ == "__main__":

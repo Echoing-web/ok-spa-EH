@@ -30,6 +30,7 @@ class AutoInspectTask(ForegroundGuard, MyBaseTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.support_schedule_task = True
         self.icon = task_icon("inspect")
         self.name = "Inspection Report (Read-Only)"
         self.description = (

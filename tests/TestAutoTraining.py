@@ -211,15 +211,21 @@ class TestTrainingBudget(unittest.TestCase):
         self.assertTrue(budget.finished(60))
         self.assertIsNone(budget.next_charge(60))
 
-    def test_explicit_double_never_switches_to_single(self):
+    def test_explicit_double_prefers_double_and_falls_back_to_single(self):
         budget = TrainingBudget("until_empty", multiplier="2x")
-        self.assertEqual(budget.next_charge(30), None)
-        self.assertEqual(budget.next_charge(90), TrainingCharge(60, 1, True))
-        budget.settle(TrainingReceipt(60, 1, True))
-        self.assertTrue(budget.finished(30))
-        self.assertFalse(budget.can_afford_next(30))
-        self.assertIsNone(budget.next_charge(30))
-        self.assertEqual((budget.confirmed_runs, budget.confirmed_points), (1, 60))
+        self.assertEqual(budget.next_charge(30), TrainingCharge(30, 1, False))
+        budget.settle(TrainingReceipt(30, 1, False))
+        self.assertTrue(budget.finished(0))
+        self.assertEqual((budget.confirmed_runs, budget.confirmed_points), (1, 30))
+
+        both = TrainingBudget("until_empty", multiplier="2x")
+        self.assertEqual(both.next_charge(90), TrainingCharge(60, 1, True))
+        both.settle(TrainingReceipt(60, 1, True))
+        self.assertFalse(both.finished(30))
+        self.assertEqual(both.next_charge(30), TrainingCharge(30, 1, False))
+        both.settle(TrainingReceipt(30, 1, False))
+        self.assertTrue(both.finished(0))
+        self.assertEqual((both.confirmed_runs, both.confirmed_points), (2, 90))
 
     def test_requested_fixed_rounds_are_not_reported_complete_when_stamina_is_short(self):
         budget = TrainingBudget("fixed", limit_runs=5, multiplier="2x")
@@ -286,7 +292,8 @@ class TestTrainingBudget(unittest.TestCase):
         self.assertIsNone(budget.next_charge(30))
 
         fixed = TrainingBudget("fixed", limit_runs=2, multiplier="2x", reserve=30)
-        self.assertIsNone(fixed.next_charge(89))
+        self.assertEqual(fixed.next_charge(89), TrainingCharge(30, 1, False))
+        fixed.settle(TrainingReceipt(30, 1, False))
         self.assertEqual(fixed.next_charge(90), TrainingCharge(60, 1, True))
         for invalid in (-1, 241, True, "30", 1.5):
             with self.assertRaises(ValueError):
@@ -890,21 +897,24 @@ class TestTrainingRunnerFlow(unittest.TestCase):
         ])
         self.assertTrue(flow.released)
 
-    def test_fixed_double_stops_before_an_unaffordable_next_battle(self):
+    def test_fixed_double_falls_back_to_single_then_stops_when_broke(self):
         flow = _FakeTrainingFlow([90])
         runner, session = self.make_runner(flow, mode="fixed", limit_runs=4,
                                            multiplier="2x")
         report = runner.run()
         self.assertEqual(report.outcome, "partial")
-        self.assertEqual(report.confirmed_runs, 1)
-        self.assertEqual(report.confirmed_points, 60)
+        self.assertEqual(report.confirmed_runs, 2)
+        self.assertEqual(report.confirmed_points, 90)
         self.assertTrue(report.claim_confirmed)
         self.assertTrue(report.returned_home)
-        self.assertIn("Training target not reached: 1 of 4 run(s) verified", report.reason)
-        self.assertIn("30 stamina cannot pay the next selected bill", report.reason)
-        self.assertEqual(sum(1 for call in flow.calls if call[0] == "confirm"), 1)
+        self.assertIn("Training target not reached: 2 of 4 run(s) verified", report.reason)
+        self.assertIn("0 stamina cannot pay the next selected bill", report.reason)
+        self.assertEqual(
+            [(call[0], call[1]) for call in flow.calls if call[0] in ("choose_rate",)],
+            [("choose_rate", "double"), ("choose_rate", "single")])
+        self.assertEqual(sum(1 for call in flow.calls if call[0] == "confirm"), 2)
         self.assertEqual(sum(1 for call in flow.calls if call[0] == "goto_list"), 1)
-        self.assertNotIn("retry", [call[0] for call in flow.calls])
+        self.assertEqual(sum(1 for call in flow.calls if call[0] == "retry"), 1)
         self.assertEqual(flow.calls[-1], ("exit_result", "result"))
         self.assertEqual(session.clicks, [])
 
@@ -1062,15 +1072,27 @@ class TestTrainingRunnerFlow(unittest.TestCase):
 
     def test_entrance_view_after_exit_is_not_reported_as_world(self):
         flow = _FakeTrainingFlow([90], exit_page="gate_walk")
-        runner, _ = self.make_runner(flow, mode="fixed", limit_runs=2,
-                                     multiplier="2x")
+        runner, _ = self.make_runner(flow, mode="fixed", limit_runs=1,
+                                     multiplier="1x")
         report = runner.run()
         self.assertEqual(report.outcome, "partial")
         self.assertTrue(report.claim_confirmed)
-        self.assertEqual((report.confirmed_runs, report.confirmed_points), (1, 60))
+        self.assertEqual((report.confirmed_runs, report.confirmed_points), (1, 30))
         self.assertFalse(report.returned_home)
         self.assertIn("未确认回到世界主界面", report.reason)
         self.assertEqual(sum(1 for call in flow.calls if call[0] == "goto_list"), 1)
+
+    def test_fixed_two_runs_with_2x_and_90_stamina_completes_both_claims(self):
+        flow = _FakeTrainingFlow([90])
+        runner, _ = self.make_runner(flow, mode="fixed", limit_runs=2,
+                                     multiplier="2x")
+        report = runner.run()
+        self.assertEqual(report.outcome, "completed")
+        self.assertEqual((report.confirmed_runs, report.confirmed_points), (2, 90))
+        self.assertEqual(
+            [(call[0], call[1]) for call in flow.calls if call[0] == "choose_rate"],
+            [("choose_rate", "double"), ("choose_rate", "single")])
+        self.assertEqual(flow.calls[-1], ("exit_result", "result"))
 
     def test_fixed_one_run_with_explicit_double_completes_one_doubled_battle(self):
         flow = _FakeTrainingFlow([240])
@@ -1449,6 +1471,31 @@ class TestTrainingFlowExit(unittest.TestCase):
         self.assertIn("training_mark", requested)
         self.assertIn("training_mark_close", requested)
 
+    def test_reward_marker_records_side_only_steering_provenance(self):
+        frame = reward_distance_frame((324, 366))
+
+        def side_only(name, *args, **kwargs):
+            if name in {"hud_h", "hud_alt"}:
+                return 960, 540
+            if name == "training_reward_side":
+                return 324, 366
+            return None
+
+        marker = _reward_marker(frame, side_only)
+        self.assertEqual(marker.page, "reward_left")
+        self.assertTrue(marker.reward_side)
+
+        def forward_and_side(name, *args, **kwargs):
+            if name in {"hud_h", "hud_alt"}:
+                return 960, 540
+            if name in {"training_mark_close", "training_reward_side"}:
+                return 1046, 196
+            return None
+
+        marker = _reward_marker(reward_distance_frame((1046, 196)), forward_and_side)
+        self.assertEqual(marker.page, "reward_right_small")
+        self.assertFalse(marker.reward_side)
+
     def test_reward_marker_admits_the_close_marker_measured_on_real_frames(self):
         frame = reward_distance_frame((1046, 196))
         thresholds = {}
@@ -1665,6 +1712,84 @@ class TestTrainingFlowExit(unittest.TestCase):
         self.assertEqual(result.page, "reward_prompt")
         self.assertEqual(pressed, [])
         self.assertEqual(turns, ["left", "right"])
+        self.assertEqual(session.keys, [])
+        self.assertEqual(session.clicks, [])
+
+    def test_side_only_left_marker_never_reverses_the_rightward_search_sweep(self):
+        # Regression for the logged 资金筹集 head-shaking loop: a side-only
+        # crest at the left edge flips between "has a readout" (reward_left,
+        # dx -632) and "behind form" (reward_scan) on consecutive camera
+        # steps.  Steering left and scanning right used to cancel each other
+        # and bounce between the same two frames forever.
+        flow, session, _ = self.make_flow([])
+        state = {"stage": "left_side", "turns": [], "right_turns": 0, "walks": 0}
+        infos = []
+        flow.task = SimpleNamespace(
+            info_set=lambda title, message: infos.append((title, message))
+        )
+
+        def sample(reward=False, in_run=False):
+            if state["stage"] == "left_side":
+                return Scene("reward_left", reward_dx=-632, reward_side=True)
+            if state["stage"] == "scan_back":
+                return Scene("reward_scan", reward_crest=True)
+            if state["stage"] == "walk":
+                return Scene("reward_walk", reward_dx=0)
+            return Scene("reward_prompt")
+
+        def turn(command):
+            state["turns"].append(command)
+            if command == "left":
+                state["stage"] = "scan_back"
+            elif state["stage"] == "scan_back":
+                # The first right scan turn lands back on the same side-only
+                # left frame that triggered the left turn.
+                state["stage"] = "left_side"
+            else:
+                state["right_turns"] += 1
+                if state["right_turns"] >= 2:
+                    state["stage"] = "walk"
+
+        def walk(key, seconds):
+            state["walks"] += 1
+            if state["walks"] >= 2:
+                state["stage"] = "prompt"
+
+        flow.sample = sample
+        flow._turn = turn
+        flow._hold_key = walk
+        result = flow._approach(
+            Scene("reward_left", reward_dx=-632, reward_side=True),
+            "reward_walk", "reward_prompt", reward=True,
+        )
+
+        self.assertEqual(result.page, "reward_prompt")
+        self.assertEqual(state["turns"], ["left", "right", "right", "right"])
+        self.assertEqual(state["walks"], 2)
+        self.assertTrue(any("仅见未确认的侧向标记" in message for _, message in infos))
+        self.assertEqual(session.keys, [])
+        self.assertEqual(session.clicks, [])
+
+    def test_forward_left_crest_after_scan_still_steers_toward_it(self):
+        flow, session, _ = self.make_flow([])
+        state = {"stage": "reward_scan", "turns": []}
+
+        def sample(reward=False, in_run=False):
+            return Scene(state["stage"])
+
+        def turn(command):
+            state["turns"].append(command)
+            state["stage"] = "reward_left" if command == "right" else "reward_prompt"
+
+        flow.sample = sample
+        flow._turn = turn
+        flow._hold_key = lambda key, seconds: self.fail("must not walk")
+        result = flow._approach(
+            Scene("reward_scan"), "reward_walk", "reward_prompt", reward=True
+        )
+
+        self.assertEqual(result.page, "reward_prompt")
+        self.assertEqual(state["turns"], ["right", "left"])
         self.assertEqual(session.keys, [])
         self.assertEqual(session.clicks, [])
 
@@ -2816,7 +2941,8 @@ class TestAutoTrainingIntegration(unittest.TestCase):
         task._enabled = True  # executor enables a task before run()
         task.config = dict(task.default_config)
         task.config.update({"Run Auto Training": True, "Read Only (No Claim)": False,
-                            "Claim Daily Rewards": False})
+                            "Claim Daily Rewards": False, "Claim Monthly Card": False,
+                            "Allow Task Spending": True})
         task.info_set = Mock()
         task.log_info = Mock()
         task.log_warning = Mock()
@@ -2910,10 +3036,16 @@ class TestAutoTrainingIntegration(unittest.TestCase):
         self.assertEqual([m["status"] for m in report["modules"]],
                          ["failed", "completed", "completed", "completed", "completed"])
         self.assertIn(
-            "Step results: Auto Training=failed; City Estate income=completed; "
-            "Partner gifts=skipped; "
+            "Step results: Auto Training=failed; Monthly card daily reward=skipped; "
+            "City Estate income=completed; "
+            "Estate assistance (claim + dispatch)=skipped; Partner gifts=skipped; "
             "Roam rewards=completed; Detective Pass rewards=completed; "
-            "Stage Plan rewards=completed;",
+            "Stage Plan rewards=completed; Reputation rewards (履迹)=skipped; "
+            "Achievement rewards=skipped; Exploration rewards (城区探索)=skipped; "
+            "Opening sign-in rewards=skipped; "
+            "Fourteen-day forecast rewards=skipped; Mail claim-all=skipped; "
+            "Activity top-up · Peak coffee=skipped; "
+            "Activity top-up · Green consumable=skipped.",
             report["message"],
         )
         self.assertNotIn("Skipped remaining daily steps", report["message"])

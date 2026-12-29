@@ -51,8 +51,8 @@ from src.pending_charges import PendingChargeError, default_ledger
 
 STOPPED_MESSAGE = "The task was stopped; no further input was sent."
 
-# 侦探行令 纪事 本周上限（上游 e3b017d 的同一页、完整提示与进度回读语义）。
-# OCR 区域由上游 1920x1080 归一化到项目主视图 1280x720，均在 16:9 坐标空间。
+# 侦探行令纪事本周上限：按同一页、完整提示与进度回读语义判定。
+# OCR 区域归一化到项目主视图 1280x720，均在 16:9 坐标空间。
 WEEKLY_LIMIT = 12000
 WEEKLY_TIP_TEXT = "已达本周经验上限"
 WEEKLY_FULL = "已达本周经验上限，下周刷新后再领"

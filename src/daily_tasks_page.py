@@ -10,7 +10,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QPoint, QRectF, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
     QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -33,6 +33,9 @@ from src.daily_plan_panel import (
 from src.daily_tasks_widgets import AddTaskPanel
 from src.daily_training_panel import DailyTrainingOptions
 from src.game_close import CLOSE_AFTER_DAILY_KEY
+from src.queue_policy import (
+    ALLOW_SPENDING_KEY, SKIP_COFFEE_REWARD_KEY, SKIP_RED_VINE_LOSS_KEY,
+)
 from src.task_icons import task_icon
 from src.ui_dialogs import confirm_dialog as _confirm_dialog
 from src.ui_polish import config_has_changes
@@ -102,9 +105,29 @@ _TASK_DESCRIPTIONS = {
         "清理咖啡营业并处理小游戏；完成后返回大世界或主菜单。",
         "Clear the coffee shop business and its minigame, then return to the world or main menu.",
     ),
+    "AutoCoffeeIdleTask": (
+        "速清空闲行程；会消耗行程并领取奖励，未授权队列消费时跳过。",
+        "Clear idle itinerary quickly; spends itinerary and claims rewards, so it is skipped without queue spending.",
+    ),
     "AutoTrainingTask": (
         "单独补刷一轮历练；副本与配队沿用自动历练的设置。",
         "Run one extra training round, using the Auto Training dungeon and squad settings.",
+    ),
+    "AutoCardGameTask": (
+        "运行红藤卡牌；未授权消费时强制关闭领奖与商店，结束后安全回到安全页。",
+        "Run Redvine Card Game; without spending authorization claims and shop are forced off, then it safely leaves the final page.",
+    ),
+    "AutoHotelTask": (
+        "运行希尔伯特旅馆；会消耗体力，未授权队列消费时跳过，离场只走已验证出口。",
+        "Run Hilbert Hotel; spends stamina, so it is skipped without queue spending, and leaves only through verified exits.",
+    ),
+    "AutoBountyTask": (
+        "追踪并完成自动悬赏；不会自动购买或补充体力，结束后返回安全页。",
+        "Track and finish bounties; never buys or refills stamina, and returns to a safe page when done.",
+    ),
+    "AutoStreetHuntTask": (
+        "自动刷狼人；未授权消费时关闭领奖，未知页面不发送输入并安全停止。",
+        "Run the street hunt; claims are forced off without spending authorization, and unknown pages stop without input.",
     ),
     "AutoEstateTask": (
         "单独核对并领取地产收益；完成后返回大世界或主菜单。",
@@ -559,6 +582,8 @@ class DailyTasksPage(CustomTab):
         self._syncing_select_all = False
         self._syncing_read_only = False
         self._syncing_close_game = False
+        self._syncing_queue_options = False
+        self._saved_profile_names: list[str] = []
         self._drag_key: str | None = None
         self._drag_target_index: int | None = None
         self._drag_offset = 0.0
@@ -828,6 +853,68 @@ class DailyTasksPage(CustomTab):
         self.close_game_checkbox.setObjectName("dailyCloseGameAfterRun")
         self.close_game_checkbox.stateChanged.connect(self._on_close_game_changed)
         options_layout.addWidget(self.close_game_checkbox)
+        self.allow_spending_checkbox = QCheckBox(
+            _tr("允许按任务设置消费（默认关闭）",
+                "Allow spending according to task settings (off by default)"),
+            self.options_card,
+        )
+        self.allow_spending_checkbox.setObjectName("dailyAllowSpending")
+        self.allow_spending_checkbox.stateChanged.connect(
+            lambda state: self._on_spending_option_changed(ALLOW_SPENDING_KEY, state))
+        options_layout.addWidget(self.allow_spending_checkbox)
+        self.skip_coffee_checkbox = QCheckBox(
+            _tr("交接时跳过咖啡奖励（默认关闭）",
+                "Skip coffee reward on handoff (off by default)"),
+            self.options_card,
+        )
+        self.skip_coffee_checkbox.setObjectName("dailySkipCoffeeReward")
+        self.skip_coffee_checkbox.stateChanged.connect(
+            lambda state: self._on_spending_option_changed(SKIP_COFFEE_REWARD_KEY, state))
+        options_layout.addWidget(self.skip_coffee_checkbox)
+        self.skip_red_vine_checkbox = QCheckBox(
+            _tr("交接时放弃红藤失败奖励（默认关闭）",
+                "Abandon Red Vine loss reward on handoff (off by default)"),
+            self.options_card,
+        )
+        self.skip_red_vine_checkbox.setObjectName("dailySkipRedVineLoss")
+        self.skip_red_vine_checkbox.stateChanged.connect(
+            lambda state: self._on_spending_option_changed(SKIP_RED_VINE_LOSS_KEY, state))
+        options_layout.addWidget(self.skip_red_vine_checkbox)
+        self.confirm_skip_button = Button(
+            _tr("核对后跳过当前项", "Confirm and skip current item"),
+            parent=self.options_card,
+        )
+        self.confirm_skip_button.setObjectName("dailyConfirmSkipCurrent")
+        self.confirm_skip_button.clicked.connect(self._on_confirm_skip_current)
+        options_layout.addWidget(self.confirm_skip_button)
+
+        self.profile_row = QWidget(self.options_card)
+        self.profile_row.setObjectName("dailyProfileRow")
+        profile_layout = QHBoxLayout(self.profile_row)
+        profile_layout.setContentsMargins(0, 0, 0, 0)
+        profile_layout.setSpacing(6)
+        self.profile_combo = QComboBox(self.profile_row)
+        self.profile_combo.setObjectName("dailyProfileCombo")
+        self.profile_combo.setAccessibleName(_tr("日常方案", "Daily profiles"))
+        profile_layout.addWidget(self.profile_combo, 1)
+        self.profile_name_edit = QLineEdit(self.profile_row)
+        self.profile_name_edit.setObjectName("dailyProfileName")
+        self.profile_name_edit.setPlaceholderText(_tr("方案名称（1–32 字）", "Profile name (1-32 chars)"))
+        self.profile_name_edit.setMaxLength(32)
+        profile_layout.addWidget(self.profile_name_edit, 1)
+        self.save_profile_button = Button(
+            _tr("保存方案", "Save profile"), parent=self.profile_row,
+        )
+        self.save_profile_button.setObjectName("dailySaveProfile")
+        self.save_profile_button.clicked.connect(self._on_save_profile)
+        profile_layout.addWidget(self.save_profile_button)
+        self.apply_profile_button = Button(
+            _tr("应用方案", "Apply profile"), parent=self.profile_row,
+        )
+        self.apply_profile_button.setObjectName("dailyApplyProfile")
+        self.apply_profile_button.clicked.connect(self._on_apply_profile)
+        profile_layout.addWidget(self.apply_profile_button)
+        options_layout.addWidget(self.profile_row)
         detail.addWidget(self.options_card)
 
         self.add_panel = AddTaskPanel(_tr, self.right_stack)
@@ -934,6 +1021,34 @@ class DailyTasksPage(CustomTab):
         except Exception as error:  # task registry may be mid-reload
             self.logger.warning(f"Could not resolve AutoDailyTask: {error}")
             return None
+
+    def _resolve_profile_task(self):
+        executor = self._executor()
+        if executor is None:
+            return None
+        getter = getattr(executor, "get_task_by_class", None)
+        if not callable(getter):
+            return None
+        from src.tasks.TaskProfileTask import TaskProfileTask
+
+        try:
+            task = getter(TaskProfileTask)
+        except Exception:
+            return None
+        if not (callable(getattr(task, "named_profile_names", None))
+                and callable(getattr(task, "save_daily_profile", None))
+                and callable(getattr(task, "apply_daily_profile", None))):
+            return None
+        return task
+
+    def _profile_names(self, profile_task) -> list[str]:
+        if profile_task is None:
+            return []
+        try:
+            names = profile_task.named_profile_names()
+        except Exception:
+            return []
+        return [str(name) for name in (names or ())]
 
     def _replace_source(self, task) -> None:
         self._queue_config = task.config if task is not None else _default_display_config()
@@ -1381,6 +1496,117 @@ class DailyTasksPage(CustomTab):
             ),
         )
 
+        _sync_checked(
+            self.allow_spending_checkbox,
+            config.get(ALLOW_SPENDING_KEY, False) is True,
+        )
+        _sync_checked(
+            self.skip_coffee_checkbox,
+            config.get(SKIP_COFFEE_REWARD_KEY, False) is True,
+        )
+        _sync_checked(
+            self.skip_red_vine_checkbox,
+            config.get(SKIP_RED_VINE_LOSS_KEY, False) is True,
+        )
+        for checkbox, tip in (
+            (self.allow_spending_checkbox, _tr(
+                "默认关闭。关闭时只运行可强制零消耗的步骤，无法零消耗的任务会被跳过且不发输入；恢复中断的队列也始终关闭消费。",
+                "Off by default. When off, only steps that can be forced to consume nothing run; tasks without a safe no-spending mode are skipped without input, and resuming an interrupted queue keeps spending off.",
+            )),
+            (self.skip_coffee_checkbox, _tr(
+                "默认关闭。仅在咖啡工坊按零消耗完成已确认局数且后面还有启用的队列项时，点一次已验证的跳过按钮；否则保留奖励并停止后续输入。",
+                "Off by default. Only after Coffee Workshop finishes its confirmed rounds with zero consumption and another enabled row follows does one verified skip click happen; otherwise the reward is kept and later input stops.",
+            )),
+            (self.skip_red_vine_checkbox, _tr(
+                "默认关闭。仅在红藤卡牌在已核实的失败结算页、未领取奖励且后面还有启用的队列项时，点一次左侧退出；页面不明或未变化时保留奖励且不重试。",
+                "Off by default. Only on a verified Red Vine failure page with no claimed reward and another enabled row following does one left Exit click happen; ambiguous or unchanged pages keep the reward and are not retried.",
+            )),
+        ):
+            _sync_enabled(checkbox, editing)
+            _sync_tooltip(checkbox, lock_reason if not editing else tip)
+
+        profile_task = self._resolve_profile_task()
+        names = self._profile_names(profile_task)
+        self._saved_profile_names = names
+        previous_name = self.profile_combo.currentText() if names else ""
+        blocker = QSignalBlocker(self.profile_combo)
+        try:
+            self.profile_combo.clear()
+            if names:
+                self.profile_combo.addItems(names)
+                selected_named = ""
+                if profile_task is not None:
+                    try:
+                        selected_named = str(
+                            profile_task.config.get("Selected Named Profile", "") or ""
+                        ).strip()
+                    except Exception:
+                        selected_named = ""
+                if selected_named in names:
+                    self.profile_combo.setCurrentIndex(names.index(selected_named))
+                elif previous_name in names:
+                    self.profile_combo.setCurrentIndex(names.index(previous_name))
+            else:
+                self.profile_combo.addItem(
+                    _tr("暂无已保存的日常方案", "No saved daily profiles"), ""
+                )
+        finally:
+            del blocker
+        self.profile_combo.setEnabled(editing and bool(names))
+        self.profile_name_edit.setEnabled(editing and profile_task is not None)
+        self.save_profile_button.setEnabled(editing and profile_task is not None)
+        self.apply_profile_button.setEnabled(editing and profile_task is not None and bool(names))
+        _sync_tooltip(
+            self.profile_combo,
+            lock_reason if not editing else _tr(
+                "选择已保存的日常队列方案。",
+                "Choose a saved daily queue profile.",
+            ),
+        )
+        _sync_tooltip(
+            self.profile_name_edit,
+            lock_reason if not editing else _tr(
+                "输入新方案名称以保存当前队列和任务设置（1–32 字）。",
+                "Enter a new profile name to save the current queue and task settings (1-32 chars).",
+            ),
+        )
+        _sync_tooltip(
+            self.save_profile_button,
+            _tr(
+                "保存命名方案前需先加载任务方案管理器。",
+                "The task profile manager must be loaded before saving named profiles.",
+            ) if profile_task is None else _tr(
+                "保存当前日常队列、顺序、循环设置与白名单任务设置快照。",
+                "Save the current daily queue, order, cycles and whitelisted task settings snapshot.",
+            ),
+        )
+        _sync_tooltip(
+            self.apply_profile_button,
+            _tr(
+                "没有可用的任务方案管理器或已保存方案。",
+                "No task profile manager or saved profile is available.",
+            ) if (profile_task is None or not names) else _tr(
+                "原子应用所选方案；应用前检查待核账本，资源消费开关恢复安全默认。",
+                "Atomically apply the selected profile; pending charge ledgers are checked first and spending switches return to safe defaults.",
+            ),
+        )
+        unresolved = bool(
+            task is not None
+            and callable(getattr(task, "queue_has_unresolved_item", None))
+            and task.queue_has_unresolved_item()
+        )
+        self.confirm_skip_button.setEnabled(
+            editing and unresolved and callable(getattr(task, "confirm_and_skip_current", None))
+        )
+        _sync_tooltip(
+            self.confirm_skip_button,
+            lock_reason if not editing else (
+                _tr("上一轮队列停在待核对项；先确认游戏画面与待核账本，再点此跳过当前项并继续后续队列。",
+                    "The last queue pass stopped on an item needing review. Check the game screen and pending ledger, then skip the current item and continue with the remaining queue.")
+                if unresolved else _tr("当前没有等待核对的队列项。", "No queue item is waiting for confirmation.")
+            ),
+        )
+
         enabled_count = sum(1 for row in self._rows if row["enabled"])
         if self._rows_count_text(enabled_count, total) != self.count_label.text():
             self.count_label.setText(self._rows_count_text(enabled_count, total))
@@ -1782,6 +2008,104 @@ class DailyTasksPage(CustomTab):
         self._queue_config[CLOSE_AFTER_DAILY_KEY] = (
             Qt.CheckState(state) == Qt.CheckState.Checked
         )
+        self._refresh()
+
+    def _on_spending_option_changed(self, key, state) -> None:
+        if self._syncing_queue_options or self._task is None:
+            return
+        if self._is_busy(self._task):
+            self._refresh()
+            return
+        try:
+            self._queue_config[key] = Qt.CheckState(state) == Qt.CheckState.Checked
+        except Exception as exc:
+            self._save_error = str(exc)
+        self._refresh()
+
+    def _on_confirm_skip_current(self) -> None:
+        task = self._task
+        if task is None or self._is_busy(task):
+            self._refresh()
+            return
+        confirm = getattr(task, "confirm_and_skip_current", None)
+        if not callable(confirm):
+            self._save_error = _tr(
+                "当前日常任务不支持核对后跳过。",
+                "This daily task does not support confirm-and-skip.",
+            )
+            self._update_error_label()
+            return
+        if not _confirm_dialog(
+            self,
+            _tr("核对后跳过当前项", "Confirm and skip current item"),
+            _tr(
+                "已确认游戏画面与待核账本没有未决消耗？跳过后本轮不会重跑该项，也不会重新授权消费。",
+                "Have you checked the game screen and pending charge ledger for unresolved spending? Skipping will not replay this item or grant new spending.",
+            ),
+            _tr("跳过当前项", "Skip current item"),
+        ):
+            return
+        try:
+            task.confirm_and_skip_current()
+            self._save_error = ""
+        except Exception as exc:
+            self._save_error = str(exc)
+        self._refresh()
+
+    def _on_save_profile(self) -> None:
+        task = self._task
+        profile_task = self._resolve_profile_task()
+        if task is None or profile_task is None or self._is_busy(task):
+            self._refresh()
+            return
+        name = self.profile_name_edit.text().strip()
+        if not name:
+            self._save_error = _tr("请输入方案名称。", "Enter a profile name first.")
+            self._update_error_label()
+            return
+        from src.task_profiles import ProfileError
+
+        try:
+            try:
+                profile_task.save_daily_profile(name, daily_task=task)
+            except ProfileError as exc:
+                if "already exists" not in str(exc):
+                    raise
+                if not _confirm_dialog(
+                    self,
+                    _tr("覆盖命名方案", "Overwrite named profile"),
+                    _tr(f"方案「{name}」已存在，是否覆盖？", f"Profile “{name}” exists. Overwrite it?"),
+                    _tr("覆盖", "Overwrite"),
+                ):
+                    return
+                profile_task.save_daily_profile(name, daily_task=task, overwrite=True)
+        except Exception as exc:
+            self._save_error = str(exc)
+            self._update_error_label()
+            return
+        self._save_error = ""
+        self.profile_name_edit.clear()
+        self._refresh()
+
+    def _on_apply_profile(self) -> None:
+        task = self._task
+        profile_task = self._resolve_profile_task()
+        if task is None or profile_task is None or self._is_busy(task):
+            self._refresh()
+            return
+        if not self._saved_profile_names:
+            return
+        name = str(self.profile_combo.currentData() or self.profile_combo.currentText() or "").strip()
+        if not name or name not in self._saved_profile_names:
+            return
+        try:
+            profile_task.apply_daily_profile(name, daily_task=task)
+        except Exception as exc:
+            self._save_error = str(exc)
+            self._update_error_label()
+            return
+        self._save_error = ""
+        self._reload_rows()
         self._refresh()
 
     def _on_reset_plan(self) -> None:

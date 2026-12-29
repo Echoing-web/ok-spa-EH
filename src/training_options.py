@@ -90,22 +90,6 @@ TRAINING_RESERVED_STAMINA = "Training Reserved Stamina"
 TRAINING_RESERVED_STAMINA_DEFAULT = 0
 TRAINING_RESERVED_STAMINA_MIN = 0
 TRAINING_RESERVED_STAMINA_MAX = 240
-# Daily may finish the 150-point roam objective, at most three 60-point
-# bottles from zero.  An old validation-only standalone setting is not consent.
-DAILY_STABILIZER_LIMIT = "Daily Stabilizer Limit"
-DAILY_STABILIZER_MAX = 3
-TRAINING_DEFAULTS = {
-    DAILY_STABILIZER_LIMIT: 0,
-    "Training Mode": TRAINING_MODE_UNTIL_EMPTY,
-    "Training Runs": TRAINING_RUNS_DEFAULT,
-    "Training Claim Multiplier": "Auto",
-    TRAINING_RESERVED_STAMINA: TRAINING_RESERVED_STAMINA_DEFAULT,
-    "Training Combat Timeout (s)": TRAINING_COMBAT_TIMEOUT_DEFAULT,
-}
-
-# Optional run-level stamina budget and energy-item policy.  These keys are
-# kept out of ``TRAINING_DEFAULTS`` on purpose: the automated Daily runner does
-# not read them, so only the standalone Auto Training task exposes them.
 TRAINING_TOTAL_STAMINA_BUDGET = "Training Total Stamina Budget"
 TRAINING_TOTAL_STAMINA_BUDGET_DEFAULT = 480
 TRAINING_TOTAL_STAMINA_BUDGET_MIN = 0
@@ -121,6 +105,21 @@ TRAINING_ENERGY_DEFAULTS = {
     TRAINING_ALLOW_ENERGY_USE: TRAINING_ALLOW_ENERGY_USE_DEFAULT,
     TRAINING_STABILIZER_MAX: TRAINING_STABILIZER_MAX_DEFAULT,
 }
+# Shared by the standalone task and the built-in daily training step.  The
+# runner reads these keys, so the daily page exposes the same controls; the
+# training queue always disables stabilizer use.
+# The daily objective and the per-run budget have independent limits.
+DAILY_STABILIZER_LIMIT = "Daily Stabilizer Limit"
+DAILY_STABILIZER_MAX = 3
+TRAINING_DEFAULTS = {
+    DAILY_STABILIZER_LIMIT: 0,
+    "Training Mode": TRAINING_MODE_UNTIL_EMPTY,
+    "Training Runs": TRAINING_RUNS_DEFAULT,
+    "Training Claim Multiplier": "Auto",
+    TRAINING_RESERVED_STAMINA: TRAINING_RESERVED_STAMINA_DEFAULT,
+    "Training Combat Timeout (s)": TRAINING_COMBAT_TIMEOUT_DEFAULT,
+    **TRAINING_ENERGY_DEFAULTS,
+}
 TRAINING_ENERGY_HELP = {
     TRAINING_TOTAL_STAMINA_BUDGET: (
         "Maximum stamina this run may spend on battles (0-480). The cap counts only "
@@ -128,12 +127,16 @@ TRAINING_ENERGY_HELP = {
         "0 means only one battle. Default 480."
     ),
     TRAINING_ALLOW_ENERGY_USE: (
-        "Reserved explicit authorization to consume stamina items. Off by default. This "
-        "version validates the setting only and never purchases or uses stamina items."
+        "Explicitly allow consuming stabilizer bottles when the current stamina cannot "
+        "pay the next planned battle. Off by default; without this authorization no item "
+        "is opened or used. Each use is verified by its bottle-count and stamina receipt "
+        "and stops without retrying if the outcome is uncertain. The training queue never "
+        "uses stabilizers."
     ),
     TRAINING_STABILIZER_MAX: (
-        "Reserved policy limit for stabilizer bottles (0-10); 0 disables. This version "
-        "validates the setting only and never consumes stabilizers. The queue never uses them."
+        "Maximum stabilizer bottles this run may consume (0-10); 0 disables use even when "
+        "Allow Stamina Item Use is on. Each bottle is planned only when it unlocks an "
+        "affordable battle under the same budget and reserve, and the queue never uses them."
     ),
 }
 
@@ -202,7 +205,8 @@ DUNGEON_HELP = (
     "Choose the dungeon to clear automatically in this category. The task selects this "
     "card in the game's training list and takes the highest unlocked difficulty. Use "
     "Training Mode below to run until stamina is insufficient or for a fixed number of "
-    "completed runs, and Training Claim Multiplier to choose single or doubled rewards. "
+    "completed runs, and Training Claim Multiplier to choose single or doubled rewards "
+    "(2x falls back to a single claim when 60 is unaffordable but 30 is not). "
     "Weekly 重案回顾 dungeons always claim the single 60-stamina reward, ignore the "
     "multiplier setting, fight with the current team, and stop when this week's reward "
     "count is used up. It never buys stamina or changes your team."

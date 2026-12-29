@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from src import keybindings
+from src.game_language import english_template_block
 
 
 class NavigationError(RuntimeError):
@@ -394,7 +395,7 @@ def _hold_key(session, guard, clock, key, seconds, observe=None):
         session.key_up(key)
 
 
-def navigate(mode, first, session, guard=None, clock=None, observe_fn=None):
+def navigate(mode, first, session, guard=None, clock=None, observe_fn=None, task=None):
     """Follow confirmed page transitions from ``first`` to the activity ready state.
 
     Returns ``None`` on success (including when already ready), otherwise a
@@ -404,6 +405,10 @@ def navigate(mode, first, session, guard=None, clock=None, observe_fn=None):
         raise ValueError("mode must be 'coffee' or 'vine'")
     if not first or first[0] == "ready":
         return None
+    task = task if task is not None else getattr(session, "task", None)
+    block = english_template_block(task, "activity_navigation")
+    if block:
+        return block
     missing = missing_templates(mode)
     if missing:
         return f"活动导航模板不完整（缺少 {missing[0]}），请从活动现场启动"
@@ -489,7 +494,7 @@ def navigate(mode, first, session, guard=None, clock=None, observe_fn=None):
         last, previous, start = key, None, clock()
 
 
-def ensure_ready(mode, session, guard=None, clock=None, observe_fn=None):
+def ensure_ready(mode, session, guard=None, clock=None, observe_fn=None, task=None):
     """Navigate to the activity when needed; leave in-activity screens untouched.
 
     For Coffee the entrance ``F`` prompt is confirmed on two frames and pressed
@@ -513,7 +518,8 @@ def ensure_ready(mode, session, guard=None, clock=None, observe_fn=None):
         return False
     performed = False
     if first[0] != "ready":
-        reason = navigate(mode, first, session, guard=guard, clock=clock, observe_fn=observe_fn)
+        reason = navigate(mode, first, session, guard=guard, clock=clock,
+                          observe_fn=observe_fn, task=task)
         if reason:
             raise NavigationError(reason)
         performed = True

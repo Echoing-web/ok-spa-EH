@@ -37,6 +37,7 @@ from src.frame_geometry import (
     map_reference_point,
 )
 from src.foreground_session import ForegroundSession
+from src.held_inputs import mark_held, mark_released
 from src.task_control import task_stopped
 
 from . import street_ui, turn_rate
@@ -58,6 +59,7 @@ class StreetSession(ForegroundSession):
     EXIT_ERROR = HuntExit
     STOPPED_MESSAGE = STOPPED_MESSAGE
     NOT_FOREGROUND_MESSAGE = NOT_FOREGROUND_MESSAGE
+    FOREGROUND_NAVIGATION_MESSAGE = FOREGROUND_NAVIGATION_MESSAGE
     SCREENSHOT_PREFIX = "street_hunt"
     KEY_DOWN_TIME = 0.08
 
@@ -145,11 +147,29 @@ class StreetSession(ForegroundSession):
             finally:
                 self._down_keys.discard(key)
 
-    def _release_key(self, key):
+    def _press_key(self, key):
         if uses_foreground_navigation(self.task):
-            release_navigation_key(key, owner=self.task)
+            # CursorSyncBackground 的键盘仍走后台 PostMessage，游戏会
+            # 忽略移动键；行走必须切回真实前台并使用真实键盘按下。
+            try:
+                press_navigation_key(
+                    self.task, key, self.FOREGROUND_NAVIGATION_MESSAGE,
+                )
+            except RuntimeError as exc:
+                raise self.EXIT_ERROR(str(exc)) from exc
         else:
-            self.task.send_key_up(key)
+            self.task.send_key_down(key)
+            mark_held(self.task, "key", key)
+        self._down_keys.add(key)
+
+    def _release_key(self, key):
+        try:
+            if uses_foreground_navigation(self.task):
+                release_navigation_key(key, owner=self.task)
+            else:
+                self.task.send_key_up(key)
+        finally:
+            mark_released(self.task, "key", key)
 
     def release_held(self):
         for key in list(self._down_buttons):
@@ -157,18 +177,21 @@ class StreetSession(ForegroundSession):
                 self.task.mouse_up(key=key)
             finally:
                 self._down_buttons.discard(key)
+                mark_released(self.task, "mouse", key)
         self.release_keys()
 
     def mouse_down(self, key="left"):
         self._input_guard()
         self.task.mouse_down(key=key)
         self._down_buttons.add(key)
+        mark_held(self.task, "mouse", key)
 
     def mouse_up(self, key="left"):
         try:
             self.task.mouse_up(key=key)
         finally:
             self._down_buttons.discard(key)
+            mark_released(self.task, "mouse", key)
 
     @contextmanager
     def mouse_held(self, key, guard):
@@ -201,7 +224,7 @@ class StreetSession(ForegroundSession):
         keys = tuple(keys)
         for key in keys:
             if key not in KEY_WHITELIST:
-                raise HuntExit(f"不允许的长按按键：{key}")
+                raise self.EXIT_ERROR(f"不允许的长按按键：{key}")
         if seconds <= 0:
             return
         guard()
@@ -210,16 +233,7 @@ class StreetSession(ForegroundSession):
         try:
             for key in keys:
                 guard()
-                if uses_foreground_navigation(self.task):
-                    # CursorSyncBackground 的键盘仍走后台 PostMessage，游戏会
-                    # 忽略移动键；行走必须切回真实前台并使用真实键盘按下。
-                    try:
-                        press_navigation_key(self.task, key, FOREGROUND_NAVIGATION_MESSAGE)
-                    except RuntimeError as exc:
-                        raise self.EXIT_ERROR(str(exc)) from exc
-                else:
-                    self.task.send_key_down(key)
-                self._down_keys.add(key)
+                self._press_key(key)
                 pressed.append(key)
             while self.now() - started < float(seconds):
                 guard()
