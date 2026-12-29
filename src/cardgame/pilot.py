@@ -343,8 +343,18 @@ class CardGamePilot:
         st["last_play"] = st.get("plays") == 1
         st.setdefault("targets", {}).setdefault(total_rounds, {})[round_no] = opp
 
-        if getattr(r, "experimental_strategy", False):
-            # Upstream E_s records the enhanced-only hand/money baseline.
+        ensure_speed = getattr(r, "_ensure_speed", None)
+        if callable(ensure_speed):
+            ensure_speed(ls, rnd)
+        reorder = getattr(r, "_maybe_reorder_knowers", None)
+        if callable(reorder):
+            reorder(rnd)
+
+        strategy_name = getattr(r, "strategy_name", None)
+        if strategy_name is None:
+            strategy_name = "es" if getattr(r, "experimental_strategy", False) else "classic"
+        if strategy_name in ("es", "highscore"):
+            # E_s / High Score record the enhanced-only hand/money baseline.
             if st.get("balance_round") != rnd:
                 money = r._money()
                 st["money"] = money if money is not None and 0 <= money <= 150 else None
@@ -354,10 +364,17 @@ class CardGamePilot:
                     1, len(cards) - sum(k.get("name") == "特权" for k in st.get("knowers", []))
                 )
                 st["max_plays"] = st.get("plays")
-            action, idx, best = decision.choose_play(cards, st, opp - me, enhanced=True)
-        else:
+            if strategy_name == "highscore":
+                action, idx, best = decision.choose_play(
+                    cards, st, opp - me, strategy="highscore")
+            else:
+                action, idx, best = decision.choose_play(cards, st, opp - me, enhanced=True)
+        elif strategy_name == "classic":
             # Silver GUI/default: verified selection plus the classic planner.
             action, idx, best = decision.choose_play(cards, st, opp - me)
+        else:
+            action, idx, best = decision.choose_play(
+                cards, st, opp - me, strategy=strategy_name)
         check_action(action, idx, len(cards), st["disc"])
         r._log(rnd, me, "/", opp, "出弃", st["plays"], st["disc"], " ".join(cards), best["牌型"], best["分数"], action, idx)
         # Never act on a number/hand that changed while we were planning.
@@ -376,11 +393,16 @@ class CardGamePilot:
         action_name = "出牌" if action == "play" else "弃牌"
         if action == "play":
             r._click(*PLAY_BTN, 0.2)
+            unused = len(cards) - len(best.get("计分牌", []))
             for knower in st.get("knowers", []):
                 if knower.get("name") == "双射之冠" and best["牌型"] in ("成对", "双发", "三方", "三二互证", "四家族"):
                     knower["red"] = knower.get("red", 0) + 8
                 if knower.get("name") == "饱和集" and len(best.get("计分牌", [])) == 5:
                     knower["red"] = knower.get("red", 0) + 4
+                if knower.get("name") == "孤行之冠" and unused > 0:
+                    knower["red"] = knower.get("red", 0) + 4 * unused
+                if knower.get("name") == "稳定结构" and unused == 2:
+                    knower["red"] = knower.get("red", 0) + 10
             st["pred"] = me + best["分数"]
             st["plays"] -= 1
             st.setdefault("played", {})
@@ -419,6 +441,9 @@ class CardGamePilot:
         idle = r.session.now()
         t = ""
         while r.session.now() - idle < r.pilot_idle_timeout:
+            deadline = getattr(r, "_deadline", None)
+            if deadline is not None and r.session.now() >= deadline:
+                raise CardGameExit("达到总超时，已停止")
             ls = r._look()
             t = _text(ls)
             if "购买铁币" in t or "补充" in t or "行程不足" in t:

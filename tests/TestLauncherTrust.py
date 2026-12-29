@@ -13,6 +13,10 @@ OFFICIAL_SUBJECT = (
     'CN=上海乐元素世界科技有限公司, O=上海乐元素世界科技有限公司, '
     'L=上海, S=上海, C=CN'
 )
+GLOBAL_SUBJECT = (
+    'CN=ELEMENTA GAMES PTE. LTD., O=ELEMENTA GAMES PTE. LTD., '
+    'L=Singapore, S=Singapore, C=SG'
+)
 
 
 class TestLauncherTrust(unittest.TestCase):
@@ -39,6 +43,16 @@ class TestLauncherTrust(unittest.TestCase):
             ql.verify_launcher_exe(self.launcher)
             ql.verify_launcher_exe(self.launcher)
         query.assert_called_once_with(os.path.abspath(self.launcher))
+
+    def test_accepts_cn_and_global_official_publishers(self):
+        for subject in (OFFICIAL_SUBJECT, GLOBAL_SUBJECT):
+            with self.subTest(subject=subject):
+                ql._launcher_trust_cache.clear()
+                with patch.object(
+                    ql, '_query_launcher_trust',
+                    return_value=self.trust(subject=subject),
+                ):
+                    ql.verify_launcher_exe(self.launcher)
 
     def test_changed_file_is_verified_again(self):
         with patch.object(ql, '_query_launcher_trust', return_value=self.trust()) as query:

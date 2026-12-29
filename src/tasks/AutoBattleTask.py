@@ -4,6 +4,7 @@ import time
 from ok import Logger, communicate
 from ok.task.task import VALID_NAMED_KEYS
 from ok.util.config import read_json_file
+from src.axis.combat_vision import read_skill_state
 from src.battle_vision import (
     DEFAULT_PROMPT_REGION,
     find_combat_hud,
@@ -27,6 +28,7 @@ from src.combat_input import (
 from src.diagnostic_log import record_diagnostic
 from src.held_inputs import register_pause_listener
 from src.runtime_clock import active_monotonic
+from src.sound_observer import mark_active_prompt
 from src.task_diagnostics import describe_box, record_poll
 from src.tasks.GameTriggerTask import GameTriggerTask
 from src.tasks.fresh_frame import FreshFrameMixin
@@ -51,6 +53,11 @@ _PROMPT_TRIGGER_INTERVAL_SECONDS = 0.04
 _DEFAULT_PROMPT_THRESHOLD = 0.60
 _DEFAULT_PROMPT_COOLDOWN_SECONDS = 0.8
 _DEFAULT_DODGE_KEY_HOLD_SECONDS = 0.05
+_DEFAULT_SKILL_KEY = "e"
+_DEFAULT_ULTIMATE_KEY = "q"
+_DEFAULT_SKILL_HOLD_SECONDS = 0.05
+_DEFAULT_SKILL_COOLDOWN_SECONDS = 0.45
+_SKILL_DARK_RESET_FRAMES = 3
 _PROMPT_PREFIXES = ("Resolve ", "Dodge ")
 _PROMPT_EDGES = ("Left", "Top", "Right", "Bottom")
 # The retired standalone prompt tasks and the prefixed settings replacing them.
@@ -100,7 +107,10 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             "button for combos. An already locked target is left alone. Keep the hold through "
             "brief HUD gaps in combat effects, and release it when combat cannot be confirmed. "
             "While the task is enabled, it answers the 化解 prompt with Space and the 闪避 "
-            "prompt with the dodge key, chaining the held attack back afterwards."
+            "prompt with the dodge key, and presses the configured E skill or Q ultimate key "
+            "once that icon is confirmed ready on two consecutive frames; the held attack is "
+            "chained back afterwards. Turn Auto Resolve, Auto Dodge, Auto Skill or Auto "
+            "Ultimate off to handle that input yourself."
         )
         self.trigger_interval = _PROMPT_TRIGGER_INTERVAL_SECONDS
         self._state_lock = threading.RLock()
@@ -110,6 +120,14 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         # (Space) and dodge (Dodge Key).  Each prompt has its own cooldown.
         self._last_click_at = 0.0
         self._last_press_at = 0.0
+        self._skill_previous_ready = False
+        self._ultimate_previous_ready = False
+        self._skill_consumed = False
+        self._ultimate_consumed = False
+        self._skill_dark_frames = 0
+        self._ultimate_dark_frames = 0
+        self._last_skill_at = float("-inf")
+        self._last_ultimate_at = float("-inf")
         self._lock_session_active = False
         self._grace_timer = None
         self._grace_generation = 0
@@ -139,6 +157,15 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             "Dodge Bottom": DEFAULT_PROMPT_REGION[3],
             "Dodge Match Threshold": _DEFAULT_PROMPT_THRESHOLD,
             "Dodge Cooldown (s)": _DEFAULT_PROMPT_COOLDOWN_SECONDS,
+            "Auto Skill": True,
+            "Skill Key": _DEFAULT_SKILL_KEY,
+            "Skill Hold (s)": _DEFAULT_SKILL_HOLD_SECONDS,
+            "Skill Cooldown (s)": _DEFAULT_SKILL_COOLDOWN_SECONDS,
+            "Auto Ultimate": True,
+            "Ultimate Key": _DEFAULT_ULTIMATE_KEY,
+            "Ultimate Hold (s)": _DEFAULT_SKILL_HOLD_SECONDS,
+            "Ultimate Cooldown (s)": _DEFAULT_SKILL_COOLDOWN_SECONDS,
+            "Prompt Notifications": True,
         })
         self.config_description.update({
             "Auto Lock": "Automatically click Lock Button when combat starts. Off: hold left "
@@ -175,6 +202,24 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                                      "(0.30-0.99; default 0.60).",
             "Dodge Cooldown (s)": "Minimum seconds between two automatic dodge-key presses "
                                   "(0-10; default 0.8).",
+            "Auto Skill": "Press Skill Key when the E skill icon is confirmed ready for two "
+                          "fresh combat frames and has been dark again since the last press. "
+                          "Off: use the skill yourself.",
+            "Skill Key": "Key to press when the E skill icon is ready (default: e).",
+            "Skill Hold (s)": "How long to hold the skill key down, in seconds "
+                              "(0-1; default 0.05).",
+            "Skill Cooldown (s)": "Minimum seconds between two automatic E skill presses "
+                                  "(0-10; default 0.45).",
+            "Auto Ultimate": "Press Ultimate Key when the Q ultimate icon is confirmed ready "
+                             "for two fresh combat frames and has reset since the last press. "
+                             "Off: use the ultimate yourself.",
+            "Ultimate Key": "Key to press when the Q ultimate icon is ready (default: q).",
+            "Ultimate Hold (s)": "How long to hold the ultimate key down, in seconds "
+                                 "(0-1; default 0.05).",
+            "Ultimate Cooldown (s)": "Minimum seconds between two automatic Q ultimate presses "
+                                     "(0-10; default 0.45).",
+            "Prompt Notifications": "Send a notification when Auto Resolve or Auto Dodge "
+                                    "answers a prompt. Off: only write the response to the log.",
         })
         self.config_type.update({
             "Lock Button": {
@@ -278,6 +323,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             self._holding_attack = False
             self._lock_session_active = False
             self._last_hud_at = 0.0
+            self._reset_skill_tracking_locked()
             if was_holding:
                 record_diagnostic(
                     self, "attack_hold", action="release", result="ok",
@@ -287,7 +333,8 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             self._record_state("paused_inputs_released", interval=2.0)
 
     def validate_config(self, key, value):
-        if key in ("Auto Lock", "Auto Resolve", "Auto Dodge"):
+        if key in ("Auto Lock", "Auto Resolve", "Auto Dodge", "Auto Skill", "Auto Ultimate",
+                   "Prompt Notifications"):
             if not isinstance(value, bool):
                 return f"{key} must be true or false."
             return None
@@ -307,12 +354,23 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 60:
                 return "Lock Session Gap must be between 0 and 60 seconds."
             return None
-        if key == "Dodge Key":
+        if key in ("Dodge Key", "Skill Key", "Ultimate Key"):
             if not isinstance(value, str) or not value.strip():
-                return "Dodge Key must be a non-empty key name."
+                return f"{key} must be a non-empty key name."
             normalized = value.strip().lower()
             if len(normalized) != 1 and normalized not in VALID_NAMED_KEYS:
-                return "Dodge Key must be a single character or a supported key name (e.g. shift)."
+                return (f"{key} must be a single character or a supported key name "
+                        "(e.g. shift).")
+            return None
+        if key in ("Skill Hold (s)", "Ultimate Hold (s)"):
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not 0 <= value <= 1):
+                return f"{key} must be between 0 and 1 seconds."
+            return None
+        if key in ("Skill Cooldown (s)", "Ultimate Cooldown (s)"):
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not 0 <= value <= 10):
+                return f"{key} must be between 0 and 10 seconds."
             return None
         prefix = next((candidate for candidate in _PROMPT_PREFIXES if key.startswith(candidate)), None)
         if prefix is not None:
@@ -369,6 +427,16 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             self._release_attack(reason)
             self._lock_session_active = False
             self._last_hud_at = 0.0
+            self._reset_skill_tracking_locked()
+
+    def _reset_skill_tracking_locked(self):
+        """Forget edge memory so a later fight never fires from a stale icon."""
+        self._skill_previous_ready = False
+        self._ultimate_previous_ready = False
+        self._skill_consumed = False
+        self._ultimate_consumed = False
+        self._skill_dark_frames = 0
+        self._ultimate_dark_frames = 0
 
     def _cancel_grace_timer_locked(self):
         self._grace_generation += 1
@@ -632,6 +700,8 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             # tick. Do not carry a stale hold into a later, separate fight.
             self._release_attack("lock_session_expired")
             was_holding = False
+        if not continuing_session:
+            self._reset_skill_tracking_locked()
         self._lock_session_active = True
         self._last_hud_at = now
         # A visible HUD invalidates any pending release deadline.  A fresh one
@@ -655,6 +725,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         return self._holding_attack
 
     def _on_hud_missing_locked(self, now):
+        self._reset_skill_tracking_locked()
         if self._holding_attack:
             has_timestamp = self._last_hud_at > 0.0
             elapsed = now - self._last_hud_at if has_timestamp else float("inf")
@@ -726,6 +797,149 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         )
         return self._holding_attack
 
+    def _skill_setting(self, kind):
+        return "Auto Skill" if kind == "skill" else "Auto Ultimate"
+
+    def _skill_enabled(self, kind):
+        return bool(self.config.get(self._skill_setting(kind), True))
+
+    def _skill_cooldown(self, kind):
+        key = "Skill Cooldown (s)" if kind == "skill" else "Ultimate Cooldown (s)"
+        return float(self.config.get(key, _DEFAULT_SKILL_COOLDOWN_SECONDS))
+
+    def _last_skill_time(self, kind):
+        return self._last_skill_at if kind == "skill" else self._last_ultimate_at
+
+    def _skill_key(self, kind):
+        default = _DEFAULT_SKILL_KEY if kind == "skill" else _DEFAULT_ULTIMATE_KEY
+        key = "Skill Key" if kind == "skill" else "Ultimate Key"
+        return str(self.config.get(key, default)).strip()
+
+    def _skill_hold(self, kind):
+        key = "Skill Hold (s)" if kind == "skill" else "Ultimate Hold (s)"
+        return float(self.config.get(key, _DEFAULT_SKILL_HOLD_SECONDS))
+
+    def _read_skills(self, frame):
+        """Read only E/Q icon states; unknown or unreadable means not ready."""
+        try:
+            return read_skill_state(frame)
+        except Exception as exc:
+            record_diagnostic(
+                self, "skill_vision", result="error",
+                error_type=type(exc).__name__, error=str(exc),
+            )
+            return None
+
+    def _ready_skill(self, observation, now):
+        """Return one ready skill kind to press from a fresh frame, or None.
+
+        Like the training flow, a lit icon must appear on two consecutive
+        frames before the first press.  After a press the same skill is
+        suppressed until it has been seen dark for three frames and its
+        cooldown has elapsed.  Unknown states are never pressed.
+        """
+        for kind, ready_attr in (
+            ("ultimate", "ultimate_lit"),
+            ("skill", "skill_lit"),
+        ):
+            if not self._skill_enabled(kind):
+                self._clear_skill_edge(kind)
+                continue
+            if observation is None or getattr(observation, "problem", ""):
+                # An unreadable frame is not evidence that the skill is dark;
+                # clear only the consecutive-ready edge and keep cooldown
+                # state so a flicker cannot spam the key.
+                if kind == "skill":
+                    self._skill_previous_ready = False
+                    self._skill_dark_frames = 0
+                else:
+                    self._ultimate_previous_ready = False
+                    self._ultimate_dark_frames = 0
+                continue
+            known = getattr(observation, ready_attr.replace("_lit", "_known"))
+            ready = bool(getattr(observation, ready_attr)) if known else False
+            if kind == "skill":
+                previous = self._skill_previous_ready
+                consumed = self._skill_consumed
+                dark = self._skill_dark_frames
+            else:
+                previous = self._ultimate_previous_ready
+                consumed = self._ultimate_consumed
+                dark = self._ultimate_dark_frames
+            if ready:
+                dark = 0
+            elif previous:
+                dark = 1
+            else:
+                dark += 1 if consumed else 0
+            if consumed and not ready and dark >= _SKILL_DARK_RESET_FRAMES:
+                consumed = False
+            # A pending first lit frame only arms the edge; it never fires yet.
+            if (ready and previous and not consumed
+                    and now - self._last_skill_time(kind) >= self._skill_cooldown(kind)):
+                # Store the updated edge now; consumption happens only after
+                # the input guard re-checks focus and prompt ownership.
+                self._store_skill_edge(kind, ready=True, consumed=consumed, dark=dark)
+                return kind
+            if kind == "skill":
+                self._skill_previous_ready = ready
+                self._skill_consumed = consumed
+                self._skill_dark_frames = dark
+            else:
+                self._ultimate_previous_ready = ready
+                self._ultimate_consumed = consumed
+                self._ultimate_dark_frames = dark
+        return None
+
+    def _store_skill_edge(self, kind, *, ready, consumed, dark):
+        if kind == "skill":
+            self._skill_previous_ready = ready
+            self._skill_consumed = consumed
+            self._skill_dark_frames = dark
+        else:
+            self._ultimate_previous_ready = ready
+            self._ultimate_consumed = consumed
+            self._ultimate_dark_frames = dark
+
+    def _clear_skill_edge(self, kind):
+        self._store_skill_edge(kind, ready=False, consumed=False, dark=0)
+
+    def _consume_skill(self, kind, now):
+        with self._state_lock:
+            if self._skill_enabled(kind):
+                self._store_skill_edge(kind, ready=True, consumed=True, dark=0)
+                if kind == "skill":
+                    self._last_skill_at = now
+                else:
+                    self._last_ultimate_at = now
+
+    def _press_skill(self, kind):
+        """Press one E/Q key with the held attack suspended and reliably resumed."""
+        key = self._skill_key(kind)
+        hold = self._skill_hold(kind)
+        try:
+            with combat_input.prompt_response():
+                self.send_key(key, down_time=hold, after_sleep=0.05)
+                self.info_set(
+                    "Last Skill", "E 技能" if kind == "skill" else "Q 大招")
+                self.log_info(
+                    f"{'E skill' if kind == 'skill' else 'Q ultimate'} icon detected; "
+                    f"pressed {key}.",
+                    notify=False,
+                )
+        except Exception as exc:
+            record_diagnostic(
+                self, "acted", skill=kind, action="send_key", result="error",
+                key=key, error_type=type(exc).__name__, error=str(exc),
+            )
+            logger.exception("failed to send automatic skill key")
+            return False
+        record_diagnostic(
+            self, "acted", skill=kind, action="send_key", key=key,
+            hold=hold, after_sleep=0.05,
+        )
+        return True
+
     def _prompt_response_enabled(self, kind):
         setting = "Auto Resolve" if kind == "resolve" else "Auto Dodge"
         return bool(self.config.get(setting, True))
@@ -770,6 +984,9 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                 f"Prompt icon detected: kind={kind} conf={match.confidence:.2f} "
                 f"at ({match.x}, {match.y}) size={match.width}x{match.height}"
             )
+            # Observation-only sample mark; never raises, sends no input and
+            # does not change the prompt response decision below.
+            mark_active_prompt(kind)
             return kind, match, threshold, region
         return None
 
@@ -781,6 +998,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         ``resume_attack_after_prompt()`` press it again from a fresh frame.
         """
         box = describe_box(match)
+        notify = bool(self.config.get("Prompt Notifications", True))
         if kind == "resolve":
             with combat_input.prompt_response():
                 # Space resolves without moving the cursor away from the held
@@ -788,7 +1006,10 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                 self.send_key(RESOLVE_KEY, down_time=0.045, after_sleep=0.05)
                 self._last_click_at = time.monotonic()
                 self.info_set("Last Prompt", "化解")
-                self.log_info("Resolve prompt icon detected; pressed Space to counter.", notify=True)
+                self.log_info(
+                    "Resolve prompt icon detected; pressed Space to counter.",
+                    notify=notify,
+                )
             record_diagnostic(
                 self, "acted", prompt="resolve", action="send_key", key=RESOLVE_KEY,
                 box=box, down_time=0.045, after_sleep=0.05,
@@ -800,7 +1021,10 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             self.send_key(key, down_time=hold, after_sleep=0.05)
             self._last_press_at = time.monotonic()
             self.info_set("Last Prompt", "闪避")
-            self.log_info(f"Dodge prompt icon detected; pressed {key} to dodge.", notify=True)
+            self.log_info(
+                f"Dodge prompt icon detected; pressed {key} to dodge.",
+                notify=notify,
+            )
         record_diagnostic(
             self, "acted", prompt="dodge", action="send_key",
             key=key, hold=hold, box=box, after_sleep=0.05,
@@ -850,6 +1074,11 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         # hold is decided exactly as before.
         prompt = self._ready_prompt(frame, time.monotonic())
         hud = None if prompt is not None else self._detect_combat_hud(frame)
+        skill_obs = None
+        if (prompt is None and hud is not None
+                and (self._skill_enabled("skill") or self._skill_enabled("ultimate"))):
+            skill_obs = self._read_skills(frame)
+        skill_action = None
         with combat_input.guard():
             # Recheck immediately before any input: the window or prompt may
             # have changed while this frame was being matched.
@@ -872,6 +1101,13 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                 with self._state_lock:
                     if hud is None:
                         return self._on_hud_missing_locked(now)
-                    return self._on_hud_present_locked(frame, hud, now)
+                    holding = self._on_hud_present_locked(frame, hud, now)
+                    skill_action = self._ready_skill(skill_obs, now)
+                    if skill_action is not None:
+                        self._consume_skill(skill_action, now)
+                if skill_action is not None:
+                    self._press_skill(skill_action)
+                    return self._holding_attack or holding
+                return holding
         kind, match, _threshold, _region = prompt
         return self._answer_prompt(kind, match)

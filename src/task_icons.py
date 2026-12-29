@@ -18,6 +18,7 @@ TASK_ICON_KEYS = {
     "AutoEstateTask": "estate",
     "AutoCardGameTask": "cardgame",
     "AutoCoffeeTask": "coffee",
+    "AutoCoffeeIdleTask": "coffee_idle",
     "AutoHotelTask": "hotel",
     "AutoLoginTask": "login",
     "AutoSkipStoryTask": "story",
@@ -30,7 +31,13 @@ TASK_ICON_KEYS = {
     "AutoBountyTask": "bounty",
     "AutoMapTravelTask": "travel",
     "AutoQteAssistTask": "qte",
+    "AutoFollowQuestTask": "quest",
+    "AutoPrologueAssistTask": "prologue",
     "AutoInspectTask": "inspect",
+    "AutoNewspaperTask": "newspaper",
+    "AutoTradePortTask": "tradeport",
+    "GachaTask": "gacha",
+    "AutoGatherRouteTask": "gather_route",
 }
 
 

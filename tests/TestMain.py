@@ -90,12 +90,17 @@ class TestOkSpaTasks(TaskTestCase):
                 ['src.tasks.AutoRedeemCodeTask', 'AutoRedeemCodeTask'],
                 ['src.tasks.AutoCardGameTask', 'AutoCardGameTask'],
                 ['src.tasks.AutoCoffeeTask', 'AutoCoffeeTask'],
+                ['src.tasks.AutoCoffeeIdleTask', 'AutoCoffeeIdleTask'],
                 ['src.tasks.AutoHotelTask', 'AutoHotelTask'],
                 ['src.tasks.AutoBountyTask', 'AutoBountyTask'],
                 ['src.tasks.AutoStreetHuntTask', 'AutoStreetHuntTask'],
+                ['src.tasks.AutoGatherRouteTask', 'AutoGatherRouteTask'],
                 ['src.tasks.TaskProfileTask', 'TaskProfileTask'],
                 ['src.tasks.DailyAssistanceTask', 'DailyAssistanceTask'],
                 ['src.tasks.AutoInspectTask', 'AutoInspectTask'],
+                ['src.tasks.AutoNewspaperTask', 'AutoNewspaperTask'],
+                ['src.tasks.AutoTradePortTask', 'AutoTradePortTask'],
+                ['src.tasks.GachaTask', 'GachaTask'],
             ],
         )
         self.assertEqual(
@@ -107,8 +112,10 @@ class TestOkSpaTasks(TaskTestCase):
                 ('src.tasks.AutoBattleTask', 'AutoBattleTask'),
                 ('src.tasks.AutoMapTravelTask', 'AutoMapTravelTask'),
                 ('src.tasks.AutoQteAssistTask', 'AutoQteAssistTask'),
-                ('src.axis.task', 'AxisReminderTask'),
-                ('src.axis.auto', 'AxisAutoTask'),
+                ('src.tasks.AutoFollowQuestTask', 'AutoFollowQuestTask'),
+                ('src.tasks.AutoPrologueAssistTask', 'AutoPrologueAssistTask'),
+                ('src.axis.task', 'AxisTask'),
+                ('src.axis.loop', 'AxisLoopTask'),
             },
         )
 
@@ -131,14 +138,25 @@ class TestOkSpaTasks(TaskTestCase):
 
     def test_unattended_tasks_opt_in_to_the_schedule_tab(self):
         from ok import og
+        from src.tasks.AutoBountyTask import AutoBountyTask
         from src.tasks.AutoCardGameTask import AutoCardGameTask
+        from src.tasks.AutoCoffeeIdleTask import AutoCoffeeIdleTask
         from src.tasks.AutoCoffeeTask import AutoCoffeeTask
         from src.tasks.AutoDailyTask import AutoDailyTask
+        from src.tasks.AutoHotelTask import AutoHotelTask
+        from src.tasks.AutoInspectTask import AutoInspectTask
+        from src.tasks.AutoNewspaperTask import AutoNewspaperTask
+        from src.tasks.AutoStreetHuntTask import AutoStreetHuntTask
+        from src.tasks.AutoTradePortTask import AutoTradePortTask
         from src.tasks.AutoTrainingTask import AutoTrainingTask
+        from src.tasks.DailyAssistanceTask import DailyAssistanceTask
+        from src.tasks.TaskProfileTask import TaskProfileTask
 
         for task_class in (
-            AutoEstateTask, AutoDailyTask, AutoTrainingTask,
-            AutoCardGameTask, AutoCoffeeTask,
+            AutoEstateTask, AutoDailyTask, AutoTrainingTask, AutoCardGameTask,
+            AutoCoffeeTask, AutoCoffeeIdleTask, AutoHotelTask, AutoBountyTask,
+            AutoStreetHuntTask, TaskProfileTask, AutoNewspaperTask,
+            AutoTradePortTask, AutoInspectTask, DailyAssistanceTask,
         ):
             task = task_class(og.executor, None)
             self.assertTrue(task.support_schedule_task, task_class.__name__)

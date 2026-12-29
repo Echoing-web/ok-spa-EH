@@ -119,10 +119,10 @@ class TestBlockingDialogDetectionAndRunners(unittest.TestCase):
         ):
             session, ocr, state = self._activity_harness()
             runner = DailyExtrasRunner(session, reader=DailyExtrasReader(task=ocr),
-                                       stability_timeout=1, poll=.25, sections=["activity"],
+                                       stability_timeout=1, poll=.25, sections=["forecast"],
                                        report_unselected=False, clock=FakeClock(),
                                        navigation_timeout=4.0)
-            runner._open_extra("activity")
+            runner._open_extra("forecast")
         self.assertEqual(session.clicks[0], (640.0, 360.0))
         self.assertEqual(session.clicks.count((640.0, 360.0)), 1)
         self.assertEqual(session.keys.count("f1"), 1)

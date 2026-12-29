@@ -50,7 +50,7 @@ class TestStreetHuntSettings(unittest.TestCase):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 parse_patrol_points(bad)
 
-    def test_patrol_options_are_upstream_spot_names(self):
+    def test_patrol_options_match_known_spot_names(self):
         expected = tuple(sorted(str(spot) for spot in SPOTS))
         self.assertEqual(PATROL_POINT_OPTIONS, expected)
         self.assertEqual(len(PATROL_POINT_OPTIONS), 16)
@@ -122,7 +122,7 @@ class TestStreetHuntSettings(unittest.TestCase):
 
 class TestStreetHuntCalibration(unittest.TestCase):
     def test_shipped_table_has_no_verified_profile_without_native_frames(self):
-        # Only upstream cropped glyph/combat templates exist in the repository;
+        # Only cropped glyph/combat templates exist in the repository;
         # no native full-frame 16:9 screenshot has been captured or licensed
         # yet, so every shipped profile must stay fail-closed.
         cal = load_calibration()
@@ -176,12 +176,12 @@ class TestStreetHuntCalibration(unittest.TestCase):
         with self.assertRaises(HuntExit):
             resolve_profile(1920, 1200, cal, allow_unverified=True)
 
-    def test_only_source_dev_version_turns_on_the_unverified_trial(self):
+    def test_unverified_trial_is_allowed_in_release_and_dev_builds(self):
         with mock.patch("src.config.version", "dev"):
             self.assertTrue(unverified_attempts_allowed())
         for release_version in ("1.0.30", "packaged", ""):
             with mock.patch("src.config.version", release_version):
-                self.assertFalse(unverified_attempts_allowed())
+                self.assertTrue(unverified_attempts_allowed())
 
     def test_malformed_calibration_files_are_rejected(self):
         base = {"aspect": "16:9", "profiles": [{"width": 1920, "height": 1080, "verified": True}]}

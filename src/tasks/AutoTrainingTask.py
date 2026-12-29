@@ -7,8 +7,9 @@ and claims the planned single or doubled reward.  Weekly 重案回顾 dungeons
 enter through the party page with the current team, always claim the single
 60-stamina reward and stop when this week's reward count is used up.
 暂未选择 is the default and refuses to run.  It never buys stamina with
-currency and never changes the team.  Optional stamina-item policy settings
-are validated but this version does not yet use items through the game UI.
+currency and never changes the team.  Optional stamina-item settings can use
+owned stabilizers only when explicitly authorized and within the configured
+limit, with a verified receipt for every bottle.
 """
 from datetime import datetime
 from pathlib import Path
@@ -54,9 +55,13 @@ class AutoTrainingTask(AutoDailyTask):
             "to run up to eight category/dungeon/run-count entries in order under the same "
             "stamina budget and reserve. Each charge and receipt is "
             "verified before continuing. "
-            "It never buys stamina with currency or changes your team. The optional stamina "
-            "item authorization and stabilizer limit are policy validation only in this "
-            "version; no stamina item is actually used and the queue never uses them. "
+            "It never buys stamina with currency or changes your team. When Allow Stamina "
+            "Item Use is on and Training Stabilizer Limit is above zero, it may consume owned "
+            "stabilizers only at the training panel when the next planned battle is otherwise "
+            "unaffordable; every bottle is planned under the same budget and reserve, written "
+            "to the pending ledger before confirmation, and checked against its receipt. An "
+            "uncertain outcome stops without retrying. The training queue never uses "
+            "stabilizers. "
             "Uses the default foreground mouse/keyboard, or the experimental "
             "CursorSyncBackground backend for background clicks. Simplified "
             "Chinese UI and 16:9 only."
@@ -76,7 +81,8 @@ class AutoTrainingTask(AutoDailyTask):
         inherited_types = self.config_type
         self.config_type = {}
         for key in (*training_options.SELECTION_KEYS, "Training Mode",
-                    "Training Claim Multiplier", *training_queue.QUEUE_KEYS):
+                    "Training Claim Multiplier", *training_queue.QUEUE_KEYS,
+                    *training_options.TRAINING_ENERGY_DEFAULTS):
             entry = dict(inherited_types[key])
             entry.pop("hidden", None)
             self.config_type[key] = entry

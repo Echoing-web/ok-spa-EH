@@ -3,6 +3,7 @@
 import os
 
 from src.config_options import (
+    game_language_option,
     game_launch_option,
     log_overlay_option,
     mouse_suppression_option,
@@ -46,6 +47,7 @@ config = {
     'config_folder': 'configs',
     'global_configs': [
         game_launch_option,
+        game_language_option,
         privacy_mask_option,
         mouse_suppression_option,
         log_overlay_option,
@@ -140,8 +142,10 @@ config = {
         ['src.daily_tasks_page', 'DailyTasksPage'],
         ['src.run_stats_page', 'RunStatsPage'],
         ['src.gacha_page', 'GachaPage'],
+        ['src.sound_page', 'SoundPage'],
         ['src.accounts_page', 'AccountsPage'],
         ['src.keybindings_page', 'KeybindingsPage'],
+        ['src.patrol_page', 'PatrolRoutesPage'],
         ['src.axis.page', 'AxisPage'],
         ['src.workshop_page', 'WorkshopPage'],
     ],
@@ -152,12 +156,17 @@ config = {
         ['src.tasks.AutoRedeemCodeTask', 'AutoRedeemCodeTask'],
         ['src.tasks.AutoCardGameTask', 'AutoCardGameTask'],
         ['src.tasks.AutoCoffeeTask', 'AutoCoffeeTask'],
+        ['src.tasks.AutoCoffeeIdleTask', 'AutoCoffeeIdleTask'],
         ['src.tasks.AutoHotelTask', 'AutoHotelTask'],
         ['src.tasks.AutoBountyTask', 'AutoBountyTask'],
         ['src.tasks.AutoStreetHuntTask', 'AutoStreetHuntTask'],
+        ['src.tasks.AutoGatherRouteTask', 'AutoGatherRouteTask'],
         ['src.tasks.TaskProfileTask', 'TaskProfileTask'],
         ['src.tasks.DailyAssistanceTask', 'DailyAssistanceTask'],
         ['src.tasks.AutoInspectTask', 'AutoInspectTask'],
+        ['src.tasks.AutoNewspaperTask', 'AutoNewspaperTask'],
+        ['src.tasks.AutoTradePortTask', 'AutoTradePortTask'],
+        ['src.tasks.GachaTask', 'GachaTask'],  # 隐藏任务：仅由「抽卡分析」页的游戏内逐页导入启动
     ],
     'trigger_tasks': [
         ['src.tasks.AutoLoginTask', 'AutoLoginTask'],  # 触发任务：识别到登录界面时点击屏幕进入游戏
@@ -166,7 +175,9 @@ config = {
         ['src.tasks.AutoBattleTask', 'AutoBattleTask'],  # 常驻触发任务：锁敌并长按左键；化解/闪避提示由同一任务内的设置项控制
         ['src.tasks.AutoMapTravelTask', 'AutoMapTravelTask'],  # 常驻触发任务：地图地点详情中自动快速移动/前往并确认
         ['src.tasks.AutoQteAssistTask', 'AutoQteAssistTask'],  # 常驻触发任务：中央圆盘 F 提示自动长按/黄闪连点
-        ['src.axis.task', 'AxisReminderTask'],  # 常驻触发任务：只读提示条，按所选轴显示下一步，不发输入
-        ['src.axis.auto', 'AxisAutoTask'],  # 常驻触发任务：默认关闭，按所选轴自动发键；开启时关闭自动战斗
+        ['src.axis.task', 'AxisTask'],  # 常驻触发任务：默认关闭，按 Mode 选「提醒打轴」（只读提示）或「自动打轴」（发键）
+        ['src.tasks.AutoFollowQuestTask', 'AutoFollowQuestTask'],  # 常驻触发任务：默认关闭，实验性跟随已追踪任务
+        ['src.tasks.AutoPrologueAssistTask', 'AutoPrologueAssistTask'],  # 常驻触发任务：默认关闭，实验性开荒辅助
+        ['src.axis.loop', 'AxisLoopTask'],  # 常驻触发任务：默认关闭，内置编队自动循环（实验）
     ],
 }

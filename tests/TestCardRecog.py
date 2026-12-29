@@ -193,7 +193,7 @@ class RecogPrimitiveTests(unittest.TestCase):
         self.assertEqual(recog.cards(blank), [])
         self.assertEqual(recog.card_top(blank.min(2), 500), 808)
 
-    def test_suit_hues_map_to_upstream_letters(self):
+    def test_suit_hues_map_to_expected_letters(self):
         for suit, expected in (("M", "M"), ("R", "R"), ("F", "F"), ("S", "S")):
             with self.subTest(suit=suit):
                 frame = make_frame([(500, 800, "A", suit)])
@@ -520,7 +520,7 @@ class RecogImportHygieneTests(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom):
                 imported.add((node.module or "").split(".")[0])
         self.assertEqual(imported, {"os", "functools", "cv2", "numpy"})
-        for forbidden in ("silverpalace-auto-ref", "AppData", "os.makedirs",
+        for forbidden in ("external-ref", "AppData", "os.makedirs",
                           "cv2.imwrite", "sys.path", "__main__"):
             self.assertNotIn(forbidden, source)
 

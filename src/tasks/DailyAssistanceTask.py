@@ -76,6 +76,7 @@ class AssistanceRunner(DailyRewardsRunner):
 class DailyAssistanceTask(ForegroundGuard, MyBaseTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.support_schedule_task = True
         self.icon = task_icon("assist")
         self.name = "Daily Assistance"
         self.description = "Experimental. Open the monthly card or dispatch page first, or check activity from the world."

@@ -50,7 +50,7 @@ from src.daily_navigation import (
     classify_frame,
     return_home as shared_return_home,
 )
-from src.daily_rewards import RewardsError
+from src.daily_rewards import RewardsError, STOPPED_MESSAGE
 from src.foreground_click import click_training_point
 from src.frame_geometry import (
     attach_geometry,
@@ -63,13 +63,16 @@ from src.input_guard import is_background_interaction, is_foreground_interaction
 from src.held_inputs import register_pause_listener
 from src import keybindings
 from src.blocking_dialogs import detect_blocking_dialog
-from src.task_control import is_task_cancel, task_stopped
+from src.game_language import canonicalize_text_for_task, english_ocr_fallback_enabled
+from src.runtime_clock import timing_paused
+from src.task_control import is_task_cancel, task_stopped, task_is_disabled
 from src.training_combat import (
     _WEEKLY_OBJECTIVE_SCORE,
     AttackHold,
     CombatPolicy,
     combat_state,
 )
+from src.training_energy import StabilizerReceipt
 from src.training_options import GOAL_MATERIALS
 from src.training_reader import TRAINING_DUNGEON_OPTIONS, TRAINING_GROUPS
 
@@ -198,6 +201,34 @@ _GOAL_TITLE_RIGHT = 960
 _STAMINA_THRESHOLD = 130
 
 
+# 精力补充（稳定剂）页面：1920×1080 坐标和
+# OCR 门禁。只有正文明确写着「消耗1稳定剂补充60精力」时才允许确认，任何
+# 其他补充方式或读不清的页面都不点击确认。
+_REFILL_PLUS = {
+    "prep": (1682, 61),
+    "scroll": (1682, 61),
+    "list": (1682, 61),
+    "difficulty": (1739, 61),
+    "enter": (1739, 61),
+}
+_REFILL_CHOOSE = (1131, 763)
+_REFILL_CONFIRM = (1131, 719)
+_REFILL_CLOSE = (1449, 294)
+_REFILL_OBTAINED = (960, 900)
+_REFILL_TIMEOUT = 8.0
+_REFILL_GAIN = 60
+_REFILL_CAP = 240
+
+
+@dataclass(frozen=True)
+class RefillView:
+    """One verified OCR reading of the 精力补充 dialog."""
+
+    page: str = "unknown"  # choose / amount / obtained / unknown
+    owned: int | None = None
+    energy: int | None = None
+
+
 class TrainingSkip(RuntimeError):
     """The screen is safe to leave but the selected target is not payable."""
 
@@ -229,6 +260,11 @@ class Scene:
     # Diagnostic only: the wide side crest was visible, but neither the forward
     # crest templates nor the distance readout confirmed a reachable reward.
     reward_crest: bool = field(default=False, compare=False)
+    # Steering provenance: the marker came only from the wide side template
+    # (no forward crest).  At the screen edge this hit can flip between the
+    # readout and behind forms from one camera step to the next, so it must not
+    # reverse an in-progress rightward search sweep.
+    reward_side: bool = field(default=False, compare=False)
     # Secondary action on the result page.  Its template position can jitter,
     # and the exit button remains the primary point for leaving the dungeon.
     retry: tuple | None = field(default=None, compare=False)
@@ -300,6 +336,10 @@ def _read(task, frame, region):
     words = []
     for box in boxes:
         raw = getattr(box, "name", None) or getattr(box, "text", "") or ""
+        try:
+            raw = canonicalize_text_for_task(raw, task)
+        except Exception:
+            pass
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(raw)))
         if not text:
             continue
@@ -421,6 +461,86 @@ def _list_target(frame, hit, target):
             and (frame[point[1] - 9:point[1] + 9, x - 50:x - 28, :3].min(axis=2) > 155).mean() > .75):
         return "list", point
     return None
+
+
+def _english_list_target(task, frame, target):
+    """English OCR fallback for a training category card and its Go button.
+
+    Expected regions are the same 1920x1080 calibration as the template path;
+    an unrecognized or ambiguous card/link pair returns ``None`` (no input).
+    """
+    if not english_ocr_fallback_enabled(task) or target not in TRAINING_DUNGEON_OPTIONS:
+        return None
+    group = _category(target)
+    if group is None or frame is None or frame.shape[:2] != (1080, 1920):
+        return None
+    tabs = _read(task, frame, (240, 280, 500, 900))
+    if not any(word.text in _TABS or word.text == _WEEKLY_CATEGORY for word in tabs):
+        return None
+    cards = _read(task, frame, (520, 280, 1770, 920))
+    titles = [word for word in cards if word.text == target]
+    if len(titles) != 1:
+        return None
+    title = titles[0]
+    links = [word for word in cards if word.text == "前往"]
+    matches = [
+        word for word in links
+        if abs(word.x - title.x) * 1920 <= 90
+        and 90 <= (word.y - title.y) * 1080 <= 190
+    ]
+    if len(matches) != 1:
+        return None
+    return "list", (round(matches[0].x * 1920), round(matches[0].y * 1080))
+
+
+def _english_weekly_list_target(task, frame, target):
+    """English OCR fallback for the weekly Major Case Review list."""
+    if not english_ocr_fallback_enabled(task) or target not in _WEEKLY_DUNGEONS:
+        return None
+    if frame is None or frame.shape[:2] != (1080, 1920):
+        return None
+    tabs = [w for w in _read(task, frame, (260, 720, 480, 880))
+            if w.text == _WEEKLY_CATEGORY]
+    if len(tabs) != 1:
+        return None
+    tx, ty = tabs[0].x * 1920, tabs[0].y * 1080
+    if not (315 <= tx <= 385 and 750 <= ty <= 845):
+        return None
+    if ty > 795:
+        return "prep", (round(tx), round(ty))
+    titles = [w for w in _read(task, frame, (480, 270, 1250, 380))
+              if w.text in _WEEKLY_DUNGEONS]
+    if len(titles) != 2 or sum(w.text == target for w in titles) != 1:
+        return None
+    title = next(w for w in titles if w.text == target)
+    links = [w for w in _read(task, frame, (520, 780, 1250, 900))
+             if w.text == "前往"]
+    matches = [
+        w for w in links
+        if abs(w.x - title.x) * 1920 <= 90 and 790 <= w.y * 1080 <= 900
+    ]
+    if len(matches) != 1:
+        return None
+    return "list", (round(matches[0].x * 1920), round(matches[0].y * 1080))
+
+
+def _english_navigation_scene(task, frame):
+    """Explicit-English OCR fallback for the few navigation tab labels."""
+    if not english_ocr_fallback_enabled(task):
+        return Scene()
+    if frame is None or frame.shape[:2] != (1080, 1920):
+        return Scene()
+    menu = _read(task, frame, (470, 400, 700, 560))
+    entries = [w for w in menu if w.text == "城中漫游"]
+    if len(entries) == 1:
+        return Scene("menu", (round(entries[0].x * 1920), round(entries[0].y * 1080)))
+    heading = _read(task, frame, (250, 160, 520, 310))
+    if any(w.text == "城中漫游" for w in heading):
+        tabs = [w for w in _read(task, frame, (510, 170, 800, 300))
+                if w.text == "历练"]
+        if len(tabs) == 1:
+            return Scene("roam", (round(tabs[0].x * 1920), round(tabs[0].y * 1080)))
+    return Scene()
 
 
 def _locked_detail(frame, hit):
@@ -731,11 +851,13 @@ def _reward_marker(frame, hit):
         return Scene("reward_scan", reward_crest=True)
     dx = marker[0] - 960
     label_less = not readout
+    side_only = not forward_crest
     if abs(dx) <= _REWARD_ALIGN_PX:
-        return Scene("reward_walk", reward_dx=dx, reward_crest=label_less)
+        return Scene("reward_walk", reward_dx=dx, reward_crest=label_less,
+                     reward_side=side_only)
     turn = "right" if dx > 0 else "left"
     return Scene("reward_" + turn + ("_small" if abs(dx) < 340 else ""),
-                 reward_dx=dx, reward_crest=label_less)
+                 reward_dx=dx, reward_crest=label_less, reward_side=side_only)
 
 
 def _energy_not_lower(before, after):
@@ -810,6 +932,10 @@ def _goal_words(task, frame):
     words = []
     for box in boxes:
         raw = getattr(box, "name", None) or getattr(box, "text", "") or ""
+        try:
+            raw = canonicalize_text_for_task(raw, task)
+        except Exception:
+            pass
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(raw)))
         if not text:
             continue
@@ -977,8 +1103,12 @@ def _recognize_target(frame, task, hit, target):
     if hit("training_heading", 560, 182, 784, 290, _HEADING_SCORE):
         if _category(target) == _WEEKLY_CATEGORY:
             step = _weekly_list_target(frame, task, hit, target)
+            if not step:
+                step = _english_weekly_list_target(task, frame, target)
         else:
             step = _list_target(frame, hit, target)
+            if not step:
+                step = _english_list_target(task, frame, target)
         if step:
             return Scene(*step, _balance(task, frame, 1571))
         return Scene()
@@ -1146,7 +1276,17 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
         return _difficulty(frame, task, hit, target, enter) if enter else unknown
     if _locked_detail(frame, hit):
         return _difficulty(frame, task, hit, target, None)
-    return unknown if key else _recognize_target(frame, task, hit, target)
+    if key:
+        return unknown
+    scene = _recognize_target(frame, task, hit, target)
+    if scene.page == "unknown" and english_ocr_fallback_enabled(task):
+        if _category(target) == _WEEKLY_CATEGORY:
+            step = _english_weekly_list_target(task, frame, target)
+        else:
+            step = _english_list_target(task, frame, target)
+        if step:
+            return Scene(*step, _balance(task, frame, 1742 if weekly else 1571))
+    return scene
 
 
 def navigation_scene(frame, task, hit):
@@ -1171,7 +1311,11 @@ def navigation_scene(frame, task, hit):
     alt = not esc and hit("hud_alt", 1780, 77, 1895, 135, .81)
     if h and (tab or j) and (esc or alt):
         return Scene("world")
-    return Scene()
+    return _english_navigation_scene(task, frame)
+
+
+class _RewardTimeout(RuntimeError):
+    """A deadline elapsed before an input or while waiting for a frame."""
 
 
 class TrainingFlow:
@@ -1316,17 +1460,31 @@ class TrainingFlow:
         self._reward_deadline = self.clock() + _REWARD_APPROACH_TIMEOUT
         try:
             yield
+        except _RewardTimeout:
+            # Preserve cancellation after leaving any held-key critical section.
+            self.guard()
+            raise
         finally:
             self._reward_deadline = None
 
     def _check_reward_time(self):
         if self._reward_deadline is not None and self.clock() >= self._reward_deadline:
-            self.guard()  # Preserve cancellation during a slow frame or guard.
-            raise RuntimeError("未确认目标指引或交互提示，停止移动")
+            raise _RewardTimeout("未确认目标指引或交互提示，停止移动")
 
-    def _hold_key(self, key, seconds):
+    def _check_reward_key(self):
+        # Also runs under the held-key lock: never wait for a resume here.
+        if task_is_disabled(self.task) or getattr(self.task, "exit_is_set", lambda: False)():
+            raise RewardsError(STOPPED_MESSAGE, code="stopped")
+        if timing_paused(self.task):
+            raise RuntimeError("未确认目标指引或交互提示，停止移动")
+        self._check_reward_time()
+
+    def _check_navigation_input(self):
         self.guard()
         self._check_reward_time()
+
+    def _hold_key(self, key, seconds):
+        self._check_navigation_input()
         if hasattr(self.task, "send_key"):
             self.task.send_key(key, down_time=seconds, after_sleep=.08)
         else:
@@ -1341,11 +1499,7 @@ class TrainingFlow:
         self.session.scroll(point[0] * 1280 / 1920, point[1] * 720 / 1080, -1)
 
     def _turn(self, direction):
-        def check():
-            self.guard()
-            self._check_reward_time()
-
-        turn_view(self.task, self.session, check, direction)
+        turn_view(self.task, self.session, self._check_navigation_input, direction)
 
     def _mouse_down(self):
         if not self._holding:
@@ -1518,10 +1672,15 @@ class TrainingFlow:
 
     def send(self, view, *, reward=False):
         with self._reward_navigation(reward and view.page == "reward_prompt"):
-            self.guard()
-            self._check_reward_time()
-            fresh = self.sample(reward)
-            self._check_reward_time()
+            self._send_checked(view, reward)
+
+    def _send_checked(self, view, reward):
+        # Resolve a cold keybinding before the last guarded frame, never after it.
+        prompt = reward and view.page == "reward_prompt"
+        interact = keybindings.key_for("interact") if prompt else None
+        self._check_navigation_input()
+        fresh = self.sample(reward)
+        self._check_reward_time()
         if not _same_view(view, fresh):
             raise RuntimeError("历练目标已变化，未发送")
         view = fresh
@@ -1537,7 +1696,11 @@ class TrainingFlow:
         elif view.point:
             self._click(view.point)
         elif view.page in ("open_prompt", "reward_prompt"):
-            self._press(keybindings.key_for("interact"))
+            if prompt:
+                self._check_reward_key()
+                self._press(interact)
+            else:
+                self._press(keybindings.key_for("interact"))
         else:
             raise RuntimeError("没有可执行的历练动作")
         self._sleep(.06)
@@ -1852,7 +2015,23 @@ class TrainingFlow:
                 if finished:
                     return view
             elif reward and view.page in _TURNS:
-                self._approach_turn(view, state)
+                side = view.page.split("_", 1)[1].split("_", 1)[0]
+                if (state.last_action == "scan"
+                        and bool(getattr(view, "reward_side", False))
+                        and side == "left"):
+                    # A side-only crest on the left keeps flipping between
+                    # "has a readout" and "behind form" as the camera turns.
+                    # Steering left here would undo the previous rightward
+                    # search turn and bounce between the same two frames
+                    # forever; keep sweeping right until a forward crest is
+                    # confirmed.
+                    view, finished = self._approach_scan(
+                        view, state, prompt, side_only=True)
+                    self._check_reward_time()
+                    if finished:
+                        return view
+                else:
+                    self._approach_turn(view, state)
             else:
                 break
             self._sleep(.06)
@@ -1870,12 +2049,13 @@ class TrainingFlow:
         if uses_foreground_navigation(self.task):
             # 后台窗口消息无法让角色走动，按住移动键前先把游戏切回
             # 真实前台，再用真实键盘按住；转视角同样由 turn_view 切回前台。
-            self.guard()
-            self._check_reward_time()
+            self._check_navigation_input()
+            checks = ({"after_activation": self.guard, "before_press": self._check_reward_key}
+                      if state.reward else {})
             hold_navigation_key(
                 self.task, key, seconds,
                 "未能将游戏切回前台，未在历练中移动",
-                after_sleep=0.08,
+                after_sleep=0.08, **checks,
             )
             self.guard()
         else:
@@ -1893,7 +2073,7 @@ class TrainingFlow:
                 f"领奖标记可见，跟随标记向前移动（第 {state.walk_moves}/{_REWARD_WALK_STEPS} 步）"
             )
 
-    def _approach_scan(self, view, state, prompt):
+    def _approach_scan(self, view, state, prompt, *, side_only=False):
         """Handle a post-battle reward scan; return ``(view, reached_prompt)``."""
         state.walk_streak = 0
         crest_only = bool(getattr(view, "reward_crest", False))
@@ -1933,7 +2113,12 @@ class TrainingFlow:
         state.turns_made += 1
         self._turn("right")
         state.last_action = "scan"
-        note = "，仅见无距离读数的背向标记" if crest_only else ""
+        if side_only:
+            note = "，仅见未确认的侧向标记"
+        elif crest_only:
+            note = "，仅见无距离读数的背向标记"
+        else:
+            note = ""
         self._report_navigation(
             f"未看到可交互的领奖标记{note}，向右转动视角寻找"
             f"（第 {state.scan_turns}/{_REWARD_SEARCH_TURNS} 步，"
@@ -2119,6 +2304,175 @@ class TrainingFlow:
         except Exception:
             pass
 
+    # ---- stamina item (稳定剂) refill -----------------------------------
+    def _refill_text(self, frame, box):
+        return "".join(word.text for word in _read(self.task, frame, box))
+
+    def read_refill_dialog(self, frame):
+        """Recognise one 精力补充 dialog frame; unknown unless all evidence fits."""
+        choose_title = self._refill_text(frame, (470, 268, 640, 318))
+        if choose_title == "精力补充":
+            owned_text = self._refill_text(frame, (838, 506, 940, 536))
+            if (self._refill_text(frame, (740, 568, 1180, 612))
+                    == "消耗1稳定剂补充60精力"
+                    and owned_text.isdigit()
+                    and self._refill_text(frame, (1060, 738, 1204, 790)) == "确认"):
+                energy = _energy(_read(self.task, frame, (1644, 36, 1738, 86)))
+                return RefillView("choose", int(owned_text), energy)
+            return RefillView()
+        if self._refill_text(frame, (565, 312, 732, 362)) == "精力补充":
+            ratio = re.fullmatch(
+                r"1/(\d+)", self._refill_text(frame, (830, 486, 892, 518)))
+            if (ratio
+                    and self._refill_text(frame, (790, 524, 890, 556)) == "稳定剂"
+                    and re.fullmatch(
+                        r"兑换次数:?1", self._refill_text(frame, (870, 574, 1050, 612)))
+                    and self._refill_text(frame, (1060, 694, 1204, 746)) == "确认"):
+                energy = _energy(_read(self.task, frame, (1788, 36, 1880, 86)))
+                return RefillView("amount", int(ratio[1]), energy)
+            return RefillView()
+        if (self._refill_text(frame, (890, 208, 1030, 262)) == "已获得"
+                and "点击空白区域关闭" in self._refill_text(
+                    frame, (850, 970, 1070, 1012))):
+            return RefillView("obtained")
+        return RefillView()
+
+    def _observe_refill(self, accepted, timeout=_REFILL_TIMEOUT):
+        accepted = set(accepted)
+        deadline = self.clock() + timeout
+        last = None
+        while self.clock() < deadline:
+            self.guard()
+            frame = self._capture()
+            view = self.read_refill_dialog(frame)
+            if view.page in accepted:
+                if view == last:
+                    return view
+                last = view
+            else:
+                last = None
+            self._sleep(.08)
+        raise RuntimeError("未确认精力补充页面，停止操作")
+
+    def _close_refill_best_effort(self):
+        try:
+            self._click(_REFILL_CLOSE)
+            self._sleep(.12)
+        except Exception:
+            pass
+
+    def _wait_list_after_refill(self, energy_after):
+        """Wait for the list page again after closing 精力补充.
+
+        A late 「已获得」 overlay is dismissed with its own blank-area click.
+        The list's stamina reading must be at least ``energy_after`` and at most
+        one point higher (natural recovery); anything else stops.
+        """
+        deadline = self.clock() + 10.0
+        last = None
+        while self.clock() < deadline:
+            self.guard()
+            frame = self._capture()
+            overlay = self.read_refill_dialog(frame)
+            if overlay.page == "obtained":
+                self._click(_REFILL_OBTAINED)
+                self._sleep(.15)
+                last = None
+                continue
+            view = self.sample()
+            if view.page == "list" and view.energy is not None:
+                if energy_after <= view.energy <= min(_REFILL_CAP, energy_after + 1):
+                    if last is not None and _same_view(last, view):
+                        return view
+                    last = view
+                else:
+                    raise RuntimeError(
+                        "关闭精力补充后历练列表精力读数与回执不一致，停止操作")
+            else:
+                last = None
+            self._sleep(.08)
+        raise RuntimeError("用药后未确认回到历练列表，停止操作")
+
+    def probe_stabilizers(self, list_view):
+        """Open the refill dialog from the list, read owned bottles and energy, close it.
+
+        No stamina item is consumed.  Returns ``(owned, energy, fresh_list)``.
+        The dialog is only opened after a fresh list frame matches ``list_view``.
+        """
+        fresh = self.sample()
+        if not _same_view(list_view, fresh) or fresh.page != "list" or fresh.energy is None:
+            raise RuntimeError("打开精力补充前页面已变化，未读取稳定剂数量")
+        self._click(_REFILL_PLUS["list"])
+        view = self._observe_refill({"choose"})
+        if view.owned is None or view.energy is None:
+            self._close_refill_best_effort()
+            raise RuntimeError("精力补充页面未读出稳定剂数量或精力，未使用")
+        self._click(_REFILL_CLOSE)
+        refreshed = self._wait_list_after_refill(view.energy)
+        return view.owned, view.energy, refreshed
+
+    def use_stabilizer(self, list_view, plan, *, authorize):
+        """Use exactly one planned stabilizer bottle and verify its receipt.
+
+        ``authorize`` is called immediately before the confirm click; it must
+        durably write the pending-charge record or raise (then nothing is
+        clicked).  A missing or mismatched receipt raises and never retries.
+        """
+        fresh = self.sample()
+        if (not _same_view(list_view, fresh) or fresh.page != "list"
+                or fresh.energy is None or fresh.energy != plan.energy_before):
+            raise RuntimeError("使用稳定剂前页面或精力已变化，未使用")
+        self._click(_REFILL_PLUS["list"])
+        view = self._observe_refill({"choose"})
+        if (view.owned != plan.bottles_before or view.energy != plan.energy_before):
+            self._close_refill_best_effort()
+            raise RuntimeError("精力补充页面与计划的精力或稳定剂数量不符，未使用")
+        self._click(_REFILL_CHOOSE)
+        amount = self._observe_refill({"amount"})
+        if amount.owned != plan.bottles_before or amount.energy != plan.energy_before:
+            self._close_refill_best_effort()
+            raise RuntimeError("稳定剂数量页与计划不符，未使用")
+        authorize(plan)
+        self.guard()
+        self._click(_REFILL_CONFIRM)
+        deadline = self.clock() + 12.0
+        receipt_view = None
+        while self.clock() < deadline:
+            self.guard()
+            frame = self._capture()
+            current = self.read_refill_dialog(frame)
+            if current.page == "obtained":
+                self._click(_REFILL_OBTAINED)
+                self._sleep(.15)
+                continue
+            if current.page == "choose":
+                if current.owned is None or current.energy is None:
+                    raise RuntimeError("用药后精力补充页面读数不完整，停止操作")
+                if (current.owned == plan.bottles_before
+                        and current.energy == plan.energy_before):
+                    # The dialog has not refreshed yet; keep waiting for the
+                    # post-use receipt rather than mistaking old values for a
+                    # wrong receipt.
+                    receipt_view = None
+                    self._sleep(.08)
+                    continue
+                if (current.owned != plan.expected_bottles_after
+                        or not plan.min_energy_after <= current.energy <= plan.max_energy_after):
+                    raise RuntimeError("稳定剂使用回执与计划不符，结果待人工核对")
+                if current == receipt_view:
+                    break
+                receipt_view = current
+            else:
+                receipt_view = None
+            self._sleep(.08)
+        else:
+            raise RuntimeError("未确认稳定剂使用回执，结果待人工核对")
+        receipt = StabilizerReceipt(
+            bottles_after=receipt_view.owned, energy_after=receipt_view.energy)
+        self._click(_REFILL_CLOSE)
+        refreshed = self._wait_list_after_refill(receipt.energy_after)
+        return receipt, refreshed
+
     def enter_and_reach_claim(self, list_view, *, limit, baseline, combat_timeout=270.0):
         """Select the target card, clear highest difficulty, fight, return claim view."""
         if not _energy_not_lower(baseline, list_view.energy):
@@ -2179,9 +2533,9 @@ class TrainingFlow:
         if view.page == "battle_done":
             # 战斗结束后先出现「历练完成」，约 8 秒后才出现「F 领取奖励」提示。
             return self._find_finished_reward_point(), baseline
-        view = self.wait({"reward_walk", "reward_prompt", "reward_scan", *_TURNS}, 14,
-                         reason="未确认战后奖励指引，未移动或领奖", reward=True)
         with self._reward_navigation():
+            view = self.wait({"reward_walk", "reward_prompt", "reward_scan", *_TURNS}, 14,
+                             reason="未确认战后奖励指引，未移动或领奖", reward=True)
             view = self._approach(view, "reward_walk", "reward_prompt", reward=True)
             self.send(view, reward=True)
         view = self.wait({"single", "double", "weekly_single"}, 10,

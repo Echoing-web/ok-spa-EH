@@ -1,4 +1,4 @@
-"""Exercise the upstream capture API without starting Windows sessions or an agent."""
+"""Exercise the capture API without starting Windows sessions or an agent."""
 from concurrent.futures import ThreadPoolExecutor
 import io
 import socket

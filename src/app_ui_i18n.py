@@ -96,6 +96,20 @@ _APP_ZH = {
     "Automatic Update (Pre-release)": "自动更新（含预发布版）",
     # Screenshot privacy: project-owned option shown inside ok-script's page.
     "Screenshot Privacy": "截图隐私",
+    # Game OCR language: project-owned option shown inside ok-script's page.
+    "Game Language": "游戏语言",
+    "Game Interface Language": "游戏界面语言",
+    "Auto": "自动",
+    "Simplified Chinese": "简体中文",
+    "English": "英文",
+    "Extra English OCR Terms": "补充英文 OCR 词条",
+    "Language shown by the game interface for OCR recognition. Auto (default) keeps Simplified Chinese behavior and also translates recognized English OCR words; Simplified Chinese disables English OCR translation; English enables English OCR fallbacks for login, map travel, training lists and daily menus. English template areas without calibrated English screenshots still stop without sending input.": (
+        "游戏界面显示语言（仅用于 OCR 识别）。自动（默认）保持简体中文行为，并额外把识别到的英文词条翻译成简中规范词；简体中文关闭英文 OCR 翻译；英文启用登录、地图传送、历练列表与日常菜单等英文 OCR 回退。尚未校准英文截图的模板流程仍会停止且不发送输入。"
+    ),
+    "Optional extra English OCR mappings, one per line as \"English text = Simplified Chinese canonical text\". They are merged after the built-in vocabulary and are useful for uncalibrated game prompts; no game input or settings are changed.": (
+        "可选的补充英文 OCR 映射，每行一条，格式为“英文文本 = 简中规范文本”。在内置词表之后合并，适合尚未校准的游戏提示；不会更改游戏输入或设置。"
+    ),
+
     "When enabled, the UID in auto-saved, click, manual, and MCP screenshots and in images sent by notifications is covered with solid black. Game recognition still uses the original image. Only a confirmed 16:9 view without dark edge bands uses the fixed UID box; other layouts are replaced with a blank placeholder so a shifted UID cannot leak. Template captures, logs, and reports are not masked; do not share unmasked template-capture images.": (
         "开启后，自动截图、点击截图、手动截图、MCP 截图以及通知外发的图片中的 UID 会用黑色纯色遮挡；游戏识别仍使用原始画面。仅当画面确认为 16:9 且四边没有暗色留边时，才按固定 UID 区域遮挡；其他布局会保存为空白占位图，避免 UID 偏移后漏遮。模板采集、日志和报告不会打码，请勿公开未打码的模板采集图片。"
     ),

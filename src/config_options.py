@@ -69,6 +69,47 @@ privacy_mask_option = ConfigOption(
 )
 
 MOUSE_SUPPRESSION_KEY = 'Suppress Physical Mouse During Controlled Gesture (Experimental)'
+GAME_LANGUAGE_OPTION_NAME = 'Game Language'
+GAME_LANGUAGE_KEY = 'Game Interface Language'
+EXTRA_ENGLISH_OCR_TERMS_KEY = 'Extra English OCR Terms'
+GAME_LANGUAGE_AUTO = 'Auto'
+GAME_LANGUAGE_ZH = 'Simplified Chinese'
+GAME_LANGUAGE_EN = 'English'
+GAME_LANGUAGE_CHOICES = (
+    GAME_LANGUAGE_AUTO,
+    GAME_LANGUAGE_ZH,
+    GAME_LANGUAGE_EN,
+)
+
+game_language_option = ConfigOption(
+    GAME_LANGUAGE_OPTION_NAME,
+    {
+        GAME_LANGUAGE_KEY: GAME_LANGUAGE_AUTO,
+        EXTRA_ENGLISH_OCR_TERMS_KEY: '',
+    },
+    config_type={
+        GAME_LANGUAGE_KEY: {
+            'type': 'drop_down',
+            'options': list(GAME_LANGUAGE_CHOICES),
+        },
+        EXTRA_ENGLISH_OCR_TERMS_KEY: {'type': 'text_edit'},
+    },
+    config_description={
+        GAME_LANGUAGE_KEY: (
+            'Language shown by the game interface for OCR recognition. Auto (default) keeps '
+            'Simplified Chinese behavior and also translates recognized English OCR words; '
+            'Simplified Chinese disables English OCR translation; English enables English OCR '
+            'fallbacks for login, map travel, training lists and daily menus. English template '
+            'areas without calibrated English screenshots still stop without sending input.'
+        ),
+        EXTRA_ENGLISH_OCR_TERMS_KEY: (
+            'Optional extra English OCR mappings, one per line as "English text = Simplified '
+            'Chinese canonical text". They are merged after the built-in vocabulary and are '
+            'useful for uncalibrated game prompts; no game input or settings are changed.'
+        ),
+    },
+)
+
 LOG_OVERLAY_OPTION_NAME = 'Log Overlay'
 LOG_OVERLAY_ENABLED_KEY = 'Show Read-only Task Log Overlay (F8)'
 mouse_suppression_option = ConfigOption(
@@ -107,10 +148,18 @@ __all__ = [
     'GAME_WINDOW_RESOLUTION_KEY',
     'GAME_WINDOW_RESOLUTION_OPTIONS',
     'KEEP_GAME_WINDOW_RESOLUTION',
+    'GAME_LANGUAGE_KEY',
+    'GAME_LANGUAGE_OPTION_NAME',
+    'GAME_LANGUAGE_AUTO',
+    'GAME_LANGUAGE_CHOICES',
+    'GAME_LANGUAGE_EN',
+    'GAME_LANGUAGE_ZH',
+    'EXTRA_ENGLISH_OCR_TERMS_KEY',
     'LOG_OVERLAY_ENABLED_KEY',
     'LOG_OVERLAY_OPTION_NAME',
     'MASK_ENABLED_KEY',
     'MOUSE_SUPPRESSION_KEY',
+    'game_language_option',
     'game_launch_option',
     'log_overlay_option',
     'mouse_suppression_option',

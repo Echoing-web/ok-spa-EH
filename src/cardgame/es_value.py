@@ -1,7 +1,6 @@
 """Production E_s shop valuation, frozen six-round horizon.
 
-Ported from silverpalace-auto's ``es_value.py`` (v1.0.21, MIT).  Pure
-valuation only: no GUI, input or persistence.  ``ValueShop.choose`` returns
+Pure valuation only: no GUI, input or persistence.  ``ValueShop.choose`` returns
 one of ``('buy', slot, None)``, ``('swap', slot, held_index)``,
 ``('reroll', None, None)`` or ``('leave', None, None)``.
 """
@@ -17,9 +16,11 @@ TARGETS = (150, 225, 300, 1500, 2250, 3000, 4000, 6000, 8000, 10000, 15000, 2000
 CORE = {'双射之冠', '饱和集'}
 MODELED = set('储君之冠 偶合之冠 首秀 上流阶层 加冕 金月之冠 霜雪之冠 血蔷之冠 长风之冠 奇数至上 偶数至上 安可 穷途之冠 '
               '节俭 同谋 双子之冠 双射之冠 孪生之冠 默契之冠 二进之冠 同乐之冠 镜中之冠 血亲之冠 亲与爱 顺与从 流淌之冠 '
+              '公信之冠 孤行之冠 稳定结构 群像 奇巧之冠 众者之冠 '
               '承继之冠 最后一战 饱和集 弃子之冠 互斥集 辐射 同盟 跳跃 苦修 特权 白银生长'.split())
 IDS = {'穷途之冠': 'qiongtu', '同盟': 'alliance', '辐射': 'radiate', '苦修': 'kuxiu'}
-GROWTH = {'双射之冠': ('red', 8 * 1.5), '饱和集': ('red', 4 * 1.0), '苦修': ('mult', .3 * .5)}
+GROWTH = {'双射之冠': ('red', 8 * 1.5), '饱和集': ('red', 4 * 1.0), '苦修': ('mult', .3 * .5),
+          '孤行之冠': ('red', 4 * 156 / 32), '稳定结构': ('red', 10 * 10 / 32)}
 
 
 @lru_cache(maxsize=32)
@@ -125,6 +126,8 @@ class ValueShop:
             elif n in MODELED and n not in held:
                 if st.get('no_face') and n in ('加冕', '上流阶层', '首秀', '安可'):
                     continue
+                if not market.compatible(n, held) or not market.matches_effect(n, item.get('desc', '')):
+                    continue
                 rec = self.rec_for(item)
                 if free > 0:
                     yield ('buy', slot, None, dict(st, knowers=st['knowers'] + [rec]), item['price'], 1)
@@ -155,7 +158,7 @@ class ValueShop:
         priority = 1e6 if name in CORE and not last else 0
         return gain - lam * cost - pen + priority, gain
 
-    def choose(self, shop, rerolls, *, allow_sell=True):
+    def choose(self, shop, rerolls, *, allow_sell=True, allow_refresh=True):
         base = self.value(self.st)
         best = None
         for kind, slot, i, new_st, cost, uses in self.candidates(shop):
@@ -173,6 +176,6 @@ class ValueShop:
                 or any(self.refund(k) is not None for k in self.st['knowers']))
         reserve = 0 if left == 1 else self.p['reserve']
         can_refresh = left == 1 or rerolls < self.p['rmax']
-        if left > 0 and room and can_refresh and self.money - (4 + rerolls) >= reserve:
+        if allow_refresh and left > 0 and room and can_refresh and self.money - (4 + rerolls) >= reserve:
             return 'reroll', None, None
         return 'leave', None, None

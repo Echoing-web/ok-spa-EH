@@ -40,6 +40,7 @@ CONTRACT_CASES = (
     ("native acrylic window material", "WINDOW_MATERIAL_REQUIREMENTS", "WINDOW_MATERIAL_SIGNATURES"),
     ("screenshot privacy masking", "SCREENSHOT_PRIVACY_REQUIREMENTS", "SCREENSHOT_PRIVACY_SIGNATURES"),
     ("error screenshot preservation", "ERROR_SCREENSHOTS_REQUIREMENTS", "ERROR_SCREENSHOTS_SIGNATURES"),
+    ("schedule task snapshots", "SCHEDULE_SNAPSHOT_REQUIREMENTS", None),
 )
 
 

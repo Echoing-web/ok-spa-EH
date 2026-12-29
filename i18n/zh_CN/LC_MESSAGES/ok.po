@@ -2182,12 +2182,12 @@ msgstr ""
 "或无法确认体力时不领奖。遇到任何补充体力、行程或购买提示时始终取消。"
 
 msgid ""
-"Opt in to the upstream E_s turn planner: paired rollouts over the full hand,"
-" higher shopping targets and optional knower selling. Off by default. Its "
-"shop rules apply only on rounds 1–13 of the 14-round model; round 14 uses "
-"classic shop rules."
+"Opt in to the E_s turn planner: paired rollouts over the full hand, higher "
+"shopping targets and optional knower selling. Off by default. Its shop rules"
+" apply only on rounds 1–13 of the 14-round model; round 14 uses classic shop"
+" rules."
 msgstr ""
-"启用上游 E_s 出牌规划：对完整手牌做配对推演，采用更高的商店购买目标，并可选择出售知者。默认关闭。其商店规则仅适用于 14 回合模型的第 1–13 "
+"启用 E_s 出牌规划：对完整手牌做配对推演，采用更高的商店购买目标，并可选择出售知者。默认关闭。其商店规则仅适用于 14 回合模型的第 1–13 "
 "回合；第 14 回合使用经典商店规则。"
 
 msgid "Mouse Input (Experimental)"
@@ -2212,7 +2212,7 @@ msgstr ""
 " 200 毫秒；不会提高点击成功判定，仍需真机验证。"
 
 msgid "Claim Activity Rewards"
-msgstr "领取活动页奖励"
+msgstr "领取活动页奖励（旧版兼容）"
 
 msgid ""
 "Opt-in OCR step for the merged 开幕签到 / 十四日推演 page (城中大事). From the world it "
@@ -2683,14 +2683,14 @@ msgid ""
 "rewards only when explicitly enabled, within a bounded count, and only for a"
 " recognised cost of 10 or 20 idle-stamina that the remaining balance can "
 "pay; the default is to hunt without claiming. Never buys idle-stamina "
-"refills. Release builds enable a 16:9 resolution profile only after real "
-"calibration samples; source dev builds may trial that profile unverified for"
-" real-device testing."
+"refills. Registered 16:9 resolution profiles that have no real native "
+"calibration samples yet stay unverified but may be trialled; unknown frames "
+"and unreadable state still stop the task."
 msgstr ""
 "面向简体中文界面、16:9 客户端的纯前台自动刷狼人助手。自动打开高危人员地图、前往巡逻点，按街巷圆环与 HUD "
 "提示寻找伪装成路人的狼人、蜡尸或女妖，靠近并揭发目标，再把战斗交给仓库已有的自动战斗输入。默认只抓不领；只有明确开启领奖时，才在次数上限内、且仅当识别到消耗为"
-" 10 或 20 空闲行程并可由剩余余额支付时领取奖励。从不购买空闲行程补充。正式发布版仅在取得真实样本标定后才启用 16:9 "
-"分辨率档；源码开发版可试用未验证的档位进行真机测试，但不代表已完成适配。"
+" 10 或 20 空闲行程并可由剩余余额支付时领取奖励。从不购买空闲行程补充。尚无原生 16:9 "
+"实机整帧标定的已登记分辨率档保持未验证但可带警告试用；遇到未知画面或无法确认的状态仍会停止任务。"
 
 msgid "Hunts Per Run"
 msgstr "每次运行揭发数"
@@ -2883,3 +2883,2406 @@ msgid ""
 "Seconds an unrecognized frame may persist (for example during a fade) before"
 " inspection stops without sending more input."
 msgstr "未识别画面（例如过渡动画期间）可持续的秒数；超过后巡检停止，不再发送输入。"
+
+msgid "Auto Skill"
+msgstr "自动释放 E 技能"
+
+msgid "Skill Key"
+msgstr "技能按键"
+
+msgid "Skill Hold (s)"
+msgstr "技能按键时长（秒）"
+
+msgid "Skill Cooldown (s)"
+msgstr "技能冷却（秒）"
+
+msgid "Auto Ultimate"
+msgstr "自动释放 Q 终结技"
+
+msgid "Ultimate Key"
+msgstr "终结技按键"
+
+msgid "Ultimate Hold (s)"
+msgstr "终结技按键时长（秒）"
+
+msgid "Ultimate Cooldown (s)"
+msgstr "终结技冷却（秒）"
+
+msgid "Prompt Notifications"
+msgstr "提示响应通知"
+
+msgid ""
+"Send a notification when Auto Resolve or Auto Dodge answers a prompt. Off: "
+"only write the response to the log."
+msgstr "自动化解或自动闪避响应提示时发送系统通知；关闭后仅写入日志。"
+
+msgid ""
+"Press Skill Key when the E skill icon is confirmed ready for two fresh "
+"combat frames and has been dark again since the last press. Off: use the "
+"skill yourself."
+msgstr "连续两帧确认 E 技能图标就绪，且上次按下后图标已重新变暗时，自动按技能键。关闭后由你自己释放技能。"
+
+msgid "Key to press when the E skill icon is ready (default: e)."
+msgstr "E 技能图标就绪时要按下的按键（默认 e）。"
+
+msgid "How long to hold the skill key down, in seconds (0-1; default 0.05)."
+msgstr "技能按键按下的持续时间（秒，0-1，默认 0.05）。"
+
+msgid ""
+"Minimum seconds between two automatic E skill presses (0-10; default 0.45)."
+msgstr "两次自动释放 E 技能之间的最小间隔秒数（0-10，默认 0.45）。"
+
+msgid ""
+"Press Ultimate Key when the Q ultimate icon is confirmed ready for two fresh"
+" combat frames and has reset since the last press. Off: use the ultimate "
+"yourself."
+msgstr "连续两帧确认 Q 终结技图标就绪，且上次按下后已重新变暗时，自动按终结技键。关闭后由你自己释放终结技。"
+
+msgid "Key to press when the Q ultimate icon is ready (default: q)."
+msgstr "Q 终结技图标就绪时要按下的按键（默认 q）。"
+
+msgid ""
+"How long to hold the ultimate key down, in seconds (0-1; default 0.05)."
+msgstr "终结技按键按下的持续时间（秒，0-1，默认 0.05）。"
+
+msgid ""
+"Minimum seconds between two automatic Q ultimate presses (0-10; default "
+"0.45)."
+msgstr "两次自动释放 Q 终结技之间的最小间隔秒数（0-10，默认 0.45）。"
+
+msgid ""
+"For in-game simplified combat with offensive assistance enabled: when the "
+"combat HUD appears, press the lock button once (middle by default), then "
+"hold the left button for combos. An already locked target is left alone. "
+"Keep the hold through brief HUD gaps in combat effects, and release it when "
+"combat cannot be confirmed. While the task is enabled, it answers the 化解 "
+"prompt with Space and the 闪避 prompt with the dodge key, and presses the "
+"configured E skill or Q ultimate key once that icon is confirmed ready on "
+"two consecutive frames; the held attack is chained back afterwards. Turn "
+"Auto Resolve, Auto Dodge, Auto Skill or Auto Ultimate off to handle that "
+"input yourself."
+msgstr ""
+"配合游戏内简化战斗并开启进攻辅助：识别到战斗界面后，按一次鼠标中键锁定目标，再按住鼠标左键完成连击。已经锁定的目标不会重复按键。战斗特效导致界面短暂消失时保持按住，无法确认战斗状态时松开。任务启用期间，识别到「化解」提示时按空格，识别到「闪避」提示时按配置的闪避键，并在"
+" E 技能或 Q 终结技图标连续两帧确认就绪后按配置的技能键；随后从新画面恢复按住攻击。可分别关闭「自动化解」「自动闪避」「自动释放 E "
+"技能」「自动释放 Q 终结技」，由你自己处理对应输入。"
+
+msgid ""
+"Automatically select and clear a training dungeon and claim its rewards. "
+"Pick a category under Training Dungeon Category and then a dungeon in the "
+"second-level list; 暂未选择 is the default and does not run. The task opens 待办事项"
+" → 漫游 → 历练, selects the matching category tab and dungeon card, travels to "
+"the entrance, chooses the highest unlocked difficulty, fights and claims the"
+" planned reward. Weekly 重案回顾 dungeons are supported as well: they enter "
+"through the party page with the current team, always claim the single "
+"60-stamina reward and stop when this week's reward count is used up. Choose "
+"a fixed number of completed battles, or keep running while you have enough "
+"stamina for the next battle; a doubled claim still counts as one run. "
+"Optionally enable Training Queue to run up to eight category/dungeon/run-"
+"count entries in order under the same stamina budget and reserve. Each "
+"charge and receipt is verified before continuing. It never buys stamina with"
+" currency or changes your team. When Allow Stamina Item Use is on and "
+"Training Stabilizer Limit is above zero, it may consume owned stabilizers "
+"only at the training panel when the next planned battle is otherwise "
+"unaffordable; every bottle is planned under the same budget and reserve, "
+"written to the pending ledger before confirmation, and checked against its "
+"receipt. An uncertain outcome stops without retrying. The training queue "
+"never uses stabilizers. Uses the default foreground mouse/keyboard, or the "
+"experimental CursorSyncBackground backend for background clicks. Simplified "
+"Chinese UI and 16:9 only."
+msgstr ""
+"自动选择并通关历练副本、领取奖励。先在「历练副本分类」中选择分类，再在下方出现的二级列表中选择副本；默认为「暂未选择」，此时不会运行。任务会打开 "
+"待办事项 → 漫游 → "
+"历练，选择对应分类页签与副本卡片，前往副本入口，选择最高已解锁难度，战斗并领取计划中的奖励。也支持周本重案回顾：通过搭档页进入并沿用当前队伍，固定按单倍领取"
+" 60 精力档奖励，本周次数用尽后停止。可选择固定完成次数，或持续挑战直到剩余体力不足以进行下一场战斗；每场战斗领奖一次计 1 次，双倍领取也只算 1 "
+"次。可选择启用历练队列，在相同的精力预算与预留下，按顺序执行最多 8 "
+"条「分类/副本/场数」条目。每次扣费与结算回执都核对后才继续。不会购买体力或更换队伍。开启「允许使用体力道具」且「稳定剂使用上限」大于 0 "
+"时，仅当下一场计划战斗原本无法负担时，才会在历练面板消耗已拥有的稳定剂；每瓶都按相同的预算与预留规划，在确认前写入待核账本并核对药数与精力回执，结果不明会停止且不重试。历练队列永不使用稳定剂。默认使用前台键鼠，也可选用实验性的"
+" CursorSyncBackground 后台后端；仅支持简体中文界面和 16:9。"
+
+msgid ""
+"Choose the dungeon to clear automatically in this category. The task selects"
+" this card in the game's training list and takes the highest unlocked "
+"difficulty. Use Training Mode below to run until stamina is insufficient or "
+"for a fixed number of completed runs, and Training Claim Multiplier to "
+"choose single or doubled rewards (2x falls back to a single claim when 60 is"
+" unaffordable but 30 is not). Weekly 重案回顾 dungeons always claim the single "
+"60-stamina reward, ignore the multiplier setting, fight with the current "
+"team, and stop when this week's reward count is used up. It never buys "
+"stamina or changes your team."
+msgstr ""
+"选择此分类中要自动通关的副本。任务会在游戏历练列表中选中这张卡片，并选择最高已解锁难度。可在下方「历练模式」中选择刷到体力不足或固定完成轮数，并通过「领奖倍率」选择单倍或双倍奖励（双倍在"
+" 60 精力无法负担但 30 精力可负担时会自动降为单倍）。周本重案回顾固定按单倍领取 60 "
+"精力档奖励，忽略「领奖倍率」设置，沿用当前队伍战斗，并在本周可收取次数用尽后停止。不会购买体力或更换队伍。"
+
+msgid ""
+"Auto and 2x claim the doubled reward whenever the current stamina and "
+"remaining budget can pay 60; when only 30 can be paid they automatically "
+"fall back to a single claim. Explicit 1x always claims 30. Weekly 重案回顾 "
+"dungeons always claim the single 60-stamina reward."
+msgstr ""
+"「自动」和「双倍」在当前精力与剩余预算足够支付 60 时领取双倍奖励；只够支付 30 时自动降为单倍领取。显式选择「单倍」始终按 30 "
+"精力单倍领取。周本重案回顾固定按单倍领取 60 精力档奖励。"
+
+msgid ""
+"Explicitly allow consuming stabilizer bottles when the current stamina "
+"cannot pay the next planned battle. Off by default; without this "
+"authorization no item is opened or used. Each use is verified by its bottle-"
+"count and stamina receipt and stops without retrying if the outcome is "
+"uncertain. The training queue never uses stabilizers."
+msgstr ""
+"显式允许在当前精力无法支付下一场计划战斗时消耗稳定剂。默认关闭；未开启授权时不会打开或使用任何道具。每次使用都会核对药数与精力回执，结果不明时停止且不重试。历练队列永不使用稳定剂。"
+
+msgid ""
+"Maximum stabilizer bottles this run may consume (0-10); 0 disables use even "
+"when Allow Stamina Item Use is on. Each bottle is planned only when it "
+"unlocks an affordable battle under the same budget and reserve, and the "
+"queue never uses them."
+msgstr ""
+"本次运行最多可消耗的稳定剂瓶数（0-10）；设为 0 "
+"时即使开启「允许使用体力道具」也不会使用。只有能解锁一场符合相同预算与预留的战斗时才会规划使用，历练队列永不使用。"
+
+msgid ""
+"Automatically plays the Redvine card campaign: recognises your own hand, "
+"chooses plays and discards, shops, retries losses and advances characters "
+"and difficulties until all are cleared. Foreground only; Simplified Chinese "
+"UI with a 16:9 game client. Automatic claiming is enabled by default; each "
+"claim costs 5 travel passes. Stamina or travel-pass refill/supplement "
+"prompts are always cancelled and stop the task; End of Redvine is only "
+"entered when Finale Mode explicitly enables it. Advice Only never clicks, "
+"buys or closes popups."
+msgstr ""
+"自动进行红藤卡牌战役：识别自身手牌并选择出牌与弃牌，完成商店购买，失败重试并推进角色与难度直到全部通关。仅支持前台与简体中文界面（16:9，1920×1080"
+" 参考分辨率）。默认自动领奖，每次消耗 5 "
+"行程；遇到体力或行程补充/购买提示一律取消并停止任务；仅在终局模式明确允许时进入红藤之末。只看建议模式绝不点击、购买或关闭弹窗。"
+
+msgid "Card Strategy"
+msgstr "出牌策略"
+
+msgid "Advice Only"
+msgstr "只看建议"
+
+msgid "Character"
+msgstr "出战角色"
+
+msgid "Progression Mode"
+msgstr "推进模式"
+
+msgid "Skip Cleared"
+msgstr "跳过已通关"
+
+msgid "Reorder Informants"
+msgstr "知者重排"
+
+msgid "Runs"
+msgstr "次数"
+
+msgid "Retry On Defeat"
+msgstr "失败自动重试次数"
+
+msgid "Shop Enabled"
+msgstr "启用商店"
+
+msgid "Refresh Shop"
+msgstr "允许刷新商店"
+
+msgid "Auto Switch Role"
+msgstr "自动换角色"
+
+msgid "Continue After Claim"
+msgstr "领奖后继续下一关"
+
+msgid "Speed Up"
+msgstr "启用倍速按钮"
+
+msgid "Finale Mode"
+msgstr "终局模式"
+
+msgid "Coffee Idle Cleanup"
+msgstr "速清空闲行程"
+
+msgid ""
+"Automatically serves customers in Coffee Workshop (Simplified Chinese UI, "
+"16:9 at 1920x1080 reference). Daily finishes every unstarred Daily Service "
+"level; Fast repeats the quick Daily clear; Peak repeats the full Peak "
+"Service shift. Supports automatic or fixed level selection, a round limit, a"
+" verified idle-stamina reserve, explicit opt-in travel-plan refill policy, "
+"auto navigation/exit modes and a total timeout. Never buys stamina; an "
+"insufficient-stamina prompt is cancelled and the task stops."
+msgstr ""
+"自动完成咖啡工坊营业（简体中文界面，参考分辨率 1920×1080、画面比例 "
+"16:9）。日常模式完成所有未满星的日常营业关卡；速刷模式循环日常速刷；峰值模式循环完成整局峰值营业。支持自动或固定关卡选择、营业局数上限、按实际读数核对的空闲行程保留值、显式授权的行程计划表补体策略、自动前往/退出模式和总超时。绝不购买体力：遇到体力不足提示会取消并停止任务。"
+
+msgid ""
+"Quickly cleans up idle itinerary in Coffee Workshop (Simplified Chinese UI, "
+"16:9 at 1920x1080 reference). Each round serves 5 cups, exits service early "
+"and claims the 20-idle-stamina 理论与实践 reward; Consumption Mode All keeps "
+"going until stamina is insufficient (up to 15 claims / 300 points per run), "
+"while Partial stops after Partial Claim Limit (1-15). Before every claim it "
+"verifies OCR balance, the 20-point cost and the paid receipt; incomplete or "
+"mismatched readings stop without clicking or leave the claim pending. It "
+"never buys stamina, never uses Travel Plan items to refill and never changes"
+" daily queue steps. A 60-86400 second total timeout stops the run and "
+"releases held input."
+msgstr ""
+"在咖啡工坊中快速清理空闲行程（简体中文界面，参考分辨率 1920×1080、画面比例 16:9）。每轮做满 5 杯后提前结束经营，并领取消耗 20 "
+"空闲行程的「理论与实践」奖励；消耗模式「全部」会持续到空闲行程不足（每轮最多 15 次 / 300 "
+"点），「部分」在达到部分领取次数（1–15）后停止。每次领奖前都会核对 OCR 读取的空闲行程余额、20 "
+"点消耗与到账回执；读数不完整或不符时会停在点击前，或将领取保留为待核记录。它不会购买体力、不会使用行程计划表补体，也不会改动日常队列步骤。总超时（60–86400"
+" 秒）到期会停止任务并释放按住的输入。"
+
+msgid ""
+"Daily/Fast level selection: Auto = Daily unstarred progression and Fast "
+"理论与实践; Highest Unlocked or Level 1–7 selects a fixed level. Peak ignores it."
+msgstr "日常/速刷关卡：自动＝日常按未通关关卡推进、速刷默认「理论与实践」；最高已解锁或第 1–7 关表示固定关卡；峰值模式忽略此项。"
+
+msgid ""
+"Maximum shifts/rounds to start in this run (0–99). Zero runs until the claim"
+" limit or stamina stops the task."
+msgstr "本轮最多开始的营业局数（0–99）。0 表示一直运行到领奖上限或体力自然停止。"
+
+msgid ""
+"Idle stamina kept unspent (0–300). Above zero, each claim verifies fresh OCR"
+" balance and cost and stops before claiming if the reserve would be crossed "
+"or readings are incomplete."
+msgstr "保留不用的空闲行程（0–300）。大于零时，每次领奖都会用最新 OCR 核对余额与扣费；若领取后会低于保留值或读数不完整，会在点击前停止。"
+
+msgid ""
+"Explicit opt-in to use owned 行程计划表 items only when idle stamina is short. "
+"Default off. The built-in session has no calibrated backpack/modal adapter, "
+"so unverifiable inventory, count or receipt stops without spending; stamina "
+"is never bought and crystals are never used."
+msgstr ""
+"显式允许在空闲行程不足时仅使用背包中的「行程计划表」补体；默认关闭。内置会话尚未校准背包/弹窗适配器，库存、数量或回执无法核对时会保守停止且不消耗道具；绝不购买体力或使用晶体。"
+
+msgid ""
+"Enter and Stay navigates to the workshop if needed and stops on the final "
+"screen; Enter and Exit also runs the safe exit adapter after a verified "
+"finish; Lobby Only never navigates and requires starting inside the "
+"workshop."
+msgstr "进入与退出方式：前往并停留在最终画面；前往并在完成后通过安全离场适配器退出；仅大厅不自动前往，必须已在咖啡工坊界面启动。"
+
+msgid ""
+"Maximum total run time in seconds (60–86400); on expiry the task stops and "
+"releases held input."
+msgstr "本轮总超时时间（秒，60–86400）；到期后任务停止并释放按住的输入。"
+
+msgid ""
+"All claims until idle stamina is insufficient (up to 15 claims / 300 points "
+"per run); Partial stops after Partial Claim Limit."
+msgstr "全部：持续领取到空闲行程不足（每轮最多 15 次 / 300 点）；部分：达到部分领取次数后停止。"
+
+msgid ""
+"Claims allowed in Partial mode (1-15). Ignored when Consumption Mode is All."
+msgstr "部分模式下允许的领奖次数（1–15）；全部模式忽略。"
+
+msgid ""
+"Maximum total run time in seconds (60-86400); on expiry the task stops and "
+"releases held input."
+msgstr "本轮总超时时间（秒，60–86400）；到期后任务停止并释放按住的输入。"
+
+msgid "Shop Level"
+msgstr "关卡选择"
+
+msgid "Max Runs"
+msgstr "营业局数"
+
+msgid "Reserve Idle Stamina"
+msgstr "保留空闲行程"
+
+msgid "Allow Travel Plan Refill"
+msgstr "允许行程计划表补体"
+
+msgid "Navigation"
+msgstr "自动前往/退出"
+
+msgid "Total Timeout (s)"
+msgstr "总超时（秒）"
+
+msgid "Classic"
+msgstr "经典策略"
+
+msgid "E_s"
+msgstr "E_s 策略"
+
+msgid "Flush Priority"
+msgstr "同色优先"
+
+msgid "Smart Speedrun"
+msgstr "综合速通"
+
+msgid "Classic Value"
+msgstr "原版估分"
+
+msgid "Orphan Growth"
+msgstr "孤行成长流（试验）"
+
+msgid "High Score"
+msgstr "高分稳过（试验）"
+
+msgid "Auto Max"
+msgstr "自动最高已解锁"
+
+msgid "I"
+msgstr "I 门外人大厅"
+
+msgid "II"
+msgstr "II 公共休息室"
+
+msgid "III"
+msgstr "III 静默廊道"
+
+msgid "IV"
+msgstr "IV 竞秘者沙龙"
+
+msgid "V"
+msgstr "V 圆桌小厅"
+
+msgid "VI"
+msgstr "VI 丝绒耳室"
+
+msgid "VII"
+msgstr "VII 烛照之台"
+
+msgid "VIII"
+msgstr "VIII 红藤深处"
+
+msgid "Red Rose"
+msgstr "红蔷薇"
+
+msgid "Alf"
+msgstr "阿芙"
+
+msgid "Lorin"
+msgstr "劳伦"
+
+msgid "Bentham"
+msgstr "边沁"
+
+msgid "Argos"
+msgstr "尔阁"
+
+msgid "Gratia"
+msgstr "库拉蒂"
+
+msgid "Climb All Characters"
+msgstr "全角色推进"
+
+msgid "Climb Difficulties"
+msgstr "单角色升难度"
+
+msgid "Single"
+msgstr "单局重复"
+
+msgid "Tally"
+msgstr "点击结算"
+
+msgid "Finale"
+msgstr "进入红藤之末"
+
+msgid ""
+"Play and shop policy: Classic (default), E_s, Flush Priority, Smart "
+"Speedrun, Classic Value, Orphan Growth (experimental) or High Score "
+"(experimental). Use E_s Strategy still selects E_s when Card Strategy is "
+"Classic."
+msgstr ""
+"出牌与商店策略：经典（默认）、E_s、同色优先、综合速通、原版估分、孤行成长流（试验）或高分稳过（试验）。当出牌策略为经典时，使用 E_s "
+"策略开关仍会启用 E_s。"
+
+msgid ""
+"Read-only coaching mode. Reads the current hand and shop and logs the "
+"selected strategy's suggestions without clicking, buying, selling or closing"
+" any popup. Disabled by default."
+msgstr "只读建议模式。读取当前手牌与商店并记录所选策略的建议，不点击、不购买、不出售也不关闭任何弹窗。默认关闭。"
+
+msgid ""
+"Redvine difficulty for newly started runs: Auto Max picks the next unlocked "
+"difficulty from the character page progress; I through VIII selects that "
+"row. Default Auto Max."
+msgstr "新开局使用的红藤难度：自动最高已解锁会按角色页进度选择下一个已解锁难度；I 到 VIII 选择对应行。默认自动最高已解锁。"
+
+msgid ""
+"Character deck to play: Auto keeps the current lobby character; Red Rose, "
+"Alf, Lorin, Bentham, Argos or Gratia switches to that character. Default "
+"Auto."
+msgstr "要出战的角色牌组：自动沿用大厅当前角色；红蔷薇、阿芙、劳伦、边沁、尔阁或库拉蒂会切换到指定角色。默认自动。"
+
+msgid ""
+"Progression Mode: Climb All Characters (default) advances across unlocked "
+"characters; Climb Difficulties stays on one character; Single repeats the "
+"selected difficulty for Runs games."
+msgstr "全角色推进（默认）会在已解锁角色间依次推进；单角色升难度停留在一个角色；单局重复按局数重复当前难度。"
+
+msgid ""
+"When enabled (default), a character shown as fully cleared is skipped to the"
+" next character in Climb All Characters mode. Disable to replay cleared "
+"stages."
+msgstr "启用时（默认），全角色推进模式下会跳过显示为已通关的角色并切换下一个角色。关闭后可重打已通关关卡。"
+
+msgid ""
+"Before playing, drag held Knowers into the score-maximizing slot order using"
+" the foreground pointer gesture. Disabled by default; requires a session "
+"that supports dragging."
+msgstr "出牌前使用前台指针拖拽将持有的知者按最高分槽位顺序排列。默认关闭；需要会话支持拖拽。"
+
+msgid ""
+"Number of completed games in Single progression mode (1–99, default 1). "
+"Ignored while climbing difficulties or characters."
+msgstr "单局重复模式下要完成的局数（1–99，默认 1）。在升难度或全角色推进模式下忽略此项。"
+
+msgid ""
+"Automatic free retries after a lost round before stopping (0–99, default 4)."
+" Zero stops on the first defeat. Wins reset the consecutive-loss counter."
+msgstr "失败后自动免费重试的次数，超过后停止（0–99，默认 4）。设为 0 时首次失败即停止。胜利会清零连续失败计数。"
+
+msgid ""
+"Allow in-game shop purchases, sales and upgrades. When disabled the task "
+"only leaves the shop via Next and never buys, sells or refreshes. Enabled by"
+" default."
+msgstr "允许在游戏商店中购买、出售与升级。关闭后任务只通过下一回合离开商店，绝不购买、出售或刷新。默认启用。"
+
+msgid ""
+"Allow spending the run's secret clues to refresh shop offers. Disabled skips"
+" the refresh button in both classic and E_s shops. Enabled by default."
+msgstr "允许花费本局秘闻刷新商店商品。关闭后在经典与 E_s 商店中都会跳过刷新按钮。默认启用。"
+
+msgid ""
+"When a character is cleared in Climb All Characters mode, switch to the next"
+" unlocked character. Disabled stops after the current character. Enabled by "
+"default."
+msgstr "全角色推进模式下角色通关后自动切换到下一个未锁定角色。关闭后当前角色完成后停止。默认启用。"
+
+msgid ""
+"After a won game reaches settlement and rewards are claimed or skipped, "
+"continue to the next stage instead of stopping. Enabled by default."
+msgstr "胜利结算并完成领奖或跳过后，继续下一关而不是停止任务。默认启用。"
+
+msgid ""
+"Click the table's 2x speed control when the current speed is readable as 1.0"
+" and verify it changes to 2.0; unreadable speed is left unchanged. Disabled "
+"by default."
+msgstr "当前速度可读为 1.0 时点击桌面的两倍速按钮并核对是否变为 2.0；无法读取速度时保持原样。默认关闭。"
+
+msgid ""
+"Finale Mode: settlement choice at 红藤尽头: Tally (default) clicks 结算; Finale "
+"enters 红藤之末; Auto enters it only when rewards are enabled."
+msgstr "红藤尽头的结算选择：点击结算（默认）会点结算；进入红藤之末会进入终局；自动则仅在启用领奖时进入红藤之末。"
+
+msgid ""
+"Overall time limit in seconds for the whole run, including retries and "
+"shopping; default 7200, valid 30–7200. The task stops when the limit is "
+"reached."
+msgstr "整次任务的总时间上限（秒），包含重试与购物；默认 7200，有效范围 30–7200。达到上限后任务停止。"
+
+msgid "Card Strategy must be a supported strategy option."
+msgstr "出牌策略必须是受支持的策略选项。"
+
+msgid "Difficulty must be Auto Max or I through VIII."
+msgstr "红藤难度必须是自动最高已解锁或 I 到 VIII。"
+
+msgid "Character must be Auto or a supported character."
+msgstr "出战角色必须是自动或受支持的角色。"
+
+msgid ""
+"Progression Mode must be Climb All Characters, Climb Difficulties or Single."
+msgstr "推进模式必须是全角色推进、单角色升难度或单局重复。"
+
+msgid "Finale Mode must be Tally, Finale or Auto."
+msgstr "终局模式必须是点击结算、进入红藤之末或自动。"
+
+msgid "Runs must be an integer from 1 to 99."
+msgstr "次数必须是 1 到 99 的整数。"
+
+msgid "Retry On Defeat must be an integer from 0 to 99."
+msgstr "失败自动重试次数必须是 0 到 99 之间的整数。"
+
+msgid "Total Timeout (s) must be an integer from 30 to 7200."
+msgstr "总超时（秒）必须是 30 到 7200 之间的整数。"
+
+msgid ""
+"When the current character is cleared, report success and stop instead of "
+"advancing to the next character. Disabled by default."
+msgstr "当前角色通关后报告成功并停止，不再推进到下一角色。默认关闭。"
+
+msgid ""
+"Climb All Characters (default) advances across unlocked characters; Climb "
+"Difficulties stays on one character; Single repeats the selected difficulty "
+"for Runs games."
+msgstr "全角色推进（默认）会在已解锁角色间依次推进；单角色升难度停留在一个角色；单局重复按局数重复当前难度。"
+
+msgid ""
+"Settlement choice at 红藤尽头: Tally (default) clicks 结算; Finale enters 红藤之末; "
+"Auto enters it only when rewards are enabled."
+msgstr "红藤尽头的结算选择：点击结算（默认）会点结算；进入红藤之末会进入终局；自动则仅在启用领奖时进入红藤之末。"
+
+msgid "Consumption Mode"
+msgstr "消耗模式"
+
+msgid "Partial Claim Limit"
+msgstr "部分领取次数"
+
+msgid "Highest Unlocked"
+msgstr "最高已解锁"
+
+msgid "Enter and Stay"
+msgstr "前往并停留"
+
+msgid "Enter and Exit"
+msgstr "前往并退出"
+
+msgid "Lobby Only"
+msgstr "仅大厅"
+
+msgid "All"
+msgstr "全部"
+
+msgid "Partial"
+msgstr "部分"
+
+msgid "Level must be Auto, Highest Unlocked, or Level 1 through Level 7."
+msgstr "关卡必须是自动、最高已解锁或第 1 至第 7 关。"
+
+msgid "Max Runs must be an integer from 0 to 99."
+msgstr "营业局数必须是 0 至 99 的整数。"
+
+msgid "Reserve Idle Stamina must be an integer from 0 to 300."
+msgstr "保留空闲行程必须是 0 至 300 的整数。"
+
+msgid "Allow Travel Plan Refill must be true or false."
+msgstr "允许行程计划表补体必须是 true 或 false。"
+
+msgid "Navigation must be Enter and Stay, Enter and Exit, or Lobby Only."
+msgstr "自动前往/退出必须是前往并停留、前往并退出或仅大厅。"
+
+msgid "Total Timeout (s) must be an integer from 60 to 86400."
+msgstr "总超时必须是 60 至 86400 秒的整数。"
+
+msgid "Consumption Mode must be All or Partial."
+msgstr "消耗模式必须是全部或部分。"
+
+msgid "Partial Claim Limit must be an integer from 1 to 15."
+msgstr "部分领取次数必须是 1 至 15 的整数。"
+
+msgid "Coffee Idle Cleanup run finished."
+msgstr "速清空闲行程已完成。"
+
+msgid "Level 1"
+msgstr "第 1 关"
+
+msgid "Level 2"
+msgstr "第 2 关"
+
+msgid "Level 3"
+msgstr "第 3 关"
+
+msgid "Level 4"
+msgstr "第 4 关"
+
+msgid "Level 5"
+msgstr "第 5 关"
+
+msgid "Level 6"
+msgstr "第 6 关"
+
+msgid "Level 7"
+msgstr "第 7 关"
+
+msgid "Daily Newspaper"
+msgstr "每日发报"
+
+msgid ""
+"Open the Newspaper (发报) page from the Esc menu, drag up to four candidate "
+"news cards into the four blank layout slots, deliver the plate, confirm "
+"publication and return to the world after receiving the free daily reward. "
+"The default Auto Synergy strategy follows the verified four-slot main-first "
+"drag order; Quick Top Fill uses the same verified top-candidate drag "
+"sequence. Requires the Simplified Chinese UI, a 16:9 foreground game window "
+"and manual start. The task stops without further input on unrecognized "
+"pages, when no news is available, when the publish button is not uniquely "
+"recognized, or when a result is unconfirmed. The publish click is recorded "
+"in the pending-charge ledger first and an unconfirmed publication is never "
+"retried automatically."
+msgstr ""
+"从 Esc 菜单打开「发报」页面，将最多 4 张候选讯息拖入 4 "
+"个空白版面槽位，交付印版、确认发行，并在领取每日免费奖励后返回大世界。默认的智能顺位填稿按已验证的四栏主版优先拖放顺序执行；快速顶部填稿沿用同一套已验证的顶部候选卡拖放路径。需要简体中文界面、16:9"
+" "
+"前台游戏窗口并手动启动。遇到无法识别的页面、暂无可用讯息、无法唯一识别发布按钮或结果未确认时会停止且不再输入。发布点击会先写入待核扣费账本，未确认的发行不会自动重试。"
+
+msgid "Newspaper Strategy"
+msgstr "发报填稿策略"
+
+msgid "auto_synergy"
+msgstr "智能顺位填稿"
+
+msgid "quick_fill"
+msgstr "快速顶部填稿"
+
+msgid ""
+"auto_synergy (Auto Synergy Fill) is the default and follows the verified "
+"four-slot main-first drag order. quick_fill (Quick Top Fill) uses the same "
+"verified top-candidate drag sequence. Both stop immediately when the "
+"candidate panel shows no more news and never click an unconfirmed publish "
+"button."
+msgstr ""
+"auto_synergy（智能顺位填稿）为默认值，按已验证的四栏主版优先拖放顺序填稿；quick_fill（快速顶部填稿）沿用同一套已验证的顶部候选卡拖放路径。两种策略在候选区显示暂无更多讯息时都会立即停止拖放，也不会点击未确认的发布按钮。"
+
+msgid "Unknown newspaper strategy. Choose auto_synergy or quick_fill."
+msgstr "未知的发报策略，请选择 auto_synergy（智能顺位填稿）或 quick_fill（快速顶部填稿）。"
+
+msgid "Trade Port Exchange (Silver)"
+msgstr "银河商港银币兑换"
+
+msgid ""
+"Opt-in Silver Coin shopping helper for the 银河商港 / 内幕交换 page in the "
+"Simplified Chinese game UI. By default it is read-only: it navigates to the "
+"Trade Port, checks the selected whitelist preset and reports prices, stock "
+"and Silver balance without clicking Confirm. Enable Allow Silver Purchases "
+"to buy one unit of each eligible whitelisted item per run, up to Max "
+"Purchases Per Run, only when the modal is 道具详情, the item is whitelisted, "
+"stock remains and the post-purchase Silver balance stays at or above Minimum"
+" Silver Reserve. Paid currency, top-up and paid-shop keywords abort "
+"immediately. Every purchase click is recorded in the pending-charge ledger "
+"first and only a verified Silver balance decrease settles it; an unconfirmed"
+" result stops the task and blocks further Trade Port purchases until "
+"manually reviewed. Requires a 16:9 foreground game window and manual start."
+msgstr ""
+"面向简体中文界面「银河商港 / "
+"内幕交换」页面的显式开启式银币兑换助手。默认只读：导航到银河商港，检查所选白名单预设并报告价格、库存和银币余额，不点击确认。开启「允许银币购买」后，仅在弹窗为「道具详情」、商品命中白名单、库存仍有剩余且扣款后银币不低于「保留银币下限」时，每轮为每种符合条件的白名单商品购买"
+" 1 "
+"件，最多不超过「单次最多购买数」。出现付费货币、充值或付费商店关键词时立即中止。每次购买点击都会先写入待核扣费账本，只有核实银币余额按价格扣减后才结算；结果未确认时会停止任务并阻止后续银河商港购买，直到人工核对。需要"
+" 16:9 前台游戏窗口并手动启动。"
+
+msgid "Allow Silver Purchases"
+msgstr "允许银币购买"
+
+msgid "Trade Port Items"
+msgstr "白名单兑换项"
+
+msgid "Minimum Silver Reserve"
+msgstr "保留银币下限"
+
+msgid "Max Purchases Per Run"
+msgstr "单次最多购买数"
+
+msgid ""
+"Explicit opt-in for actual purchases. While off, the task only opens item "
+"details, reports price, stock and balance, and cancels every modal; it never"
+" clicks Confirm."
+msgstr "显式开启实际购买。关闭时任务只打开道具详情、报告价格/库存/余额并取消每个弹窗，不会点击确认。"
+
+msgid ""
+"Whitelist preset: recommended checks Reactor Crystals and Keys; all_mats "
+"adds EXP books and bookmarks; all_with_gifts adds all whitelisted materials "
+"and gifts; gifts_only checks gifts only. Paid items and paid currency are "
+"never included."
+msgstr ""
+"白名单预设：recommended 检查反应釜晶体与钥匙；all_mats 增加养成书与书签；all_with_gifts "
+"增加全部白名单素材与礼物；gifts_only 仅检查礼物。绝不包含付费商品或付费货币。"
+
+msgid ""
+"Minimum Silver Coins that must remain after a purchase: 0 (no reserve), "
+"100000 (default) or 250000. Purchases that would drop the balance below this"
+" floor are skipped."
+msgstr "购买后必须保留的最低银币数：0（不保留）、100000（默认）或 250000。会使余额低于该下限的购买会被跳过。"
+
+msgid ""
+"Maximum verified purchases in one run, from 1 to 12. Each distinct visible "
+"item is attempted at most once per run and one unit is bought per purchase."
+msgstr "单次运行最多核实的购买次数，1–12。每轮对每种可见商品最多尝试一次，每次购买 1 件。"
+
+msgid "recommended"
+msgstr "晶体与钥匙"
+
+msgid "all_mats"
+msgstr "晶体、钥匙与养成书"
+
+msgid "all_with_gifts"
+msgstr "全部素材与礼物"
+
+msgid "gifts_only"
+msgstr "仅礼物"
+
+msgid "0"
+msgstr "不保留"
+
+msgid "100000"
+msgstr "10 万银币"
+
+msgid "250000"
+msgstr "25 万银币"
+
+msgid "Allow Silver Purchases must be true or false."
+msgstr "「允许银币购买」必须是 true 或 false。"
+
+msgid ""
+"Unknown Trade Port item preset. Choose recommended, all_mats, all_with_gifts"
+" or gifts_only."
+msgstr "未知的银河商港商品预设，请选择 recommended、all_mats、all_with_gifts 或 gifts_only。"
+
+msgid "Minimum Silver Reserve must be 0, 100000 or 250000."
+msgstr "「保留银币下限」必须是 0、100000 或 250000。"
+
+msgid "Max Purchases Per Run must be an integer from 1 to 12."
+msgstr "「单次最多购买数」必须是 1 到 12 的整数。"
+
+msgid ""
+"Automates the Hilbert Hotel run (Simplified Chinese UI, 16:9 at 1920x1080 "
+"reference): from the open-world HUD open 待办事项 with F2, switch to the 希尔伯特旅馆 "
+"tab, wait for the 每周积分 summary, click the hotel card, then press F at the "
+"entrance. It can also start from an already-open 待办事项 page, the entrance "
+"prompt, lobby, or registration page. Choose the requested difficulty, "
+"register, find battle doors, walk through rooms, fight simplified battles, "
+"confirm the middle post-battle card, choose the configured final lodging "
+"reward (Decline for free by default; Single x60 or Double x120 only when "
+"explicitly opted in), close reward popups, and exit from the settlement "
+"summary. When Resume Current Run is enabled, starting inside a room or fight"
+" reads the current level, difficulty and progress from the top-left HUD and "
+"continues that run instead of registering again. Stops and saves a "
+"screenshot on unclear difficulty or progress, untrusted pages, combat "
+"failure, lost focus, or timeout. It never buys items or stamina, and never "
+"retries a failed battle. Paid lodging rewards are gated on the stamina "
+"balance shown on the offer dialog: it must read as N/240 on two consecutive "
+"fresh frames and cover 60 (Single) or 120 (Double); an unreadable, changing "
+"or insufficient balance stops without clicking, and a paid claim is clicked "
+"at most once (if the dialog stays open it stops for manual checking). Old "
+"saved paid choices from the previous default are migrated to Decline until "
+"the player opts in again. When Max Rooms is set to 1, 3, 6 or 12 rooms, the "
+"task stops starting new rooms once that many rooms have been cleared: after "
+"the post-battle card selection is finished and the room is confirmed safe "
+"and out of combat, it presses Esc, clicks Keep Progress in the pause menu to"
+" save and leave, and ends. It never saves or leaves from an unknown page or "
+"during a battle. Runs repeats completed hotel runs up to 99 times, returning"
+" to the lobby and stopping on any failure or quota save-exit. Run Mode can "
+"finish after room 1's card selection (First Room Weekly) or after the 5/12 "
+"elite battle, card selection and next-room prompt (Four-Floor Speedrun, "
+"12-room route only) through the pause-menu exit and settlement summary; "
+"speedrun modes disable paid lodging rewards, stop on an existing save, and "
+"stop on an 8-room route. Stamina Budget is shared per run across the 5/12 "
+"chest and final reward, deducted when a claim click is sent and never "
+"refilled. Weekly Free Rewards claims six weekly tiers after verifying each "
+"green check; Auto Membership Perks conservatively activates at most one "
+"affordable node per lobby visit using only in-game stamps."
+msgstr ""
+"自动完成希尔伯特旅馆流程（简体中文界面，参考分辨率 1920×1080、画面比例 16:9）：在大世界 HUD 按 F2 "
+"打开「待办事项」，切到「希尔伯特旅馆」页签，等待每周积分摘要并点击旅馆卡片，到达入口后按 F "
+"进入。也可从已打开的待办事项页、入口提示、大厅或登记页启动。按所选关卡、难度和推荐/手动队伍登记入住，逐房间寻路、战斗并在战后选卡时确认中间一张，按预算与弹窗余额预检领取"
+" 5/12 中途宝箱及最终住宿激励（默认免费放弃），关闭奖励弹窗并从结算页退出。开启「中途继续当前对局」时按左上角 HUD "
+"接管进行中的房间或战斗。「刷取次数」可连续完成 1–99 "
+"轮，任一轮失败会停止；「运行模式」支持完整通关、首房周常和四层速刷，速刷在目标房间战斗胜利、选卡完成并确认选门提示后通过 "
+"Esc→退出战斗→确认→住宿中止结算页退出，仅使用新开的对局，遇旧存档、8 间路线或战斗失败会停止且禁用付费住宿奖励。「单局精力预算」由 5/12 "
+"宝箱和最终住宿激励共用，领取点击发出时扣减且本局不补充，余额或结果无法确认时停止且不重试；「最大房间数」仅在完整通关生效，达到配额且战后选卡完成、确认脱战安全室内状态后按"
+" Esc 点击「保留进度」保存离店。完成后可核对每周免费报酬的六个档位（共 3000 "
+"功绩）的绿勾，或谨慎激活最多一个印章足够的会员特权节点。任务不会购买物品或精力，也不会伪造或跳过未确认的结果。"
+
+msgid ""
+"Number of hotel runs to complete consecutively (1-99). Each run creates a "
+"fresh engine and per-run stamina budget; after a completed run the task "
+"waits briefly and returns to the lobby before starting the next one. Any "
+"failure stops the remaining runs, and a Max Rooms save-exit also stops "
+"before the next run."
+msgstr ""
+"要连续完成的旅馆轮数（1–99）。每轮创建独立引擎和单局精力预算；完成一轮后短暂等待并返回大厅再开始下一轮。任一失败会停止剩余轮次；「最大房间数」保存退出也会在下一轮前停止。"
+
+msgid "Run Mode"
+msgstr "运行模式"
+
+msgid ""
+"Full Run plays the complete run and allows paid rewards and the full 5/12 "
+"chest. First Room Weekly only starts a new run, clears room 1, finishes card"
+" selection, confirms the next-room prompt, then exits through Esc -> Exit "
+"Battle -> confirm -> settlement Exit. Four-Floor Speedrun only accepts the "
+"12-room route, clears through 5/12 elite battle, handles cards and confirms "
+"the next-room prompt, then exits the same way; an 8-room route stops and "
+"preserves the scene. Speedrun modes stop on an existing save or active "
+"battle without taking over, disable paid lodging rewards, and do not auto-"
+"retry defeat."
+msgstr ""
+"完整通关会打完整个流程，允许付费奖励和 5/12 中途宝箱。首房周常仅新开一局，清完第 1 间并完成选卡、确认下一房间选门提示后，通过 "
+"Esc→退出战斗→确认→住宿中止结算页退出。四层速刷仅接受 12 间路线，通关至 5/12 精英战斗并完成选卡与选门提示后同样提前退出；8 "
+"间路线会停止并保留画面。速刷模式遇已有存档或进行中战斗不会接管，禁用付费住宿奖励，战斗失败也不自动重试。"
+
+msgid "Stamina Budget"
+msgstr "单局精力预算"
+
+msgid ""
+"Per-run stamina spending budget (60, 120, or 240) shared by the 5/12 mid-run"
+" chest and the final lodging reward in Full Run. A charge is deducted when "
+"its claim click is sent, is never refilled within the run, and is not "
+"retried when the receipt is unconfirmed; pending-charge records fail closed "
+"before any new stamina charge."
+msgstr ""
+"完整通关中每轮使用的精力预算（60、120 或 240），由 5/12 "
+"中途宝箱与最终住宿激励共用。领取点击发出时即扣减，本轮内不会补充，结果无法确认时不会重试；待核记录会在新扣费前阻止继续。"
+
+msgid "Weekly Free Rewards"
+msgstr "领取每周免费报酬"
+
+msgid ""
+"After a completed hotel run returns to the lobby, open the Weekly Rewards "
+"page and claim up to six ready tiers (3000 weekly points) one at a time, "
+"confirming each green check before clicking the next; an unconfirmed tier "
+"stops without clicking it again. Default off."
+msgstr ""
+"完成一轮返回大厅后打开每周报酬页，按顺序逐档点击至多六个可领取档位（共 3000 "
+"功绩），每档需确认绿勾后再点击下一档；未确认的档位会停止且不重复点击。默认关闭。"
+
+msgid "Auto Membership Perks"
+msgstr "自动使用会员特权"
+
+msgid ""
+"After a completed hotel run returns to the lobby, open Membership Perks, "
+"select a visible node, and conservatively activate at most one clearly "
+"affordable node per visit using only the displayed in-game membership "
+"stamps; never resets or buys stamps, and stops without clicking if the node,"
+" price, or result is unclear. Default off."
+msgstr ""
+"完成一轮返回大厅后打开会员特权页，选择可见节点，每次最多谨慎激活一个信息完整且会员印章足够的节点，仅使用界面显示的会员印章，不重置也不购买印章；节点、价格或结果无法确认时不点击并停止。默认关闭。"
+
+msgid ""
+"Lodging reward to claim in Full Run after the 12/12 final room and the 5/12 "
+"mid-run chest when available: Decline (Free) is the default and spends no "
+"stamina. Single (x60), Double (x120), or Prefer Double (x120/x60) is a paid "
+"opt-in gated by the per-run Stamina Budget and the offer dialog's N/240 "
+"balance confirmed on two consecutive frames. Prefer Double chooses x120 when"
+" budget and current stamina allow, otherwise x60, otherwise declines. "
+"Speedrun modes disable paid lodging rewards. An unreadable, changing or "
+"insufficient balance falls back to Decline without a paid click, and a paid "
+"claim is clicked at most once. The task never buys stamina."
+msgstr ""
+"完整通关在 12/12 最终房间以及可用时的 5/12 "
+"中途宝箱领取的住宿激励：默认免费放弃；单倍（x60）、双倍（x120）或优先双倍（x120/x60）为付费选项，受单局精力预算与弹窗连续两帧确认的 "
+"N/240 "
+"余额限制。优先双倍在预算和当前精力允许时选双倍，否则单倍，否则放弃。速刷模式强制放弃付费住宿奖励。余额无法读取、变化或不足时改为放弃且不发送付费点击；每次付费领取最多点击一次。任务不会购买精力。"
+
+msgid ""
+"Off (Full Run) keeps the original behaviour and plays the whole run to the "
+"final settlement. 1 Room, 3 Rooms, 6 Rooms or 12 Rooms sets a maximum number"
+" of cleared rooms for this task: once the quota is reached, no new room or "
+"battle is started; only after the post-battle card selection is complete and"
+" the room is confirmed safe and out of combat does the task press Esc and "
+"click Keep Progress in the pause menu to save and leave. Unknown pages, an "
+"unfinished battle or an unreadable room never trigger the save-exit. Ignored"
+" in speedrun modes, which stop multi-run repeats after a quota save-exit."
+msgstr ""
+"关闭（完整通关）保持原有行为并打完整个流程。1/3/6/12 间会设置最多清房数：达到配额后不再开新房间或战斗；仅当战后选卡完成且确认房间安全脱战后才按"
+" Esc 点击暂停菜单「保留进度」保存离店。未知页面、战斗未结束或房间不可读时不会保存退出。速刷模式忽略本设置，并在保存退出后停止多轮刷取。"
+
+msgid "Prefer Double (x120/x60)"
+msgstr "优先双倍（x120/x60）"
+
+msgid "Full Run"
+msgstr "完整通关"
+
+msgid "First Room Weekly"
+msgstr "首房周常"
+
+msgid "Four-Floor Speedrun"
+msgstr "四层速刷"
+
+msgid "60"
+msgstr "60 精力"
+
+msgid "120"
+msgstr "120 精力"
+
+msgid "240"
+msgstr "240 精力"
+
+msgid ""
+"Final Reward must be Double (x120), Single (x60), Prefer Double (x120/x60), "
+"or Decline (Free)."
+msgstr ""
+"最终住宿激励必须是 Double (x120)、Single (x60)、Prefer Double (x120/x60) 或 Decline "
+"(Free)。"
+
+msgid "Run Mode must be Full Run, First Room Weekly, or Four-Floor Speedrun."
+msgstr "运行模式必须是 Full Run、First Room Weekly 或 Four-Floor Speedrun。"
+
+msgid "Stamina Budget must be 60, 120, or 240."
+msgstr "单局精力预算必须是 60、120 或 240。"
+
+msgid "Weekly Free Rewards must be true or false."
+msgstr "领取每周免费报酬必须是 true 或 false。"
+
+msgid "Auto Membership Perks must be true or false."
+msgstr "自动使用会员特权必须是 true 或 false。"
+
+msgid ""
+"One-click daily routine with an independent switch for every step. Turn "
+"steps on or off and drag them into the order you want: City Estate ordinary "
+"income, optional estate assistance (claim, re-send teams, fill free estates;"
+" off by default), 城中漫游 rewards, 侦探行令 rewards, 阶段计划 rewards, the independent "
+"开幕签到 and 十四日推演 activity steps, monthly card, reputation, achievement and "
+"mailbox claim-all. The activity views open with F1 from the world or 城中大事 "
+"from the menu and switch only through their calibrated side entries; each "
+"claims explicit ready rewards. Optional activity top-up runs either one Peak"
+" coffee shift or one green consumable only while activity < 100, daily "
+"energy spent < 150 and the relevant task is incomplete. A failed step does "
+"not end the run: later steps still run, and the final message lists which "
+"steps succeeded and which failed. Every claim is checked against its receipt"
+" and never buys levels, passes or bundles. The optional Run Auto Training "
+"module runs a chosen training dungeon before the daily steps. Weekly 重案回顾 "
+"dungeons are also supported: they enter through the party page with the "
+"current team and always claim the single 60-stamina reward. Foreground, "
+"Simplified Chinese UI and 16:9 only."
+msgstr ""
+"一键日常流程，每个步骤都有独立开关。可按需要开关步骤并拖动排列：城市地产普通收益、可选的地产协助（领取、让原队继续、为空闲地产派人；默认关闭）、城中漫游奖励、侦探行令奖励、阶段计划奖励、独立的「开幕签到」与「十四日推演」活动步骤、小月卡、声望、成就和邮件一键领取。活动页面从大世界按"
+" F1 或在主菜单点击「城中大事」打开，并且只通过已校准的侧边入口切换视图；每一步只领取明确的待领取奖励。可选的补活跃仅在活跃度低于 "
+"100、当日精力消耗低于 150 "
+"且对应任务未完成时运行一局峰值营业或使用一个绿色消耗品。单个步骤失败不会结束本次运行：后续步骤仍会执行，最终消息会列出成功和失败的步骤。每次领取都以回执核验，绝不购买等级、通行证或礼包。可选的「自动历练」模块会在日常步骤前执行所选副本。也支持每周「重案回顾」副本：从组队页使用当前队伍进入，并始终领取唯一的"
+" 60 体力奖励。仅支持前台、简体中文界面与 16:9。"
+
+msgid "Claim Monthly Card"
+msgstr "领取小月卡每日奖励"
+
+msgid ""
+"Handle only a visible monthly-card popup with 剩余天数 and an exact 点击领取 or "
+"点击空白区域关闭 button; never clicks renewal, purchase or payment controls."
+msgstr ""
+"仅处理当前可见的小月卡弹窗：读取「剩余天数」与唯一的「点击领取」或「点击空白区域关闭」按钮。点击领取一次后核对回执或翻面并关闭；不在画面则不操作；绝不点击续订、续费、购买或支付控件。"
+
+msgid "Claim Reputation Rewards"
+msgstr "领取声望奖励（履迹）"
+
+msgid ""
+"Opt-in. Open 履迹 from the Esc menu and claim explicitly ready 领取/一键领取 rewards"
+" at the current or a lower inspected level, once each with verification."
+msgstr ""
+"可选。从 Esc 菜单打开「履迹」，只在当前或已检查的较低等级中领取明确亮起的「领取」/「一键领取」奖励，每级最多一次并核对回执或状态变化。不购买等级。"
+
+msgid "Claim Achievement Rewards"
+msgstr "领取成就奖励"
+
+msgid ""
+"Opt-in. Open the 成就 overview from the Esc menu's second page and click only "
+"a unique 全部领取/一键领取 button whose ready/grey state is confirmed."
+msgstr ""
+"可选。从 Esc "
+"菜单第二页打开「成就」总览，只点击唯一的「全部领取」/「一键领取」按钮，并确认按钮亮起/变灰状态。出现商城、购买、确认等字样或状态不明时停止。"
+
+msgid "Claim Sign-in Rewards"
+msgstr "领取开幕签到奖励"
+
+msgid ""
+"Claim the single explicit 待领取 day on the 开幕签到 view of 城中大事; day order is "
+"validated and never guessed."
+msgstr "在「城中大事」的「开幕签到」视图中只领取当天唯一明确的「待领取」奖励；校验日期顺序，绝不猜测天数或领取未来奖励。"
+
+msgid "Claim Fourteen-day Forecast"
+msgstr "领取十四日推演奖励"
+
+msgid ""
+"Claim explicit 待领取 rewards on the visible 十四日推演 view of 城中大事 one at a time, "
+"with receipt or two-frame state verification."
+msgstr "在「城中大事」可见的「十四日推演」视图中逐个领取明确的「待领取」奖励，以回执或两帧状态变化核验；未知或不完整布局不点击。"
+
+msgid "Run Estate Assistance"
+msgstr "地产协助（领取 + 派遣）"
+
+msgid ""
+"Off by default. Claim finished assistance, use 一键协助 to re-send the same "
+"teams, then assign two characters to each free estate. Every commit click is"
+" ledgered and verified; 召回 is never clicked."
+msgstr "默认关闭。领取已完成的协助，点击「一键协助」让原队继续，再为空闲地产各派两名角色。每次提交点击都先写入待核记录并核验；从不点击「召回」。"
+
+msgid "Top Up Activity with Coffee"
+msgstr "补活跃 · 峰值咖啡"
+
+msgid ""
+"Off by default. Only while activity < 100, daily energy spent < 150 and 空闲行程"
+" progress < 10: run one Peak Service shift with a one-claim budget; never "
+"switches to Daily Service or buys stamina."
+msgstr ""
+"默认关闭。仅在活跃度低于 100、当日精力消耗低于 150 且「空闲行程」进度低于 10 "
+"时，使用单次领奖预算运行一局峰值营业；不切换为日常营业，不购买体力。"
+
+msgid "Top Up Activity with Consumable"
+msgstr "补活跃 · 绿色消耗品"
+
+msgid ""
+"Off by default. Only while activity < 100, daily energy spent < 150 and the "
+"consumable task is 0/1: use one visible green-quality item and verify its "
+"stack decreases by one."
+msgstr "默认关闭。仅在活跃度低于 100、当日精力消耗低于 150 且消耗品任务为 0/1 时，使用一个可见的绿色品质物品并核验该叠数量减少 1。"
+
+msgid ""
+"Legacy compatibility inbox for the retired merged activity switch. Only read"
+" once during migration to seed the independent opening sign-in and fourteen-"
+"day forecast switches; never used at runtime."
+msgstr "已停用的合并活动开关的旧版兼容收纳键。仅在迁移时读取一次，用于初始化独立的「开幕签到」和「十四日推演」开关；运行时不再使用。"
+
+msgid "Check and claim ordinary income, verify the receipt, then return home."
+msgstr "核对并领取普通收益，确认收款后返回主界面。"
+
+msgid "Import Gacha Records"
+msgstr "导入抽卡记录"
+
+msgid ""
+"Opens the in-game Break Records page, selects each banner, reads records "
+"page by page and merges them into the local Gacha Analysis account records. "
+"It never pulls, spends currency or clicks purchase/confirm buttons. Rows "
+"that cannot be read completely are kept and marked as incomplete for the "
+"next import to finish. Requires the foreground game window, Simplified "
+"Chinese UI and a 16:9 client; an unrecognized page or focus loss stops input"
+" immediately."
+msgstr ""
+"打开游戏内「破幕记录」，逐个选择卡池、逐页读取记录并合并到本机「抽卡分析」的账号记录中。不会抽卡、消耗货币或点击购买/确认按钮。没能读全的行会先保留并标注「没读全」，下次导入继续补全。需要前台游戏窗口、简体中文界面和"
+" 16:9 客户端；遇到无法识别的画面或失焦时立即停止输入。"
+
+msgid "Page Timeout (s)"
+msgstr "每页超时（秒）"
+
+msgid "Page Interval (s)"
+msgstr "翻页间隔（秒）"
+
+msgid "Max Pages per Pool"
+msgstr "每个卡池最多页数"
+
+msgid "Minimum OCR confidence (0.5-1.0) for Break Records text."
+msgstr "识别破幕记录文字所需的最低 OCR 置信度（0.5-1.0）。"
+
+msgid "Seconds allowed for opening the in-game Break Records page."
+msgstr "打开游戏内「破幕记录」页面允许的秒数。"
+
+msgid "Seconds allowed for one record page or page turn to become readable."
+msgstr "一页记录或一次翻页变为可读允许的秒数。"
+
+msgid "Minimum delay between page turns; raise it if the game reports busy."
+msgstr "两次翻页之间的最短间隔秒数；游戏提示「网络繁忙」时可调大。"
+
+msgid "Safety cap on pages read for one banner."
+msgstr "单个卡池最多读取的页数上限。"
+
+msgid "Max Pages per Pool must be a whole number."
+msgstr "每个卡池最多页数必须是整数。"
+
+msgid "Max Pages per Pool must be a number between {low} and {high}."
+msgstr "每个卡池最多页数必须是 {low} 到 {high} 之间的数字。"
+
+msgid "Auto Follow Tracked Quest"
+msgstr "自动跟随任务"
+
+msgid ""
+"Experimental foreground-only helper that follows the tracked objective on "
+"screen. It reads the objective text and distance, turns toward the marker, "
+"walks closer, and presses the interact key when a matching prompt appears. "
+"Dangerous, completed, choice or unrecognized objectives stop it until it is "
+"turned off and on again. It never buys, consumes, draws, deletes, abandons "
+"or changes accounts, and never clicks story choice options. Story screens "
+"are handled by the existing Auto Advance Story logic unless that task is "
+"enabled separately."
+msgstr ""
+"实验性的前台任务辅助：跟随画面上已追踪的任务目标。读取任务文字与距离，转向目标标记并走近，出现匹配的交互提示时按交互键。遇到危险、已完成、需要选择或无法识别的目标时会停止，直到关闭后重新开启。绝不会购买、消耗、抽卡、删除、放弃或更改账号，也不会点击剧情选项。剧情画面复用现有「自动推进剧情」逻辑；若该任务已单独启用，本任务会避让。"
+
+msgid "Walk to Objective"
+msgstr "向目标移动"
+
+msgid "Interact on Arrival"
+msgstr "到达后交互"
+
+msgid "Interaction Distance (m)"
+msgstr "交互距离（米）"
+
+msgid "Action Cooldown (s)"
+msgstr "动作冷却（秒）"
+
+msgid "Walk Step (s)"
+msgstr "行走步长（秒）"
+
+msgid ""
+"Move toward the tracked objective marker when the objective text and "
+"distance are readable."
+msgstr "任务文字与距离可读时，朝已追踪任务的目标标记移动。"
+
+msgid ""
+"Press the configured interact key at close range when the prompt matches the"
+" objective, or for a talk target with no other prompt."
+msgstr "近距离且提示与当前目标匹配时按配置的交互键；交谈类目标没有其他提示时也会按交互键。"
+
+msgid ""
+"Use story Skip buttons and confirmations while following. Off: only advance "
+"story dialogue with the advance key."
+msgstr "跟随时点击剧情跳过按钮并确认。关闭时只用推进键推进剧情对话。"
+
+msgid ""
+"Maximum objective distance in metres for accepting an interaction prompt "
+"(1-50; default 4)."
+msgstr "接受交互提示时允许的最大目标距离（米，1-50，默认 4）。"
+
+msgid "Minimum seconds between follow actions (0-10; default 0.4)."
+msgstr "两次跟随操作之间的最短间隔秒数（0-10，默认 0.4）。"
+
+msgid ""
+"How long each forward walking step holds the walk key (0.1-2; default 0.45)."
+msgstr "每次向前行走时按住行走键的秒数（0.1-2，默认 0.45）。"
+
+msgid "Auto Prologue Assist"
+msgstr "开荒辅助"
+
+msgid ""
+"Experimental foreground-only opening assistant for a tracked main or story "
+"quest. It can advance or skip story through the existing Auto Advance Story "
+"logic, turn OCR-recognized tutorial pages, reuse Auto Battle for simplified "
+"combat, press the interact key for recognized open-world interaction or "
+"grapple prompts, and pause on branch choices. It never creates or resets "
+"accounts, never buys, consumes, draws or deletes, and stops on unconfirmed "
+"or unsafe pages. Tutorial and prompt recognition are conservative OCR "
+"fallbacks and are not calibrated on live screenshots; English recognition is"
+" uncalibrated."
+msgstr ""
+"实验性的前台开荒辅助，用于已追踪的主线或剧情任务。可通过现有「自动推进剧情」逻辑推进或跳过剧情、翻过 OCR "
+"识别到的教程页、复用「自动战斗」执行简化战斗、在识别到大世界交互或钩索提示时按交互键，并在分支选项处暂停。绝不会创建或重置账号，也不会购买、消耗、抽卡或删除，遇到未确认或不安全页面会停止。教程与提示识别属于保守的"
+" OCR 兜底，尚未在真机截图标定；英文识别未标定。"
+
+msgid "Story Handling"
+msgstr "剧情处理"
+
+msgid "Advance Dialogue"
+msgstr "推进对话"
+
+msgid "Turn Tutorial Pages"
+msgstr "翻过教程页"
+
+msgid "Interact Prompts"
+msgstr "交互提示"
+
+msgid "Auto Grapple"
+msgstr "自动钩索"
+
+msgid ""
+"How story dialogue is handled. Off: no story input. Advance Dialogue: reuse "
+"the advance key on dialogue screens. Skip Story: reuse Skip buttons and "
+"confirmations. Choice menus always pause for manual selection."
+msgstr "剧情对话的处理方式。关闭：不发送剧情输入。推进对话：在对话画面复用推进键。跳过剧情：复用跳过按钮与确认。选项菜单始终暂停并等待手动选择。"
+
+msgid ""
+"Use OCR context and a recognized Next/Finish button to turn page tutorials. "
+"This fallback is not calibrated on live tutorial layouts."
+msgstr "根据 OCR 上下文与识别到的下一页/完成按钮翻过教程页。该兜底尚未在真实教程布局上标定。"
+
+msgid ""
+"Press the interact key when the open-world HUD, keycap and a recognized "
+"interaction label are all visible."
+msgstr "当大世界 HUD、按键帽与识别到的交互文字同时可见时按交互键。"
+
+msgid ""
+"Press the interact key for a recognized grapple prompt in the open world. "
+"Off by default because the prompt fallback is uncalibrated."
+msgstr "在大世界识别到钩索提示时按交互键。提示兜底尚未标定，默认关闭。"
+
+msgid ""
+"Reuse the existing Auto Battle simplified-combat logic while no Auto Battle "
+"task is enabled. Turn off to leave combat fully manual."
+msgstr "未启用「自动战斗」任务时，复用其简化战斗逻辑。关闭后战斗完全手动。"
+
+msgid ""
+"Minimum seconds between tutorial, prompt and reused story actions (0-10; "
+"default 0.8)."
+msgstr "教程、提示与复用剧情操作之间的最短间隔秒数（0-10，默认 0.8）。"
+
+msgid "Story Handling must be Off, Advance Dialogue or Skip Story."
+msgstr "剧情处理必须是 Off、Advance Dialogue 或 Skip Story。"
+
+msgid "Interaction Distance (m) must be between 1 and 50."
+msgstr "交互距离（米）必须在 1 到 50 之间。"
+
+msgid "Action Cooldown (s) must be between 0 and 10 seconds."
+msgstr "动作冷却（秒）必须在 0 到 10 秒之间。"
+
+msgid "Walk Step (s) must be between 0.1 and 2 seconds."
+msgstr "行走步长（秒）必须在 0.1 到 2 秒之间。"
+
+msgid "Quest follow stopped: the game window lost the foreground."
+msgstr "跟随任务已停止：游戏窗口失去前台焦点。"
+
+msgid ""
+"Quest follow stopped: the objective or prompt involves payment or "
+"consumption."
+msgstr "跟随任务已停止：目标或提示涉及支付或消耗。"
+
+msgid "Quest follow stopped: the objective or prompt involves drawing."
+msgstr "跟随任务已停止：目标或提示涉及抽卡。"
+
+msgid "Quest follow stopped: the screen involves an account or login page."
+msgstr "跟随任务已停止：画面涉及账号或登录页面。"
+
+msgid "Quest follow stopped: the screen asks for agreement or consent."
+msgstr "跟随任务已停止：画面要求同意协议或授权。"
+
+msgid ""
+"Quest follow stopped: the objective involves an irreversible or destructive "
+"action."
+msgstr "跟随任务已停止：目标涉及不可逆或破坏性操作。"
+
+msgid "Quest follow stopped: a branch or choice needs a manual decision."
+msgstr "跟随任务已停止：分支或选项需要手动选择。"
+
+msgid "Quest follow stopped: the objective needs manual confirmation."
+msgstr "跟随任务已停止：目标需要手动确认。"
+
+msgid "Quest follow stopped: the tracked objective is complete."
+msgstr "跟随任务已停止：追踪目标已完成。"
+
+msgid "Quest follow stopped: a combat objective needs the combat assist."
+msgstr "跟随任务已停止：战斗类目标需要改用战斗辅助。"
+
+msgid ""
+"Quest follow stopped: the objective wording is not a supported walk or talk "
+"command."
+msgstr "跟随任务已停止：目标措辞不是受支持的行走或交谈指令。"
+
+msgid "Quest follow stopped: the objective distance did not improve."
+msgstr "跟随任务已停止：目标距离没有缩短。"
+
+msgid "Quest follow stopped: the objective marker could not be aligned."
+msgstr "跟随任务已停止：无法对准目标标记。"
+
+msgid "Quest follow stopped: the camera could not be turned safely."
+msgstr "跟随任务已停止：无法安全转动视角。"
+
+msgid "Prologue assist stopped: the game window lost the foreground."
+msgstr "开荒辅助已停止：游戏窗口失去前台焦点。"
+
+msgid "Prologue assist stopped: a branch or choice needs a manual decision."
+msgstr "开荒辅助已停止：分支或选项需要手动选择。"
+
+msgid "Prologue assist stopped: the screen involves payment or consumption."
+msgstr "开荒辅助已停止：画面涉及支付或消耗。"
+
+msgid "Prologue assist stopped: the screen involves drawing."
+msgstr "开荒辅助已停止：画面涉及抽卡。"
+
+msgid "Prologue assist stopped: the screen involves an account or login page."
+msgstr "开荒辅助已停止：画面涉及账号或登录页面。"
+
+msgid "Prologue assist stopped: the screen asks for agreement or consent."
+msgstr "开荒辅助已停止：画面要求同意协议或授权。"
+
+msgid ""
+"Prologue assist stopped: the screen involves an irreversible or destructive "
+"action."
+msgstr "开荒辅助已停止：画面涉及不可逆或破坏性操作。"
+
+msgid ""
+"Prologue assist stopped: the tutorial page did not change after repeated "
+"clicks."
+msgstr "开荒辅助已停止：教程页在多次点击后仍未变化。"
+
+msgid ""
+"Prologue assist stopped: the interaction prompt did not clear after repeated"
+" presses."
+msgstr "开荒辅助已停止：交互提示在多次按键后仍未消失。"
+
+msgid "Prologue assist stopped: more than one tutorial button was visible."
+msgstr "开荒辅助已停止：画面中出现了多个教程按钮。"
+
+msgid "Axis Loop"
+msgstr "自动循环"
+
+msgid ""
+"Experimental built-in team loop: confirms the four-slot battle wheel against"
+" a built-in team (Cinderella, Detective or four-role Detective rotation), "
+"then drives its DSL rotation with skill/ultimate icons, reactor and resource"
+" bars, switch keys and optional guard/dodge prompt answers. Off by default. "
+"Stops and releases held input whenever the lineup or combat state cannot be "
+"confirmed; character profiles can only limit guard/dodge and never change "
+"the lineup."
+msgstr ""
+"实验性内置编队自动循环：把四人战斗轮盘与内置编队（灰姑娘队、侦探队或侦探队四人轮换）核对确认后，按内置 DSL "
+"出招表配合技能/绝技图标、资源槽、切人键与可选的化解/闪避提示响应自动出招。默认关闭。编队或战斗状态无法确认时会立即停手并松开按住的输入；角色方案只能限制化解/闪避，绝不改变编队。"
+
+msgid ""
+"Pick a built-in team in the task settings and make sure the four-role lineup"
+" matches it. Automatic combat is turned off on enable because both drive the"
+" same keys. Pausing, stopping, focus loss or touching the keyboard/mouse "
+"yields and releases input. Built-in scripts and portrait features are not "
+"calibrated on live fights; use at your own risk."
+msgstr ""
+"在任务设置里选择内置编队，并确保四人站位与该编队一致。开启时会关闭同时抢占输入的自动战斗。暂停、停止、失去焦点或触碰键鼠都会让开并松开输入。内置脚本与头像特征未在真机战斗中逐帧校准，请自行评估风险。"
+
+msgid "Built-in Team"
+msgstr "内置编队"
+
+msgid "Resolve Key"
+msgstr "化解按键"
+
+msgid ""
+"Built-in team rotation to run: Cinderella team (any slot order), Detective "
+"team or four-role Detective rotation."
+msgstr "要运行的内置编队循环：灰姑娘队（站位可调）、侦探队或侦探队四人轮换。"
+
+msgid ""
+"Answer the resolve prompt with Resolve Key while the lineup is confirmed. "
+"Character profiles can disable this per role/skin."
+msgstr "确认编队后按「化解按键」响应化解提示。角色方案可按角色/外观关闭这项响应。"
+
+msgid ""
+"Answer the dodge prompt with Dodge Key while the lineup is confirmed. "
+"Character profiles can disable this per role/skin."
+msgstr "确认编队后按「闪避按键」响应闪避提示。角色方案可按角色/外观关闭这项响应。"
+
+msgid "Key sent for the resolve prompt (default: space)."
+msgstr "响应化解提示时发送的按键（默认空格）。"
+
+msgid "Key sent for the dodge prompt (default: shift)."
+msgstr "响应闪避提示时发送的按键（默认 Shift）。"
+
+msgid "灰姑娘队"
+msgstr "灰姑娘队"
+
+msgid "侦探队"
+msgstr "侦探队"
+
+msgid "侦探队四人轮换"
+msgstr "侦探队四人轮换"
+
+msgid "Daily Task Queue"
+msgstr "日常任务队列"
+
+msgid "Daily Task Queue Version"
+msgstr "日常任务队列版本"
+
+msgid "Allow Task Spending"
+msgstr "允许按任务设置消费"
+
+msgid "Skip Coffee Reward on Handoff"
+msgstr "交接时跳过咖啡奖励"
+
+msgid "Abandon Red Vine Loss Reward on Handoff"
+msgstr "交接时放弃红藤失败奖励"
+
+msgid "Internal ordered daily queue rows. Edit them on the Daily Tasks page."
+msgstr "内部日常任务队列行；请在「日常任务」页面编辑。"
+
+msgid "Internal version marker for the daily task queue."
+msgstr "日常任务队列的内部版本标记。"
+
+msgid ""
+"Off by default. When off, queue rows either force their task's spending "
+"switches off for that run or are skipped without input; resuming an "
+"interrupted pass never turns it on. Set it on the Daily Tasks page before "
+"starting a spending pass."
+msgstr ""
+"默认关闭。关闭时队列行要么在该次运行中强制关闭任务的消费开关，要么在不发送任何输入的情况下跳过；恢复中断的一轮也绝不会重新开启。若要执行消耗流程，请先在「日常任务」页面开启。"
+
+msgid ""
+"Off by default. After a cost-free Coffee Workshop row finishes its "
+"configured work and another enabled row follows, click the verified Skip "
+"button once to leave the reward page; otherwise the reward is preserved and "
+"later rows wait for a manual check."
+msgstr ""
+"默认关闭。只有在零消耗的咖啡工坊行完成设定工作且后面还有已启用的队列项时，才点击一次已验证的跳过按钮离开领奖页；否则保留奖励，后续队列等待人工核对。"
+
+msgid ""
+"Off by default. Only after a Red Vine row failed on a verified failure page "
+"without a claimed reward and another enabled row follows, click the left "
+"Exit button once; ambiguous or unchanged pages keep the reward and stop "
+"without retrying."
+msgstr ""
+"默认关闭。只有在红藤卡牌行失败并停在已核实的失败页、未领取奖励且后面还有已启用的队列项时，才点击一次左侧退出按钮；页面不明确或未变化时保留奖励并停止，不重试。"
+
+msgid "Selected Named Profile"
+msgstr "命名方案"
+
+msgid "Optional saved named profile to run instead of Plan A/B."
+msgstr "可选的已保存命名方案；留空时按方案 A/B 运行。"
+
+msgid ""
+"Off by default. When off, a profile only runs steps that can be forced to "
+"consume nothing; Resuming never turns it on."
+msgstr "默认关闭。关闭时方案只运行可强制零消耗的步骤；恢复中断也不会重新开启消费。"
+
+msgid ""
+"Saved named profile snapshots. Edit them through Save/Apply actions or "
+"export/import."
+msgstr "已保存的命名方案快照；通过保存/应用操作或导出导入编辑。"
+
+msgid ""
+"Manual, foreground-only bounty assistant for the Simplified Chinese game UI."
+" From a bounty case file with no held target, it tracks and clears accepted "
+"targets by teleporting, walking to the objective, fighting simplified combat"
+" or finding observation clues and finishing the dialogue, then picks another"
+" bounty from the board. The Bounty Scope setting can limit a run to "
+"prerequisite small nodes only. It does not consume the daily training "
+"allowance or touch training settings. Keep the game visible and "
+"unobstructed; pause or stop the task to interrupt it safely."
+msgstr ""
+"面向简体中文界面的手动前台悬赏助手。悬赏缉录里没有追踪中的目标时，自动接取告示板上的悬赏，依次传送、走到目标附近，通过简化战斗或观察找线索并完成对话来推进追踪，完成后从告示板选择下一个悬赏。可通过「悬赏范围」设置只处理前置小节点。不会消耗历练每日额度，也不改动任何历练设置。运行期间请保持游戏窗口可见且未被遮挡；需要中断时请暂停或停止任务。"
+
+msgid "Bounty Scope"
+msgstr "悬赏范围"
+
+msgid ""
+"All clears prerequisite nodes and then the central big bounty. Small Only "
+"clears prerequisite small nodes only, never tracks the central big target, "
+"and safely skips posters or nodes whose scope cannot be determined."
+msgstr ""
+"选择「全部」时，会先完成前置节点，再继续中央的大悬赏；选择「仅小悬赏」时，只完成前置小节点，不会追踪中央大目标，并会安全跳过无法确定范围的告示板或节点。"
+
+msgid "Small Only"
+msgstr "仅小悬赏"
+
+msgid "Bounty Scope must be All or Small Only."
+msgstr "悬赏范围必须是「全部」或「仅小悬赏」。"
+
+msgid ""
+"One-click daily routine with an independent switch for every step. Turn "
+"steps on or off and drag them into the order you want: City Estate ordinary "
+"income, optional estate assistance (claim, re-send teams, fill free estates;"
+" off by default), 城中漫游 rewards, 侦探行令 rewards, 阶段计划 rewards, the independent "
+"开幕签到, 十四日推演 and 城区探索 activity steps, monthly card, reputation, achievement "
+"and mailbox claim-all. The activity views open with F1 from the world or "
+"城中大事 from the menu and switch only through their calibrated side entries; "
+"each claims explicit ready rewards. Optional activity top-up runs either one"
+" Peak coffee shift or one green consumable only while activity < 100, daily "
+"energy spent < 150 and the relevant task is incomplete. A failed step does "
+"not end the run: later steps still run, and the final message lists which "
+"steps succeeded and which failed. Every claim is checked against its receipt"
+" and never buys levels, passes or bundles. The optional Run Auto Training "
+"module runs a chosen training dungeon before the daily steps. Weekly 重案回顾 "
+"dungeons are also supported: they enter through the party page with the "
+"current team and always claim the single 60-stamina reward. Foreground, "
+"Simplified Chinese UI and 16:9 only."
+msgstr ""
+"一键日常流程，每个步骤都有独立开关。可开关步骤并拖动调整顺序：城市地产普通收益、可选的地产协助（领取、重新派遣、为空闲地产安排协助；默认关闭）、城中漫游奖励、侦探行令奖励、阶段计划奖励、独立的开幕签到、十四日推演和城区探索活动步骤、小月卡、声望、成就与邮件一键领取。活动页面从大世界按"
+" F1 或从菜单进入「城中大事」，只通过已校准的侧边入口切换；各步骤只领取明确可领取的奖励。可选的补活跃步骤仅在活跃度低于 100、当日精力消耗低于 "
+"150 "
+"且对应任务未完成时，运行一局峰值咖啡或使用一个绿色消耗品。单个步骤失败不会结束整次运行：后续步骤仍会执行，最终消息会列出成功与失败的步骤。每次领取都会核对回执，绝不购买等级、通行证或礼包。可选的「自动历练」模块会在日常步骤前运行所选历练副本。也支持每周「重案回顾」副本：从编队页使用当前队伍进入，并固定领取一次"
+" 60 体力奖励。仅支持前台、简体中文界面与 16:9。"
+
+msgid "Claim Exploration Rewards"
+msgstr "领取探索奖励"
+
+msgid ""
+"Open 城区探索 from the Esc menu's second page and claim only chests whose "
+"configurable OCR prompts and region explicitly show 待领取/可领取, verifying each "
+"claim. Unknown prompts, regions or button states stop conservatively without"
+" clicking or buying."
+msgstr ""
+"从 Esc 菜单第二页打开「城区探索」，只领取按可配置 OCR "
+"提示词与区域明确显示「待领取/可领取」的宝箱并逐个核验。提示词、区域或按钮状态不明确时保守停止，不点击、不购买。"
+
+msgid ""
+"Off by default. Only when activity < 100, daily energy spent < 150 and the "
+"idle-schedule task is incomplete, runs one Peak Service shift and verifies "
+"one claim; the idle-schedule cost is lowered in 2-point steps between 10 and"
+" 30 to fit the remaining activity and budget (default top-up priority: "
+"consumable → coffee → training, one use per path). Skips or stops without "
+"consuming when readings are unknown or insufficient; never switches to Daily"
+" Service."
+msgstr ""
+"默认关闭。仅在活跃度低于 100、当日精力消耗低于 150 且空闲行程任务未完成时，运行一局峰值营业并核对一次领奖；空闲行程消耗会在 10–30 之间以"
+" 2 为步长按剩余活跃与预算下调（默认补活跃优先级：消耗品→咖啡→历练，每条路径上限 1 次）。读数未知或不足时跳过/停止且不消费，绝不改为日常营业。"
+
+msgid ""
+"Off by default. Only when activity < 100, daily energy spent < 150 and 使用任意 "
+"1 个消耗品 is 0/1, uses one visible green-quality item and verifies inventory "
+"drops by one (default top-up priority: consumable → coffee → training, one "
+"use per path). Unknown readings or path limits stop without consuming; never"
+" buys or repeats confirmation."
+msgstr ""
+"默认关闭。仅在活跃度低于 100、当日精力消耗低于 150 且「使用任意 1 个消耗品」为 0/1 时，使用一个可见的绿色品质物品并核对库存减 "
+"1（默认补活跃优先级：消耗品→咖啡→历练，每条路径上限 1 次）。读数未知或路径上限不足时停止且不消费；不购买、不重复确认。"
+
+msgid ""
+"Automatically serves customers in Coffee Workshop (Simplified Chinese UI, "
+"16:9 at 1920x1080 reference). Daily finishes every unstarred Daily Service "
+"level; Fast repeats the quick Daily clear; Peak repeats the full Peak "
+"Service shift. Supports automatic or fixed level selection, a round limit, a"
+" verified idle-stamina reserve, explicit opt-in travel-plan refill policy "
+"(conservative 空闲行程补充 modal adapter with configurable OCR regions, "
+"item/count/button/receipt checks and fail-closed cancel), auto "
+"navigation/exit modes and a total timeout. Never buys stamina; an "
+"insufficient-stamina prompt is cancelled and the task stops."
+msgstr ""
+"自动完成咖啡工坊营业（简体中文界面，参考分辨率 1920×1080、画面比例 "
+"16:9）。日常模式完成所有未满星的日常营业关卡；速刷模式循环日常速刷；峰值模式循环完成整局峰值营业。支持自动或固定关卡选择、营业局数上限、按实际读数核对的空闲行程保留值、显式授权的行程计划表补体策略（保守的空闲行程补充弹窗适配器，使用可配置"
+" OCR 区域并核对道具/数量/按钮/回执，异常时取消并停止）、自动前往/退出模式和总超时。绝不购买体力：遇到体力不足提示会取消并停止任务。"
+
+msgid ""
+"Explicit opt-in to use owned 行程计划表 items only when idle stamina is short. "
+"Default off. The built-in session checks the 空闲行程补充 modal text, buttons, "
+"owned count, stamina before/after and receipt; any unknown page, forbidden "
+"item (反应釜晶体/哲人石/paid), ambiguous quantity or missing receipt cancels and "
+"stops without spending. OCR regions and guard text are configurable and "
+"still need live calibration; stamina is never bought."
+msgstr ""
+"显式允许在空闲行程不足时仅使用背包中的「行程计划表」补体；默认关闭。内置会话会核对「空闲行程补充」弹窗文本、按钮、拥有数量、补体前后空闲行程与到账回执；遇到未知页面、禁用道具（反应釜晶体/哲人石/付费项）、数量不明确或缺少回执时会取消并停止且不消耗道具。OCR"
+" 区域与护栏文案可配置，仍需真机校准；绝不购买体力。"
+
+msgid ""
+"Open the Newspaper (发报) page from the Esc menu, drag up to four candidate "
+"news cards into the four blank layout slots, deliver the plate, confirm "
+"publication and return to the world after receiving the free daily reward. "
+"Auto Synergy Fill reads explicit candidate synergy score markers and selects"
+" the highest-scoring candidate only when its drag origin is calibrated; when"
+" the best candidate has no calibrated origin it stops without dragging, and "
+"when no clear score difference is visible it falls back to the verified "
+"four-slot main-first top-candidate order and records the basis in the log "
+"and pending record. Quick Top Fill ignores candidate scores and always drags"
+" the verified top candidate through the four-slot order. Requires the "
+"Simplified Chinese UI, a 16:9 foreground game window and manual start. The "
+"task stops without further input on unrecognized pages, when no news is "
+"available, when the publish button is not uniquely recognized, or when a "
+"result is unconfirmed. The publish click is recorded in the pending-charge "
+"ledger first with the strategy, layout source and selected steps, and an "
+"unconfirmed publication is never retried automatically."
+msgstr ""
+"从 Esc 菜单打开「发报」页面，将最多 4 张候选讯息拖入 4 "
+"个空白版面槽位，交付印版、确认发行，并在领取每日免费奖励后返回大世界。智能顺位填稿会读取明确的候选协同分值标记，仅在拖拽起点已校准时选择分值最高的候选；若最高分候选没有已校准起点则不拖放并停止，若没有可区分的分值差异则回退到已验证的四槽主版优先顶部候选顺序，并将依据写入日志与待核记录。快速顶部填稿忽略候选分值，始终按已验证的四槽顺序拖拽顶部候选卡。需要简体中文界面、16:9"
+" "
+"前台游戏窗口并手动启动。遇到无法识别的页面、暂无可用讯息、无法唯一识别发布按钮或结果未确认时会停止且不再输入。发布点击会先写入待核扣费账本，记录策略、排程来源与所选步骤；未确认的发行不会自动重试。"
+
+msgid ""
+"auto_synergy (Auto Synergy Fill) is the default: it picks the highest-"
+"scoring visible candidate when explicit distinct synergy score markers exist"
+" and every chosen drag origin is calibrated; it stops without dragging if "
+"the highest-scoring candidate has no calibrated origin, and falls back to "
+"the verified four-slot main-first top-candidate order with a logged reason "
+"when no clear score difference is visible. quick_fill (Quick Top Fill) "
+"ignores candidate scores and always drags the verified top candidate through"
+" the four-slot order. Both stop immediately when the candidate panel shows "
+"no more news and never click an unconfirmed publish button."
+msgstr ""
+"auto_synergy（智能顺位填稿）为默认值：仅在看到明确的、互不相同的候选协同分值标记且所选候选的拖拽起点全部已校准时，选择分值最高的可见候选；若最高分候选没有已校准起点则不拖放并停止；若没有可区分的分值差异则回退到已验证的四槽主版优先顶部候选顺序，并记录原因。quick_fill（快速顶部填稿）忽略候选分值，始终按已验证的四槽顺序拖拽顶部候选卡。两种策略在候选区显示暂无更多讯息时都会立即停止拖放，也不会点击未确认的发布按钮。"
+
+msgid "Gather Route Patrol (Experimental)"
+msgstr "采集路线巡游（实验）"
+
+msgid ""
+"Experimental duration-based gather route recording and patrol for a 16:9 "
+"foreground game window. Playback replays the selected routes' recorded WASD "
+"directions and durations, optionally starting at a chosen segment of the "
+"first route and repeating routes for several rounds. It is duration-only and"
+" conservative: it has no minimap position, camera-yaw or landmark correction"
+" (the repository has no verified native 16:9 minimap calibration for this), "
+"so start each route from its recorded starting point. Recording is passive: "
+"it only observes the player's W/A/S/D presses and never moves the player or "
+"sends keys; start it explicitly from the task or the Gather Routes page and "
+"stop it from the page/task stop control. F10 is the global pause/stop hotkey"
+" and is never used to save a recording. During playback, encountering combat"
+" hands the fight to the existing shared automatic combat input only when "
+"Fight When Attacked is enabled, then stops the patrol conservatively instead"
+" of resuming the route. It stops and releases held inputs on stopped tasks, "
+"lost focus or user input, unknown/non-world screens, scene stuck detection "
+"without movement, combat switch-off, or unexpected errors. It never presses "
+"F to open boxes or collect loot (only walk-over pickups), never actively "
+"seeks enemies, and never changes game settings. Routes are stored locally "
+"under configs/routes; exports contain only directions, durations, segments "
+"and the optional starting note, never position images, screenshots, paths, "
+"credentials or local completion timestamps."
+msgstr ""
+"实验性的采集路线录制与巡游（仅支持 16:9 前台游戏窗口，按方向与时长回放，不做小地图定位、镜头朝向或地标纠正；仓库尚无经真机复验的 16:9 "
+"小地图标定），每条路线请从录制起点开始。回放按所选路线记录的方向（W/A/S/D）与时长行走，可从首轮首条路线的起始分段开始并重复多轮。录制是被动只读的：只观察玩家的"
+" W/A/S/D 按键，绝不移动角色或发送按键；请从任务或「采集路线」页面显式开始，并通过页面/任务的停止按钮结束。F10 "
+"是全局暂停/停止热键，绝不用于保存录制。回放遇敌时，仅在开启「遭遇时自动战斗」后交给现有共享自动战斗输入，战斗结束后保守停止而不续走。遇到任务停止、失去焦点或用户输入、无法识别大世界画面、移动时画面停滞疑似受阻、关闭遭遇战斗或未预期错误时，都会停止并松开按键。不按"
+" F 开箱/采集（仅走路经过拾取），不主动找怪，也不修改游戏设置。路线保存在本地 "
+"configs/routes；导出仅包含方向、时长、分段和可选的起点备注，绝不包含位置图、截图、路径、凭据或本地完成时间。"
+
+msgid "Routes"
+msgstr "路线"
+
+msgid "Rounds"
+msgstr "轮数"
+
+msgid "Start Segment"
+msgstr "起始分段"
+
+msgid "Record Name"
+msgstr "录制名称"
+
+msgid "Start Note"
+msgstr "起点备注"
+
+msgid "Fight When Attacked"
+msgstr "遭遇时自动战斗"
+
+msgid ""
+"Playback replays saved routes; Record passively listens for your W/A/S/D "
+"presses and saves the resulting route without ever moving the player. Stop "
+"recording from the task or page stop control; F10 is the global pause hotkey"
+" and never saves a recording."
+msgstr ""
+"Playback 回放已保存路线；Record 被动监听你的 W/A/S/D 按键并保存路线，绝不移动角色。请从任务或页面停止录制；F10 "
+"是全局暂停热键，绝不保存录制。"
+
+msgid ""
+"Saved routes to replay, in order. Use the Gather Routes page or the Modify "
+"dialog to select and order local routes. The Start Segment value applies to "
+"the first route; later routes start from the beginning."
+msgstr "按顺序回放的已保存路线。可用「采集路线」页面或修改列表对话框选择并排序本地路线。起始分段只作用于首轮首条路线，后续路线与轮次从头开始。"
+
+msgid ""
+"Number of full passes over the selected routes (1-99). Each fully completed "
+"route records its last completion time locally."
+msgstr "对所选路线完整巡游的轮数（1–99）。每条完整走完的路线会在本地记录上次完成时间。"
+
+msgid ""
+"0 starts from the beginning of the first route. A value from 1 to the first "
+"route's segment count starts the first route of the first round at that "
+"recorded segment, skipping earlier segments; later routes and rounds start "
+"from the beginning. An out-of-range value stops before any movement input is"
+" sent."
+msgstr ""
+"0 表示从第一条路线开头开始；1 "
+"到首条路线分段数之间的值会让首轮首条路线从该录制分段开始并跳过更早分段，后续路线与轮次从头开始。超出范围会在发送任何移动输入前停止。"
+
+msgid ""
+"Optional name for the next recording (up to 32 letters, digits, Chinese "
+"characters, spaces, underscores or hyphens; reserved Windows device names "
+"are rejected). Leave empty to generate a timestamped name. Existing routes "
+"are never overwritten; use the page to delete or rename a route first."
+msgstr ""
+"下一次录制的可选名称（最多 32 个中文、字母、数字、空格、下划线或连字符；拒绝 Windows "
+"保留设备名）。留空则按时间自动命名。不会覆盖已有路线；如需重名请先在页面删除或重命名路线。"
+
+msgid ""
+"Optional reminder shown with the route, such as where to stand and which way"
+" to face before starting (up to 120 printable characters). It is included in"
+" shared exports."
+msgstr "随路线显示的可选起点备注，例如开始前的站位与朝向（最多 120 个可打印字符）。分享导出时会一并包含。"
+
+msgid ""
+"When a playback frame shows the simplified-combat HUD or fight objective, "
+"hand the fight to the existing shared automatic combat input and stop the "
+"patrol after the fight. When off, stop and release movement keys immediately"
+" on combat detection."
+msgstr ""
+"回放画面出现简化战斗界面或战斗目标提示时，将战斗交给现有共享自动战斗输入，并在战斗结束后停止巡游。关闭时，检测到战斗会立即停止并松开移动键。"
+
+msgid ""
+"Maximum active seconds for a shared-combat fight during playback (10-900). "
+"On timeout the task stops and releases held input."
+msgstr "回放期间单次共享自动战斗的最长有效秒数（10–900）。超时会停止任务并松开按住输入。"
+
+msgid "Playback"
+msgstr "回放"
+
+msgid "Record"
+msgstr "录制"
+
+msgid "Routes must be a list of saved route names."
+msgstr "路线必须是由已保存路线名称组成的列表。"
+
+msgid "Routes must contain only saved route names."
+msgstr "路线列表只能包含已保存的路线名称。"
+
+msgid "Routes contains an invalid route name."
+msgstr "路线列表包含无效的路线名称。"
+
+msgid "Routes must not contain duplicate names."
+msgstr "路线列表不能包含重复名称。"
+
+msgid "Rounds must be an integer from 1 to 99."
+msgstr "轮数必须是 1 到 99 的整数。"
+
+msgid "Start Segment must be an integer from 0 to 999."
+msgstr "起始分段必须是 0 到 999 的整数。"
+
+msgid "Record Name must be text."
+msgstr "录制名称必须是文本。"
+
+msgid ""
+"Record Name may contain up to 32 letters, digits, Chinese characters, "
+"spaces, underscores or hyphens, and cannot be a reserved Windows name."
+msgstr "录制名称最多 32 个字母、数字、中文、空格、下划线或连字符，且不能使用 Windows 保留名称。"
+
+msgid "Start Note must be text."
+msgstr "起点备注必须是文本。"
+
+msgid ""
+"Start Note must be at most 120 printable characters and no control "
+"characters."
+msgstr "起点备注最多 120 个可打印字符，且不能包含控制字符。"
+
+msgid "Fight When Attacked must be true or false."
+msgstr "遭遇时自动战斗必须是 true 或 false。"
+
+msgid "Combat Timeout (seconds) must be an integer from 10 to 900."
+msgstr "战斗超时（秒）必须是 10 到 900 的整数。"
+
+msgid "创意工坊"
+msgstr "创意工坊"
+
+msgid "插件"
+msgstr "插件"
+
+msgid "战斗轴（只读数据）"
+msgstr "战斗轴（只读数据）"
+
+msgid "未配置工坊服务：设置环境变量 OK_SPA_WORKSHOP_URL 后可浏览目录，本地导入仍可用。"
+msgstr "未配置工坊服务：设置环境变量 OK_SPA_WORKSHOP_URL 后可浏览目录，本地导入仍可用。"
+
+msgid "登录工坊账号"
+msgstr "登录工坊账号"
+
+msgid "注册新账号"
+msgstr "注册新账号"
+
+msgid "用户名"
+msgstr "用户名"
+
+msgid "密码"
+msgstr "密码"
+
+msgid "登录令牌只用于当前工坊服务；Windows 上使用当前用户 DPAPI 加密保存。"
+msgstr "登录令牌只用于当前工坊服务；Windows 上使用当前用户 DPAPI 加密保存。"
+
+msgid "投稿到工坊"
+msgstr "投稿到工坊"
+
+msgid "文件"
+msgstr "文件"
+
+msgid "类型"
+msgstr "类型"
+
+msgid "插件可用清单 file_name；留空自动生成"
+msgstr "插件可用清单 file_name；留空自动生成"
+
+msgid "用逗号分隔，最多 8 个"
+msgstr "用逗号分隔，最多 8 个"
+
+msgid "作品 ID（可留空）"
+msgstr "作品 ID（可留空）"
+
+msgid "标题"
+msgstr "标题"
+
+msgid "版本"
+msgstr "版本"
+
+msgid "最低助手版本"
+msgstr "最低助手版本"
+
+msgid "标签"
+msgstr "标签"
+
+msgid "许可证"
+msgstr "许可证"
+
+msgid "说明"
+msgstr "说明"
+
+msgid "更新说明"
+msgstr "更新说明"
+
+msgid "投稿会先进入待审核状态，通过后公开显示；请勿上传个人配置、账号信息或未授权内容。"
+msgstr "投稿会先进入待审核状态，通过后公开显示；请勿上传个人配置、账号信息或未授权内容。"
+
+msgid ""
+"这里只浏览工坊服务公开的插件目录：下载后校验大小、SHA-256、插件 ID、版本与入口，再经 ok-script "
+"公共插件入口安装、更新或删除，重启后生效。自动更新只在安装时明确勾选同意后，适用于同一工坊安装、同一分享码的已发布兼容更高版本；手动导入（本地 ZIP "
+"或 "
+"GitHub）的插件不会被自动更新接管。战斗轴数据（kind=axis）只做只读预览，确认后另存到「打轴」为新条目：不会执行、不会覆盖同名轴、不会改动正在使用的轴，也不会发送键鼠；数据作品不会作为插件安装。本页不登录、不收藏、不上传，也不内置任何服务地址。"
+msgstr ""
+"这里只浏览工坊服务公开的插件目录：下载后校验大小、SHA-256、插件 ID、版本与入口，再经 ok-script "
+"公共插件入口安装、更新或删除，重启后生效。自动更新只在安装时明确勾选同意后，适用于同一工坊安装、同一分享码的已发布兼容更高版本；手动导入（本地 ZIP "
+"或 "
+"GitHub）的插件不会被自动更新接管。战斗轴数据（kind=axis）只做只读预览，确认后另存到「打轴」为新条目：不会执行、不会覆盖同名轴、不会改动正在使用的轴，也不会发送键鼠；数据作品不会作为插件安装。本页不登录、不收藏、不上传，也不内置任何服务地址。"
+
+msgid "刷新目录"
+msgstr "刷新目录"
+
+msgid "搜索名称、作者、标签或分享码"
+msgstr "搜索名称、作者、标签或分享码"
+
+msgid "查找分享码"
+msgstr "查找分享码"
+
+msgid "登录 / 注册…"
+msgstr "登录 / 注册…"
+
+msgid "退出登录"
+msgstr "退出登录"
+
+msgid "投稿 / 上传…"
+msgstr "投稿 / 上传…"
+
+msgid "尚未加载目录。"
+msgstr "尚未加载目录。"
+
+msgid "公开目录"
+msgstr "公开目录"
+
+msgid "作品详情"
+msgstr "作品详情"
+
+msgid "选择一件作品查看详情。"
+msgstr "选择一件作品查看详情。"
+
+msgid "查看全部版本"
+msgstr "查看全部版本"
+
+msgid "安装"
+msgstr "安装"
+
+msgid "只读预览"
+msgstr "只读预览"
+
+msgid "仅对支持的数据作品（战斗轴 kind=axis）可用：先下载校验，再显示只读预览；不执行、不发送键鼠。"
+msgstr "仅对支持的数据作品（战斗轴 kind=axis）可用：先下载校验，再显示只读预览；不执行、不发送键鼠。"
+
+msgid "作者信息"
+msgstr "作者信息"
+
+msgid "点赞"
+msgstr "点赞"
+
+msgid "收藏"
+msgstr "收藏"
+
+msgid "订阅"
+msgstr "订阅"
+
+msgid "评分"
+msgstr "评分"
+
+msgid "写评论（最多 500 字）…"
+msgstr "写评论（最多 500 字）…"
+
+msgid "发表评论"
+msgstr "发表评论"
+
+msgid "加载评论"
+msgstr "加载评论"
+
+msgid "删除所选"
+msgstr "删除所选"
+
+msgid "本工坊安装的插件（重启后生效）"
+msgstr "本工坊安装的插件（重启后生效）"
+
+msgid "卸载所选插件"
+msgstr "卸载所选插件"
+
+msgid "导入本地 ZIP…"
+msgstr "导入本地 ZIP…"
+
+msgid "从 GitHub 导入…"
+msgstr "从 GitHub 导入…"
+
+msgid ""
+"经 ok-script 公共 GitHub "
+"接口读取仓库发布资产，下载后做清单/入口校验并经风险确认再安装；按手动导入记录，不会被工坊自动更新接管，也不会替换同名已安装插件。"
+msgstr ""
+"经 ok-script 公共 GitHub "
+"接口读取仓库发布资产，下载后做清单/入口校验并经风险确认再安装；按手动导入记录，不会被工坊自动更新接管，也不会替换同名已安装插件。"
+
+msgid "未配置工坊服务，账号与投稿不可用。"
+msgstr "未配置工坊服务，账号与投稿不可用。"
+
+msgid "未配置工坊服务地址。请把环境变量 OK_SPA_WORKSHOP_URL 设置为你信任的 HTTPS 服务或本机回环地址。"
+msgstr "未配置工坊服务地址。请把环境变量 OK_SPA_WORKSHOP_URL 设置为你信任的 HTTPS 服务或本机回环地址。"
+
+msgid "全部分类"
+msgstr "全部分类"
+
+msgid "说明："
+msgstr "说明："
+
+msgid "安装工坊插件"
+msgstr "安装工坊插件"
+
+msgid "同意自动更新此插件（仅同一工坊、同一分享码的已发布兼容更高版本）"
+msgstr "同意自动更新此插件（仅同一工坊、同一分享码的已发布兼容更高版本）"
+
+msgid "从 GitHub 导入插件"
+msgstr "从 GitHub 导入插件"
+
+msgid "更新工坊插件"
+msgstr "更新工坊插件"
+
+msgid "卸载工坊插件"
+msgstr "卸载工坊插件"
+
+msgid "导入本地插件包"
+msgstr "导入本地插件包"
+
+msgid "点赞作品"
+msgstr "点赞作品"
+
+msgid "给作品评分"
+msgstr "给作品评分"
+
+msgid "评分（0 清除，1–5 星）："
+msgstr "评分（0 清除，1–5 星）："
+
+msgid "选择要投稿的作品文件"
+msgstr "选择要投稿的作品文件"
+
+msgid "作品文件 (*.zip *.okscript *.json)"
+msgstr "作品文件 (*.zip *.okscript *.json)"
+
+msgid "投稿到创意工坊"
+msgstr "投稿到创意工坊"
+
+msgid "另存到打轴…"
+msgstr "另存到打轴…"
+
+msgid "关闭"
+msgstr "关闭"
+
+msgid "另存战斗轴"
+msgstr "另存战斗轴"
+
+msgid "选择本地插件包"
+msgstr "选择本地插件包"
+
+msgid "插件包 (*.zip *.okscript)"
+msgstr "插件包 (*.zip *.okscript)"
+
+msgid "GitHub 仓库（owner/repository 或 https://github.com/owner/repository）："
+msgstr "GitHub 仓库（owner/repository 或 https://github.com/owner/repository）："
+
+msgid "选择 GitHub 发布资产"
+msgstr "选择 GitHub 发布资产"
+
+msgid "已发布"
+msgstr "已发布"
+
+msgid "审核中"
+msgstr "审核中"
+
+msgid "已下架"
+msgstr "已下架"
+
+msgid "未通过审核"
+msgstr "未通过审核"
+
+msgid "分享码格式无效，应为 SP-数字。"
+msgstr "分享码格式无效，应为 SP-数字。"
+
+msgid "工坊安装功能不可用。"
+msgstr "工坊安装功能不可用。"
+
+msgid "工坊更新功能不可用。"
+msgstr "工坊更新功能不可用。"
+
+msgid "插件安装功能不可用。"
+msgstr "插件安装功能不可用。"
+
+msgid "更新说明："
+msgstr "更新说明："
+
+msgid "审核说明："
+msgstr "审核说明："
+
+msgid "全部版本："
+msgstr "全部版本："
+
+msgid "暂无评论。点击“加载评论”或登录后发表评论。"
+msgstr "暂无评论。点击“加载评论”或登录后发表评论。"
+
+msgid "分享码格式无效，应为 SP-数字，例如 SP-17。"
+msgstr "分享码格式无效，应为 SP-数字，例如 SP-17。"
+
+msgid "已安装（不由本工坊管理）"
+msgstr "已安装（不由本工坊管理）"
+
+msgid "暂不支持该作品类型"
+msgstr "暂不支持该作品类型"
+
+msgid "暂无本工坊安装的插件"
+msgstr "暂无本工坊安装的插件"
+
+msgid "请输入用户名和密码。"
+msgstr "请输入用户名和密码。"
+
+msgid "进行此操作"
+msgstr "进行此操作"
+
+msgid "收藏作品"
+msgstr "收藏作品"
+
+msgid "评价作品"
+msgstr "评价作品"
+
+msgid "评论"
+msgstr "评论"
+
+msgid "评论内容不能为空。"
+msgstr "评论内容不能为空。"
+
+msgid "删除这条评论"
+msgstr "删除这条评论"
+
+msgid "只能删除自己的评论。"
+msgstr "只能删除自己的评论。"
+
+msgid "删除评论"
+msgstr "删除评论"
+
+msgid "删除这条评论？"
+msgstr "删除这条评论？"
+
+msgid "投稿"
+msgstr "投稿"
+
+msgid "已取消投稿。"
+msgstr "已取消投稿。"
+
+msgid "已取消另存；没有改动任何轴。"
+msgstr "已取消另存；没有改动任何轴。"
+
+msgid "已取消 GitHub 导入。"
+msgstr "已取消 GitHub 导入。"
+
+msgid "已安装并加载。"
+msgstr "已安装并加载。"
+
+msgid "已安装；插件未能立即加载，请重启后在插件页检查。"
+msgstr "已安装；插件未能立即加载，请重启后在插件页检查。"
+
+msgid "战斗轴数据"
+msgstr "战斗轴数据"
+
+msgid "工坊服务：{origin}"
+msgstr "工坊服务：{origin}"
+
+msgid "工坊服务地址无效：{reason}"
+msgstr "工坊服务地址无效：{reason}"
+
+msgid "已保存登录状态（刷新目录后确认账号）。"
+msgstr "已保存登录状态（刷新目录后确认账号）。"
+
+msgid "未登录（可浏览公开目录；登录后可点赞、收藏、订阅、评分、评论和投稿）。"
+msgstr "未登录（可浏览公开目录；登录后可点赞、收藏、订阅、评分、评论和投稿）。"
+
+msgid "  ·  等待重启"
+msgstr "  ·  等待重启"
+
+msgid "  ·  已安装"
+msgstr "  ·  已安装"
+
+msgid "类型：{kind}"
+msgstr "类型：{kind}"
+
+msgid "分享码：{code}    作者：@{author}"
+msgstr "分享码：{code}    作者：@{author}"
+
+msgid "版本：v{version}    大小：{size} 字节    下载：{downloads}"
+msgstr "版本：v{version}    大小：{size} 字节    下载：{downloads}"
+
+msgid "状态：{status}    最低助手版本：v{minimum}"
+msgstr "状态：{status}    最低助手版本：v{minimum}"
+
+msgid "标签：{tags}"
+msgstr "标签：{tags}"
+
+msgid "  （当前列表版本）"
+msgstr "  （当前列表版本）"
+
+msgid "（我）"
+msgstr "（我）"
+
+msgid "作者信息：@{login}"
+msgstr "作者信息：@{login}"
+
+msgid ""
+"作者：@{login}（{display}）\n"
+"加入时间：{joined}\n"
+"公开作品：{published} / 总作品：{total}\n"
+"\n"
+"{bio}"
+msgstr ""
+"作者：@{login}（{display}）\n"
+"加入时间：{joined}\n"
+"公开作品：{published} / 总作品：{total}\n"
+"\n"
+"{bio}"
+
+msgid "未配置工坊服务，无法查找分享码。"
+msgstr "未配置工坊服务，无法查找分享码。"
+
+msgid ""
+"将安装「{name}」 v{version}。安装后，助手将信任并可能加载其中的 Python 插件代码，请只安装你信任来源的作品。确认安装？"
+msgstr ""
+"将安装「{name}」 v{version}。安装后，助手将信任并可能加载其中的 Python 插件代码，请只安装你信任来源的作品。确认安装？"
+
+msgid ""
+"将从 GitHub 仓库 {repository} "
+"下载发布资产「{asset}」并按手动导入安装。手动导入不会被工坊自动更新接管，也不会替换同名已安装插件；请确认来源可信，安装后助手会加载其中的 "
+"Python 代码。确认导入？"
+msgstr ""
+"将从 GitHub 仓库 {repository} "
+"下载发布资产「{asset}」并按手动导入安装。手动导入不会被工坊自动更新接管，也不会替换同名已安装插件；请确认来源可信，安装后助手会加载其中的 "
+"Python 代码。确认导入？"
+
+msgid ""
+"「{name}」将从已安装的 v{old} 更新到 v{new}。更新会在重启后生效；只有同一工坊、同一分享码的更高版本才会自动更新。确认更新？"
+msgstr ""
+"「{name}」将从已安装的 v{old} 更新到 v{new}。更新会在重启后生效；只有同一工坊、同一分享码的更高版本才会自动更新。确认更新？"
+
+msgid "将卸载「{name}」[{namespace}]。删除会在重启后生效；卸载后将不再自动更新。确认卸载？"
+msgstr "将卸载「{name}」[{namespace}]。删除会在重启后生效；卸载后将不再自动更新。确认卸载？"
+
+msgid ""
+"将导入本地插件包「{name}」。手动导入的插件不会被工坊自动更新接管；请确认来源可信，安装后助手会加载其中的 Python 代码。确认导入？"
+msgstr ""
+"将导入本地插件包「{name}」。手动导入的插件不会被工坊自动更新接管；请确认来源可信，安装后助手会加载其中的 Python 代码。确认导入？"
+
+msgid "订阅作者"
+msgstr "订阅作者"
+
+msgid ""
+"将提交「{title}」v{version}（{name}）到工坊。投稿会先进入待审核状态，审核通过后公开显示；请确认内容不含个人配置、账号信息或未授权代码。确认投稿？"
+msgstr ""
+"将提交「{title}」v{version}（{name}）到工坊。投稿会先进入待审核状态，审核通过后公开显示；请确认内容不含个人配置、账号信息或未授权代码。确认投稿？"
+
+msgid "—— 只读预览（不会执行、不会发送键鼠）——"
+msgstr "—— 只读预览（不会执行、不会发送键鼠）——"
+
+msgid "只读预览：{name}"
+msgstr "只读预览：{name}"
+
+msgid ""
+"将把「{name}」的战斗轴另存到「打轴」为新条目。若已有同名轴会自动改名，不会覆盖；不会改动正在使用的轴，也不会开始战斗或发送键鼠。确认另存？"
+msgstr ""
+"将把「{name}」的战斗轴另存到「打轴」为新条目。若已有同名轴会自动改名，不会覆盖；不会改动正在使用的轴，也不会开始战斗或发送键鼠。确认另存？"
+
+msgid "仓库 {repository} 的插件发布资产："
+msgstr "仓库 {repository} 的插件发布资产："
+
+msgid "无法连接工坊，已保留上次加载的目录。"
+msgstr "无法连接工坊，已保留上次加载的目录。"
+
+msgid "已登录工坊账号：@{login}"
+msgstr "已登录工坊账号：@{login}"
+
+msgid "  ·  战斗轴数据"
+msgstr "  ·  战斗轴数据"
+
+msgid "  ·  暂不支持"
+msgstr "  ·  暂不支持"
+
+msgid "许可证：{license}"
+msgstr "许可证：{license}"
+
+msgid "点赞：{likes}    评分：{rating:.1f}（{ratings} 人）"
+msgstr "点赞：{likes}    评分：{rating:.1f}（{ratings} 人）"
+
+msgid "等待重启完成"
+msgstr "等待重启完成"
+
+msgid "需要助手 v{minimum} 或更高"
+msgstr "需要助手 v{minimum} 或更高"
+
+msgid "已收藏"
+msgstr "已收藏"
+
+msgid "已订阅"
+msgstr "已订阅"
+
+msgid "删除将在重启后生效"
+msgstr "删除将在重启后生效"
+
+msgid "更新将在重启后生效"
+msgstr "更新将在重启后生效"
+
+msgid "未配置工坊服务，无法{action}。"
+msgstr "未配置工坊服务，无法{action}。"
+
+msgid "请先登录工坊账号后再{action}。"
+msgstr "请先登录工坊账号后再{action}。"
+
+msgid "已安装 v{v}"
+msgstr "已安装 v{v}"
+
+msgid "已点赞 ({n})"
+msgstr "已点赞 ({n})"
+
+msgid "点赞 ({n})"
+msgstr "点赞 ({n})"
+
+msgid "无法读取投稿文件：{reason}"
+msgstr "无法读取投稿文件：{reason}"
+
+msgid "无法连接工坊：{reason}"
+msgstr "无法连接工坊：{reason}"
+
+msgid "已加载 {count} 件公开作品。"
+msgstr "已加载 {count} 件公开作品。"
+
+msgid "服务 v{version}（支持：{caps}）"
+msgstr "服务 v{version}（支持：{caps}）"
+
+msgid "服务 v{version}"
+msgstr "服务 v{version}"
+
+msgid "更新到 v{v}"
+msgstr "更新到 v{v}"
+
+msgid "我的评分：{n}"
+msgstr "我的评分：{n}"
+
+msgid "可更新到 v{v}"
+msgstr "可更新到 v{v}"
+
+msgid "查找失败：{reason}"
+msgstr "查找失败：{reason}"
+
+msgid "已找到「{name}」 v{version}（{code}）。"
+msgstr "已找到「{name}」 v{version}（{code}）。"
+
+msgid "加载详情失败：{reason}"
+msgstr "加载详情失败：{reason}"
+
+msgid "已加载全部版本（{count} 个）。"
+msgstr "已加载全部版本（{count} 个）。"
+
+msgid "读取 GitHub 发布资产失败：{reason}"
+msgstr "读取 GitHub 发布资产失败：{reason}"
+
+msgid "该作品已不在当前目录中，未显示预览。"
+msgstr "该作品已不在当前目录中，未显示预览。"
+
+msgid "预览失败：{reason}"
+msgstr "预览失败：{reason}"
+
+msgid "已显示只读预览；未保存任何轴。"
+msgstr "已显示只读预览；未保存任何轴。"
+
+msgid "另存失败：{reason}；已有的轴没有改动。"
+msgstr "另存失败：{reason}；已有的轴没有改动。"
+
+msgid "已另存为「{name}」，到「打轴」里选用。正在使用的轴没有改动。"
+msgstr "已另存为「{name}」，到「打轴」里选用。正在使用的轴没有改动。"
+
+msgid "已清除本地登录状态。"
+msgstr "已清除本地登录状态。"
+
+msgid "已退出工坊账号。"
+msgstr "已退出工坊账号。"
+
+msgid "登录失败：{reason}"
+msgstr "登录失败：{reason}"
+
+msgid "已登录工坊账号 @{login}。"
+msgstr "已登录工坊账号 @{login}。"
+
+msgid "已更新作品状态。"
+msgstr "已更新作品状态。"
+
+msgid "操作失败：{reason}"
+msgstr "操作失败：{reason}"
+
+msgid "评论已发布。"
+msgstr "评论已发布。"
+
+msgid "加载评论失败：{reason}"
+msgstr "加载评论失败：{reason}"
+
+msgid "已加载评论（{count} 条）。"
+msgstr "已加载评论（{count} 条）。"
+
+msgid "评论已删除。"
+msgstr "评论已删除。"
+
+msgid "发表评论失败：{reason}"
+msgstr "发表评论失败：{reason}"
+
+msgid "删除评论失败：{reason}"
+msgstr "删除评论失败：{reason}"
+
+msgid "读取作者信息失败：{reason}"
+msgstr "读取作者信息失败：{reason}"
+
+msgid "作者：@{login}，公开作品 {count} 件。"
+msgstr "作者：@{login}，公开作品 {count} 件。"
+
+msgid "已排队卸载，重启 ok-spa 后生效；其后不再自动更新。"
+msgstr "已排队卸载，重启 ok-spa 后生效；其后不再自动更新。"
+
+msgid "已排队卸载，重启后生效。"
+msgstr "已排队卸载，重启后生效。"
+
+msgid "本地插件包已排队替换已安装版本，重启后生效；不会被自动更新接管。"
+msgstr "本地插件包已排队替换已安装版本，重启后生效；不会被自动更新接管。"
+
+msgid "投稿失败：{reason}"
+msgstr "投稿失败：{reason}"
+
+msgid "已提交「{name}」 v{version}（{code}，状态：{status}）。审核通过后公开显示。"
+msgstr "已提交「{name}」 v{version}（{code}，状态：{status}）。审核通过后公开显示。"
+
+msgid "更新"
+msgstr "更新"
+
+msgid "卸载"
+msgstr "卸载"
+
+msgid "导入"
+msgstr "导入"
+
+msgid "GitHub 导入"
+msgstr "GitHub 导入"
+
+msgid "GitHub 插件已排队，重启后生效；不会被自动更新接管。"
+msgstr "GitHub 插件已排队，重启后生效；不会被自动更新接管。"
+
+msgid "更新已排队，重启 ok-spa 后生效。"
+msgstr "更新已排队，重启 ok-spa 后生效。"
+
+msgid "已导入手动插件，重启后生效；不会被工坊自动更新接管。"
+msgstr "已导入手动插件，重启后生效；不会被工坊自动更新接管。"
+
+msgid "已从 GitHub 导入（手动插件）；不会被工坊自动更新接管。"
+msgstr "已从 GitHub 导入（手动插件）；不会被工坊自动更新接管。"
+
+msgid "{action}失败：{reason}"
+msgstr "{action}失败：{reason}"
+
+msgid "已安装，重启后生效。"
+msgstr "已安装，重启后生效。"
+
+msgid "自动更新失败：{reason}"
+msgstr "自动更新失败：{reason}"
+
+msgid "没有可自动更新的插件。"
+msgstr "没有可自动更新的插件。"
+
+msgid "已自动更新 {names}，重启 ok-spa 后生效。"
+msgstr "已自动更新 {names}，重启 ok-spa 后生效。"
+
+msgid "自动更新失败（{details}）；已保留旧版本。"
+msgstr "自动更新失败（{details}）；已保留旧版本。"
+
+msgid "{name}：{reason}"
+msgstr "{name}：{reason}"
+
+msgid "已自动更新 {names}，重启后生效。"
+msgstr "已自动更新 {names}，重启后生效。"
+
+msgid "Axis"
+msgstr "打轴"
+
+msgid "提醒打轴"
+msgstr "提醒打轴"
+
+msgid "自动打轴"
+msgstr "自动打轴"
+
+msgid ""
+"Uses the axis selected on the Axis page in one of two modes. 提醒打轴 (Reminder,"
+" default) shows the next step and following steps in combat and advances "
+"only when you press the shown keys; it never sends input. 自动打轴 (Auto) drives"
+" the axis with foreground input after the team and skill state are "
+"confirmed, turns off conflicting Auto Battle, and releases every held "
+"control whenever state is unknown or unsafe. Off by default."
+msgstr ""
+"按「打轴」页当前选中的轴，用两种模式之一运行。提醒打轴（默认）在战斗中以提示条显示下一步和后续步骤，只在你按下对应按键时前进，从不发送输入。自动打轴在确认队伍与技能状态后由程序以前台输入发键，开启时关闭同时抢占输入的自动战斗；状态看不清、队伍不符、失去前台、暂停或你占用输入时立即停手并松开按住的键。默认关闭。"
+
+msgid ""
+"First pick or create an axis on the left Axis page, then choose Mode in the "
+"task settings: 提醒打轴 is the read-only manual strip, 自动打轴 sends the keys for "
+"you. In reminder mode just press the keys shown on the strip. In auto mode "
+"automatic combat is turned off on enable; pausing, stopping, losing focus or"
+" touching the keyboard/mouse stops input and releases held buttons."
+msgstr ""
+"先在左侧「打轴」页选择或创建一套轴，再到任务设置里选择「模式」：提醒打轴是只读提示条，按提示按键即可推进进度；自动打轴会替你发键。自动打轴开启时会关闭冲突的自动战斗；暂停、停止、失去焦点或你动键鼠时都会停止发键并松开按住的键。"
+
+msgid "提醒打轴：只读提示条，只跟随你按下的键推进，不发送输入；自动打轴：确认队伍和技能状态后由程序发键，开启时关闭冲突的自动战斗。"
+msgstr "提醒打轴：只读提示条，只跟随你按下的键推进，不发送输入；自动打轴：确认队伍和技能状态后由程序发键，开启时关闭冲突的自动战斗。"
+
+msgid "Mode must be 提醒打轴 or 自动打轴."
+msgstr "模式必须是 提醒打轴 或 自动打轴。"

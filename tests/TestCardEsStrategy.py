@@ -1,8 +1,7 @@
-"""Tests for the silverpalace-auto v1.0.21 pure strategy port.
+"""Tests for the pure card-game strategy logic.
 
 Only pure card logic is exercised here: no UI, input, persistence or runner
-imports.  Upstream cases are adapted to the package-relative layout of
-``src/cardgame``.
+imports.
 """
 from collections import Counter
 import random

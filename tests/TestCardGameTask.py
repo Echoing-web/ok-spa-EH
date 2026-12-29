@@ -122,6 +122,27 @@ class TestCardSession(unittest.TestCase):
         sleep.assert_not_called()
         task.sleep.assert_called_once_with(0.03)
 
+    def test_drag_forces_foreground_before_swipe_for_cursor_sync(self):
+        task = make_task()
+        session = CardSession(task)
+        with patch("src.cardgame.adapter.uses_foreground_navigation", return_value=True), \
+                patch("src.cardgame.adapter.ensure_navigation_foreground") as activate:
+            session.drag(960, 540, 480, 270)
+        activate.assert_called_once_with(task, "未能将游戏切回前台，未执行拖动。")
+        task.swipe_relative.assert_called_once_with(
+            0.5, 0.5, 0.25, 0.25, duration=0.6, settle_time=0.15)
+
+    def test_drag_stops_without_swipe_when_foreground_cannot_be_restored(self):
+        task = make_task()
+        session = CardSession(task)
+        with patch("src.cardgame.adapter.uses_foreground_navigation", return_value=True), \
+                patch("src.cardgame.adapter.ensure_navigation_foreground",
+                      side_effect=RuntimeError("未能将游戏切回前台，未执行拖动。")):
+            with self.assertRaises(CardGameExit) as caught:
+                session.drag(960, 540, 480, 270)
+        self.assertIn("未能将游戏切回前台", str(caught.exception))
+        task.swipe_relative.assert_not_called()
+
     def test_ocr_normalises_lines_and_filters_account_id_corner(self):
         task = make_task()
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)

@@ -17,6 +17,9 @@ from __future__ import annotations
 import time
 
 from ok import Logger
+from src.game_language import find_executor_login_box
+
+from src.accounts import default_server_profile
 
 logger = Logger.get_logger(__name__)
 
@@ -43,6 +46,7 @@ LOGIN_CLICKED = "clicked"
 LOGIN_NOT_SEEN = "not_seen"
 LOGIN_CANCELLED = "cancelled"
 LOGIN_INPUT_FAILED = "input_failed"
+LOGIN_PAUSED = "paused"
 WAIT, CLICK, READY = "wait", "click", "ready"
 
 _missing_template_warned = False
@@ -84,6 +88,11 @@ def handle_launch_login(
         be handled and the start goes on as before.
     """
     global _missing_template_warned
+
+    allowed, reason = default_server_profile().login_policy()
+    if not allowed:
+        logger.warning(f"launch login paused: {reason}")
+        return LOGIN_PAUSED
 
     method = getattr(executor, "method", None)
     feature_set = getattr(executor, "feature_set", None)
@@ -127,6 +136,8 @@ def handle_launch_login(
             if monotonic() >= deadline:
                 return LOGIN_NOT_SEEN
             title = frame is not None and _find_login(feature_set, frame, threshold) is not None
+            if not title and frame is not None:
+                title = find_executor_login_box(executor, frame) is not None
             action = observe(frame, title)
             if action == READY:
                 if not active():
@@ -142,6 +153,8 @@ def handle_launch_login(
                 last_click_at = monotonic()
         elif frame is not None and not _exit_requested(controller):
             box = _find_login(feature_set, frame, threshold)
+            if box is None:
+                box = find_executor_login_box(executor, frame)
             if box is None:
                 if clicked:
                     logger.info(

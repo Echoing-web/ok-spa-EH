@@ -159,6 +159,11 @@ def plan(cards, st, need):
     return 'play', best['位置'], best
 
 
+def available(pool, st):
+    """Mid-game joins may read more unseen faces than remain in the pile."""
+    return min(len(pool), st.get('pile', len(pool)))
+
+
 def unseen(cards, st):
     """Return the unseen deck in deterministic rank/suit order.
 

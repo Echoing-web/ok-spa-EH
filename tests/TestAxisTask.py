@@ -6,8 +6,8 @@ from unittest.mock import Mock, patch
 
 from src.axis import overlay
 from src.axis.model import Axis, Step
-from src.axis.reminder import NO_AXIS, UNKNOWN_FRAME
-from src.axis.task import AxisReminderTask
+from src.axis.reminder import NO_AXIS, TEAM_LOST_AFTER, UNKNOWN_FRAME
+from src.axis.task import AxisTask
 
 
 def flow_axis(name='流程'):
@@ -22,7 +22,7 @@ class FakeExecutor:
 
 
 def make_task():
-    task = AxisReminderTask(Mock(), None)
+    task = AxisTask(Mock(), None)
     executor = FakeExecutor()
     executor.interaction = None
     executor.paused = False
@@ -65,16 +65,72 @@ class TaskPatches:
         self.hud_patch.__exit__(*_)
 
 
-class TestAxisReminderTask(unittest.TestCase):
+class TestAxisTask(unittest.TestCase):
     def test_defaults_and_registration_shape(self):
-        task = AxisReminderTask(Mock(), None)
+        task = AxisTask(Mock(), None)
         self.assertIs(task.default_config.get('_enabled'), False)
-        self.assertEqual(task.name, 'Axis Reminder')
+        self.assertEqual(task.name, 'Axis')
+        self.assertEqual(task.default_config.get('Mode'), '提醒打轴')
+        self.assertEqual(task.config_type['Mode']['options'], ['提醒打轴', '自动打轴'])
+        self.assertEqual(task._mode(), '提醒打轴')
         self.assertAlmostEqual(task.trigger_interval, 0.08)
         self.assertGreater(task.decision_frame_timeout, 0.0)
-        self.assertIn('never sends', task.description)
+        self.assertIn('never sends input', task.description)
         self.assertFalse(hasattr(task, 'trigger_branch'))
         self.assertIsNotNone(task.icon)
+        self.assertIsNone(task.validate_config('Mode', '自动打轴'))
+        self.assertIsNotNone(task.validate_config('Mode', 'unknown'))
+
+    def test_mode_switches_between_reminder_and_auto(self):
+        task, _ = make_task()
+        task.config = {'_enabled': True, 'Mode': '自动打轴'}
+        with patch('src.axis.task.AxisAutoTask.run', return_value=False) as auto_run:
+            self.assertFalse(task.run())
+            auto_run.assert_called_once_with()
+        self.assertEqual(task._active_mode, '自动打轴')
+        # Switching to reminder starts the overlay and leaves auto play cleared.
+        task.config = {'_enabled': True, 'Mode': '提醒打轴'}
+        with TaskPatches(flow_axis()) as p:
+            self.assertFalse(task.run())
+            self.assertEqual(task._active_mode, '提醒打轴')
+            self.assertIsNotNone(task._reminder)
+            p.show_mock.assert_called()
+        # Switching back to auto hides the reminder strip and dispatches auto.
+        task.config = {'_enabled': True, 'Mode': '自动打轴'}
+        with patch('src.axis.task.AxisAutoTask.run', return_value=False) as auto_run, \
+                patch.object(overlay, 'hide') as hide_mock:
+            self.assertFalse(task.run())
+            auto_run.assert_called_once_with()
+            hide_mock.assert_called()
+        self.assertIsNone(task._reminder)
+        self.assertEqual(task._active_mode, '自动打轴')
+
+    def test_reminder_uses_monitor_press_events_between_ticks(self):
+        task, _ = make_task()
+
+        class FakeMonitor:
+            def __init__(self):
+                self.taken = 0
+                self.stopped = False
+
+            def start(self):
+                pass
+
+            def stop(self):
+                self.stopped = True
+
+            def take(self):
+                self.taken += 1
+                return frozenset(), ['1'] if self.taken == 1 else []
+
+        monitor = FakeMonitor()
+        task._key_monitor = monitor
+        with TaskPatches(flow_axis()):
+            task.run()
+            self.assertEqual(monitor.taken, 1)
+            self.assertEqual(task._reminder.follow.track.n, 1)
+            task.run()
+            self.assertEqual(task._reminder.follow.track.n, 1)
 
     def test_combat_shows_and_follows_observed_presses(self):
         task, _ = make_task()
@@ -164,6 +220,12 @@ class TestAxisReminderTask(unittest.TestCase):
         task, _ = make_task()
         task._read_team.side_effect = RuntimeError('probe broke')
         with TaskPatches(flow_axis()):
+            task.run()
+            view = task._reminder.view()
+            self.assertFalse(view.off)
+            self.assertIsNotNone(view.axis)
+            self.assertEqual(task._reminder.follow.track.n, 0)
+            task._now.return_value = TEAM_LOST_AFTER
             task.run()
             view = task._reminder.view()
             self.assertTrue(view.off)
@@ -294,7 +356,7 @@ class TestAxisReminderTask(unittest.TestCase):
             p.hide_mock.assert_called_with()
 
     def test_manual_reminder_never_asks_executor_to_send_anything(self):
-        task = AxisReminderTask(Mock(), None)
+        task = AxisTask(Mock(), None)
         executor = Mock()
         task._executor = executor
         task._is_foreground = Mock(return_value=True)

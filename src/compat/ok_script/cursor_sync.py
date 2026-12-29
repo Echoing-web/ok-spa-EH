@@ -56,7 +56,10 @@ Slate 误以为窗口已经激活（并清掉“激活时重新捕获鼠标”�
 已知边界（沿用并记录实测结论）：
 
 - 后台状态下的纯窗口消息（本后端的键盘、长按、滚轮）不会移动光标；需要光标
-  同步的 UMG 点击由 ``click`` 负责。
+  同步的 UMG 点击由 ``click`` 负责。拖动（``swipe``）与导航一样强制切回真实
+  前台后再用真实鼠标/光标完成：游戏不在前台时先撤销伪造激活并
+  ``bring_to_front()``，切不回前台直接返回 False，不再投递后台拖动消息
+  （实测发报选稿等拖动在后台消息下不会生效）。
 - 历练界面点击（``src/foreground_click.py``）对本后端放行：后台分支只检查
   任务停止、用户占用输入与窗口可见，不再要求游戏位于 OS 前台或把窗口提到
   前台，然后经框架 ``task.move`` + ``task.click`` 完成一次点击（游戏在前台
@@ -93,6 +96,8 @@ from ok.util.logger import Logger
 logger = Logger.get_logger(__name__)
 
 WM_ACTIVATEAPP = 0x001C
+# 拖动切回前台后等待窗口真正激活的时间（秒），与 navigation.FOREGROUND_SETTLE_SECONDS 一致。
+SWIPE_FOREGROUND_SETTLE_SECONDS = 0.10
 
 #: 同步投递伪造激活/撤销消息时的等待上限（毫秒）。游戏在后台被节流时，
 #: 一帧可能要几十到几百毫秒才处理一次消息。
@@ -727,25 +732,31 @@ class CursorSyncBackground(PostMessageInteraction):
                 self._restore_cursor(old, goal)
 
     def swipe(self, x1, y1, x2, y2, duration=500, settle_time=0):
-        """前台拖动走真实按住并移动光标；后台才沿用框架的消息投递。
+        """拖动统一强制切回真实前台后用真实左键与光标完成。
 
-        游戏只认真实光标拖动。``PostMessage`` 的按住移动只会让地图动一帧，
-        随后的点击就会落在空处。导航任务在调用前已把游戏切回真实前台；这里
-        逐点检查前景、遮挡与用户接管，并由 ``perform_drag`` 保证释放。
+        游戏只认真实前台光标拖动：窗口消息（即使伪造应用激活）不会让发报
+        选稿、卡牌重排等拖动生效，地图拖动也只会动一帧。因此游戏不在前台时
+        先撤销后台伪造激活并 ``bring_to_front()``，切不回前台就返回 False，
+        不再投递后台拖动消息。真实拖动前逐点检查前景、遮挡与用户接管，并由
+        ``perform_drag`` 保证释放。返回 True 表示拖动已完整发送；False 表示
+        无法切回前台、被守卫拒绝或发送失败。
         """
-        if not self._game_is_foreground():
-            return super().swipe(x1, y1, x2, y2, duration, settle_time)
+        if not self._game_is_foreground() and not self._bring_to_front_for_swipe():
+            logger.warning("swipe skipped: game window is not in the foreground")
+            return False
         try:
             _long, start, base = self._client_screen_point(x1, y1, activate=False)
             _long, end, end_base = self._client_screen_point(x2, y2, activate=False)
         except Exception as exc:
             logger.warning(f"foreground swipe skipped: cannot resolve screen point ({exc})")
-            return
+            return False
         if base != end_base or not self._window_accepts_input(base):
-            return
+            logger.warning("foreground swipe skipped: window is not shown or target changed")
+            return False
         with self._cursor_lock:
             if _user_input_held():
-                return
+                logger.warning("foreground swipe skipped: user input is held")
+                return False
             try:
                 old = _cursor_pos()
             except Exception:
@@ -777,7 +788,8 @@ class CursorSyncBackground(PostMessageInteraction):
                 _set_cursor_pos(start)
                 time.sleep(self.SETTLE_SECONDS)
                 if not self._foreground_ready(start, base):
-                    return
+                    logger.warning("foreground swipe skipped: start point is not ready")
+                    return False
                 perform_drag(
                     start[0], start[1], end[0], end[1],
                     max(0.0, float(duration) / 1000.0),
@@ -787,11 +799,25 @@ class CursorSyncBackground(PostMessageInteraction):
                 return True
             except Exception as exc:
                 logger.warning(f"foreground swipe ended early ({type(exc).__name__}: {exc})")
-                return None
+                return False
             finally:
                 if "left" in self._held_real_keys:
                     self._release_owned_real("left")
                 self._restore_cursor(old, held["last"])
+
+    def _bring_to_front_for_swipe(self):
+        """撤销伪造激活并把游戏窗口切回真实前台，供拖动使用。"""
+        try:
+            self.release_spoofed_activation()
+            bring = getattr(self.hwnd_window, "bring_to_front", None)
+            if not callable(bring):
+                return False
+            brought = bring()
+            time.sleep(SWIPE_FOREGROUND_SETTLE_SECONDS)
+            return bool(brought) and self._game_is_foreground()
+        except Exception as exc:
+            logger.warning(f"swipe bring-to-front failed ({type(exc).__name__}: {exc})")
+            return False
 
     def mouse_down(self, x=-1, y=-1, name=None, key="left"):
         if key not in _BUTTONS:

@@ -95,7 +95,7 @@ class TestDailyQueueUi(unittest.TestCase):
                                   'target': 'AutoCoffeeTask', 'enabled': True}
                 assert task.config[daily_queue.QUEUE_KEY] == page._rows
                 assert task.config[daily_queue.QUEUE_VERSION_KEY] == daily_queue.QUEUE_VERSION
-                assert page.count_label.text() == '已启用 5 / 9'
+                assert page.count_label.text() == '已启用 6 / 17'
                 assert page.reset_button.isEnabled()
                 assert '已添加' not in page.queue_error_label.text()
                 assert page.queue_error_label.isHidden()
@@ -142,7 +142,8 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert keys.index(coffee_key) == keys.index('builtin:mail') - 1, keys
                 assert page._drag_key is None
                 assert task.config[daily_queue.QUEUE_KEY] == page._rows
-                reordered_keys = default_keys[:-1] + [coffee_key, default_keys[-1]]
+                reordered_keys = list(default_keys)
+                reordered_keys.insert(reordered_keys.index('builtin:mail'), coffee_key)
 
                 # The switch only changes enabled; it never removes or reorders a row.
                 page._row_widgets[coffee_key].switch.click()
@@ -150,7 +151,7 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert [row['key'] for row in page._rows] == reordered_keys
                 assert next(row for row in task.config[daily_queue.QUEUE_KEY]
                             if row['key'] == coffee_key)['enabled'] is False
-                assert page.count_label.text() == '已启用 4 / 9'
+                assert page.count_label.text() == '已启用 5 / 17'
                 page._row_widgets[coffee_key].switch.click()
                 app.processEvents()
                 assert next(row for row in task.config[daily_queue.QUEUE_KEY]
@@ -249,9 +250,7 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert page._drag_proxy is None
                 assert page._rows == original
                 assert [row['key'] for row in page._rows] == [
-                    'builtin:training', 'builtin:estate', 'builtin:gifts',
-                    'builtin:roam', 'builtin:pass', 'builtin:plan',
-                    'builtin:activity', 'builtin:mail',
+                    daily_queue.builtin_row(step_id)['key'] for step_id in DEFAULT_PLAN_ORDER
                 ]
 
                 # A running task locks the grip before any drag can start.
@@ -395,13 +394,13 @@ class TestDailyQueueUi(unittest.TestCase):
                     page.select_all_checkbox.click()
                     app.processEvents()
                     assert all(row['enabled'] for row in task.config[daily_queue.QUEUE_KEY])
-                    assert page.count_label.text() == '已启用 9 / 9'
+                    assert page.count_label.text() == '已启用 17 / 17'
                     assert not page.run_button.isEnabled()
                     assert '还没选好副本' in page.run_button.toolTip()
                     page.select_all_checkbox.click()
                     app.processEvents()
                     assert not any(row['enabled'] for row in task.config[daily_queue.QUEUE_KEY])
-                    assert page.count_label.text() == '已启用 0 / 9'
+                    assert page.count_label.text() == '已启用 0 / 17'
                     assert not page.run_button.isEnabled()
                     assert '没有启用' in page.run_button.toolTip()
 
@@ -581,7 +580,7 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert page._row_widgets['builtin:estate'] is estate
 
                 changed = daily_queue.add_task(page._rows, 'AutoCoffeeTask')
-                changed = daily_queue.shift_row(changed, 'task:AutoCoffeeTask', -10)
+                changed = daily_queue.shift_row(changed, 'task:AutoCoffeeTask', -100)
                 assert daily_queue.save_rows(task.config, changed) is None
                 page._refresh()
                 app.processEvents()
@@ -589,7 +588,7 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert list(page._row_widgets)[0] == 'task:AutoCoffeeTask'
                 assert page._row_widgets['task:AutoCoffeeTask'].title_label.text() == '咖啡工坊'
                 assert page._row_widgets['builtin:estate'] is not estate
-                assert page.count_label.text() == '已启用 5 / 9'
+                assert page.count_label.text() == '已启用 6 / 17'
                 assert page.reset_button.isEnabled()
                 # A still-present selected row stays selected across the rebuild.
                 assert page._selected_key == 'builtin:estate'
@@ -723,11 +722,11 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert estate.drag_handle.isVisible()
                 assert estate.remove_button.isHidden()
 
-                # The tri-state master switch reports 4/9 as partial, then all
+                # The tri-state master switch reports a partial selection, then all
                 # on / all off; the partial state is distinct from checked.
                 checkbox = page.select_all_checkbox
                 assert checkbox.checkState() == Qt.CheckState.PartiallyChecked
-                assert page.count_label.text() == '已启用 4 / 8'
+                assert page.count_label.text() == '已启用 5 / 16'
                 checkbox.click()
                 app.processEvents()
                 assert checkbox.checkState() == Qt.CheckState.Checked
@@ -829,6 +828,131 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert page.detail_description.isVisible()
                 assert page.detail_title.text()
                 assert len(page.detail_description.text()) > 10
+            finally:
+                page.dispose()
+        ''')
+
+
+    def test_spending_authorization_confirm_skip_and_daily_profile_links(self):
+        self._run_body(r'''
+            from src.queue_policy import (
+                ALLOW_SPENDING_KEY, SKIP_COFFEE_REWARD_KEY, SKIP_RED_VINE_LOSS_KEY,
+            )
+            from src.task_profiles import ProfileError
+
+            task, executor = make_task()
+            task.queue_unresolved = False
+            task.queue_has_unresolved_item = lambda: task.queue_unresolved
+            skip_calls = []
+            def confirm_and_skip():
+                skip_calls.append('skip')
+                task.queue_unresolved = False
+                return True
+            task.confirm_and_skip_current = confirm_and_skip
+
+            profile_calls = []
+            saved_names = ['日常A']
+            class FakeProfileTask:
+                def __init__(self):
+                    self.config = {'Selected Named Profile': '日常A'}
+                def named_profile_names(self):
+                    return list(saved_names)
+                def save_daily_profile(self, name, daily_task=None, overwrite=False):
+                    profile_calls.append(('save', name, overwrite, daily_task is task))
+                    if name == '已有方案' and not overwrite:
+                        raise ProfileError(f"Profile '{name}' already exists.")
+                    if name not in saved_names:
+                        saved_names.append(name)
+                def apply_daily_profile(self, name, daily_task=None):
+                    profile_calls.append(('apply', name, daily_task is task))
+                    daily_queue.save_rows(daily_task.config, [
+                        daily_queue.task_row('AutoCoffeeTask', True),
+                    ])
+            profile_task = FakeProfileTask()
+            executor.get_task_by_class = (
+                lambda cls: profile_task if cls.__name__ == 'TaskProfileTask' else task
+            )
+            page = open_page(executor)
+            try:
+                # All three queue-level switches default off and persist explicitly.
+                assert page.allow_spending_checkbox.isChecked() is False
+                assert page.skip_coffee_checkbox.isChecked() is False
+                assert page.skip_red_vine_checkbox.isChecked() is False
+                page.allow_spending_checkbox.click()
+                app.processEvents()
+                assert task.config[ALLOW_SPENDING_KEY] is True
+                page.skip_coffee_checkbox.click()
+                app.processEvents()
+                assert task.config[SKIP_COFFEE_REWARD_KEY] is True
+                page.skip_red_vine_checkbox.click()
+                app.processEvents()
+                assert task.config[SKIP_RED_VINE_LOSS_KEY] is True
+                assert page.allow_spending_checkbox.isChecked() is True
+                assert page.skip_coffee_checkbox.isChecked() is True
+                assert page.skip_red_vine_checkbox.isChecked() is True
+
+                # Confirm-and-skip is only enabled while the journal has an unresolved row.
+                assert not page.confirm_skip_button.isEnabled()
+                task.queue_unresolved = True
+                page._refresh()
+                app.processEvents()
+                assert page.confirm_skip_button.isEnabled()
+                with patch.object(page_module, '_confirm_dialog', return_value=False) as dialog:
+                    page.confirm_skip_button.click()
+                    app.processEvents()
+                assert dialog.call_count == 1 and skip_calls == []
+                assert page.confirm_skip_button.isEnabled()
+                task.queue_unresolved = True
+                with patch.object(page_module, '_confirm_dialog', return_value=True):
+                    page.confirm_skip_button.click()
+                    app.processEvents()
+                assert skip_calls == ['skip']
+                assert not page.confirm_skip_button.isEnabled()
+
+                # While running, options and profile actions lock together.
+                task.running = True
+                page._refresh()
+                app.processEvents()
+                for widget in (
+                    page.allow_spending_checkbox, page.skip_coffee_checkbox,
+                    page.skip_red_vine_checkbox, page.confirm_skip_button,
+                    page.profile_combo, page.profile_name_edit,
+                    page.save_profile_button, page.apply_profile_button,
+                ):
+                    assert not widget.isEnabled(), widget
+                task.running = False
+                page._refresh()
+                app.processEvents()
+
+                # Daily page lists saved profiles and saves/overwrites through TaskProfileTask.
+                assert page.profile_combo.currentText() == '日常A'
+                assert page.profile_name_edit.isEnabled()
+                assert page.save_profile_button.isEnabled()
+                assert page.apply_profile_button.isEnabled()
+                page.profile_name_edit.setText('日常B')
+                page.save_profile_button.click()
+                app.processEvents()
+                assert profile_calls[-1] == ('save', '日常B', False, True)
+                assert page.profile_name_edit.text() == ''
+                assert page.profile_combo.findText('日常B') >= 0
+
+                page.profile_name_edit.setText('已有方案')
+                with patch.object(page_module, '_confirm_dialog', return_value=False):
+                    page.save_profile_button.click()
+                    app.processEvents()
+                assert profile_calls[-1] == ('save', '已有方案', False, True)
+                with patch.object(page_module, '_confirm_dialog', return_value=True):
+                    page.save_profile_button.click()
+                    app.processEvents()
+                assert profile_calls[-1] == ('save', '已有方案', True, True)
+
+                # Applying a daily profile reloads the queue from the task config.
+                page.profile_combo.setCurrentIndex(page.profile_combo.findText('日常A'))
+                page.apply_profile_button.click()
+                app.processEvents()
+                assert profile_calls[-1] == ('apply', '日常A', True)
+                assert [row['key'] for row in page._rows] == ['task:AutoCoffeeTask']
+                assert page.queue_error_label.isHidden()
             finally:
                 page.dispose()
         ''')

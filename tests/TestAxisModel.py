@@ -25,6 +25,26 @@ def sample_axis(name='周本'):
     )
 
 
+class TestAxisAdvice(unittest.TestCase):
+    def test_reference_suggest_orders_roles_and_understands_aliases(self):
+        loop = advice.suggest(('库拉蒂', '厄什栗', '馨西亚', '汀思黎'))
+        self.assertEqual([step.slot for step in loop if step.kind == 'switch'], [3, 1, 4, 2])
+        self.assertEqual([step.seconds for step in loop if step.kind == 'switch'], [0.0] * 4)
+        self.assertTrue(any(step.kind == 'attack' and step.seconds == 4.5 for step in loop))
+        self.assertTrue(any(step.kind == 'charge' and step.seconds == 1.2 for step in loop))
+        # Unknown names still get the generic starting pattern.
+        generic = advice.suggest(('甲',))
+        self.assertEqual([step.kind for step in generic], ['switch', 'ultimate', 'skill', 'attack'])
+        with self.assertRaises(AxisError) as caught:
+            advice.suggest((EMPTY,))
+        self.assertIn('还没选队伍', str(caught.exception))
+
+    def test_tips_use_canonical_character_for_aliases(self):
+        axis = model.parse('名称: 别名\n队伍: firtho\n[循环]\nfirtho 技能\n')
+        tips = advice.tips(axis)
+        self.assertTrue(any('法索' in tip and '长按技能' in tip for tip in tips), tips)
+
+
 class TestAxisModel(unittest.TestCase):
     def test_sample_roundtrip_is_identical(self):
         axis = model.parse(advice.SAMPLE)
