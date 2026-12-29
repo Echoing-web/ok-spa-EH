@@ -165,6 +165,23 @@ class OverridePlanTests(unittest.TestCase):
                 self.assertNotIn("Allow Task Spending", plan.overrides)
                 self.assertTrue(rows[0]["enabled"] and rows[-1]["enabled"])
 
+    def test_daily_single_flag_preserves_the_other_queue_selection(self):
+        builtin, manual = daily_queue.builtin_row, daily_queue.task_row
+        rows = [builtin("training"), builtin("mail", False),
+                manual("AutoTrainingTask"), builtin("estate_assist")]
+        base = {daily_queue.QUEUE_KEY: rows, daily_queue.QUEUE_VERSION_KEY: 1}
+        _, _, budget = self._plan(["--daily", "--budget", "0"], base=base)
+        self.assertEqual(budget.overrides[daily_queue.QUEUE_KEY], [
+            builtin("training", False), builtin("mail", False),
+            manual("AutoTrainingTask", False), builtin("estate_assist"),
+        ])
+
+        rows[3] = builtin("estate_assist", False)
+        _, _, dispatch = self._plan(["--daily", "-e", "--dispatch"], base=base)
+        self.assertEqual(dispatch.overrides[daily_queue.QUEUE_KEY], [
+            builtin("training"), builtin("mail", False), manual("AutoTrainingTask"), builtin("estate_assist"),
+        ])
+
     def test_daily_dispatch_and_close_game(self):
         from src.daily_plan import DEFAULT_PLAN_ORDER
 
