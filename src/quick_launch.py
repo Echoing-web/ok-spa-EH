@@ -32,6 +32,13 @@ from src.config_options import (
     KEEP_GAME_WINDOW_RESOLUTION,
     game_launch_option,
 )
+from src.game_server import (
+    CHANNEL_AUTO,
+    CHANNEL_OFFICIAL_CN,
+    detect_channel_evidence,
+    launcher_channel_error,
+    normalize_channel,
+)
 from src.mcp_context import is_mcp_execution
 from src import startup_recovery
 
@@ -40,7 +47,11 @@ logger = Logger.get_logger(__name__)
 SHIPPING_EXE_NAME = 'SilverPalaceClient-Win64-Shipping.exe'
 LAUNCHER_EXE_NAME = 'Launcher.exe'
 LAUNCHER_UI_EXE_NAME = 'SilverPalaceLauncherCN.exe'
-LAUNCHER_UI_EXE_NAMES = (LAUNCHER_UI_EXE_NAME, 'SilverPalaceLauncherGlobal.exe')
+LAUNCHER_UI_EXE_NAMES = (
+    LAUNCHER_UI_EXE_NAME,
+    'SilverPalaceLauncherBilibili.exe',
+    'SilverPalaceLauncherGlobal.exe',
+)
 _LAUNCHER_UI_EXE_NAMES_CASEFOLD = frozenset(name.casefold() for name in LAUNCHER_UI_EXE_NAMES)
 GAME_WINDOW_CLASS = 'UnrealWindow'
 LAUNCHER_WINDOW_TITLE = '白银之城'
@@ -114,12 +125,21 @@ _LAUNCHER_PATH_INVALID = (
     '无法启动《白银之城》：设置中的 Game Path 无效：{path}。'
     '请填写官方启动器 Launcher.exe 或其安装目录。'
 )
+_LAUNCHER_CHANNEL_NOT_FOUND = (
+    '无法启动《白银之城》：没有找到所选区服通道 {channel} 对应的官方启动器，'
+    '请检查区服设置与 Game Path。'
+)
 
-# The installed CN and Global launchers are signed by the publisher's EV
-# certificate (subject CN below) and carry this product name.  Pin the identity
-# rather than a certificate thumbprint: renewing the certificate must not break
-# an official install, while a renamed or unsigned lookalike must be rejected.
-LAUNCHER_SIGNER_COMMON_NAMES = frozenset({'上海乐元素世界科技有限公司'})
+# The installed launchers are signed by the publisher's EV certificates
+# (subject CN below): the CN launcher by the Shanghai entity, the Global
+# launcher (SilverPalaceLauncherGlobal) by the Singapore entity.  Pin the
+# identity rather than a certificate thumbprint: renewing the certificate must
+# not break an official install, while a renamed or unsigned lookalike must be
+# rejected.
+LAUNCHER_SIGNER_COMMON_NAMES = frozenset({
+    '上海乐元素世界科技有限公司',
+    'ELEMENTA GAMES PTE. LTD.',
+})
 LAUNCHER_PRODUCT_NAMES = frozenset({'silverpalace launcher'})
 
 _LAUNCHER_TRUST_SCRIPT = (
@@ -724,7 +744,10 @@ def _default_install_roots() -> list[str]:
         base = os.environ.get(env_name)
         if not base:
             continue
-        for name in ('SilverPalaceLauncherCN', 'SilverPalaceLauncherGlobal', 'SilverPalace', 'Silver Palace'):
+        for name in (
+            'SilverPalaceLauncherCN', 'SilverPalaceLauncherBilibili',
+            'SilverPalaceLauncherGlobal', 'SilverPalace', 'Silver Palace',
+        ):
             roots.append(os.path.join(base, name))
     return roots
 
@@ -800,7 +823,36 @@ def is_launcher_process(name: str | None, exe: str | None = '') -> bool:
     )
 
 
-def _launcher_process_ids() -> set[int]:
+def _process_channel_evidence(name: str | None, exe: str | None) -> tuple[str | None, tuple[str, ...]]:
+    evidence = set()
+    for value in (name, exe):
+        if not value:
+            continue
+        inferred, conflicts = detect_channel_evidence(value, include_markers=False)
+        if conflicts:
+            evidence.update(conflicts)
+        elif inferred:
+            evidence.add(inferred)
+    if len(evidence) == 1:
+        return next(iter(evidence)), ()
+    if len(evidence) > 1:
+        return None, tuple(sorted(evidence))
+    return None, ()
+
+
+def _process_matches_channel(name: str | None, exe: str | None, channel: str | None) -> bool:
+    requested = normalize_channel(channel) if channel else CHANNEL_AUTO
+    if requested == CHANNEL_AUTO:
+        return True
+    inferred, conflicts = _process_channel_evidence(name, exe)
+    if conflicts:
+        return False
+    if inferred is None:
+        return requested == CHANNEL_OFFICIAL_CN
+    return inferred == requested
+
+
+def _launcher_process_ids(channel: str | None = None) -> set[int]:
     pids: set[int] = set()
     try:
         import psutil
@@ -809,13 +861,55 @@ def _launcher_process_ids() -> set[int]:
                 info = process.info
                 name = info.get('name') or ''
                 exe = info.get('exe') or ''
-                if is_launcher_process(name, exe):
+                if is_launcher_process(name, exe) and _process_matches_channel(name, exe, channel):
                     pids.add(info['pid'])
             except Exception:
                 continue
     except Exception as e:
         logger.debug(f'failed to get launcher process ids: {e}')
     return pids
+
+
+def _running_launcher_conflict(channel: str) -> str | None:
+    """Return another channel if a launcher for a different server is running."""
+    requested = normalize_channel(channel)
+    if requested == CHANNEL_AUTO:
+        return None
+    try:
+        import psutil
+    except Exception:
+        return None
+    try:
+        for process in psutil.process_iter(['name', 'exe']):
+            info = process.info
+            name = info.get('name') or ''
+            exe = info.get('exe') or ''
+            if not is_launcher_process(name, exe):
+                continue
+            inferred, conflicts = _process_channel_evidence(name, exe)
+            if conflicts:
+                return ','.join(sorted(conflicts))
+            if inferred is not None and inferred != requested:
+                return inferred
+    except Exception as e:
+        logger.debug(f'failed to inspect running launchers: {e}')
+    return None
+
+
+def configured_game_channel() -> str:
+    """Read the selected server channel from the account/server profile."""
+    try:
+        from src.accounts import default_server_profile
+        return default_server_profile().channel
+    except Exception as e:
+        logger.debug(f'could not read Game Channel setting: {e}')
+        return CHANNEL_AUTO
+
+
+def _ensure_launcher_channel(exe: str, channel: str) -> None:
+    problem = launcher_channel_error(exe, channel)
+    if problem:
+        raise QuickLaunchError(problem)
 
 
 def running_launcher_exe() -> str | None:
@@ -849,8 +943,14 @@ def running_launcher_exe() -> str | None:
     return None
 
 
-def discover_launcher_exe(device_exe: str | None = None) -> str | None:
-    """Find the official launcher from env/running process/registry/default folders."""
+def discover_launcher_exe(device_exe: str | None = None, *, channel: str | None = None) -> str | None:
+    """Find the official launcher from env/running process/registry/default folders.
+
+    An explicit ``channel`` accepts only an installation whose name, path or
+    SDK marker matches it (official CN tolerates an unmarked legacy path;
+    Bilibili and Global require positive evidence).
+    """
+    requested = configured_game_channel() if channel is None else normalize_channel(channel)
     candidates = [
         os.environ.get('SILVER_PALACE_LAUNCHER_PATH'),
         os.environ.get('SILVER_PALACE_GAME_PATH'),
@@ -862,9 +962,12 @@ def discover_launcher_exe(device_exe: str | None = None) -> str | None:
     candidates.extend(_default_install_roots())
     for candidate in candidates:
         exe = normalize_launcher_exe(candidate)
-        if exe:
-            _verify_launcher_file(exe)
-            return exe
+        if not exe:
+            continue
+        if launcher_channel_error(exe, requested):
+            continue
+        _verify_launcher_file(exe)
+        return exe
     return None
 
 
@@ -880,32 +983,37 @@ def _configured_game_path() -> str:
 
 def resolve_launcher_exe(device: dict | None = None) -> str:
     """Resolve Launcher.exe, preferring the explicit Game Path setting."""
+    channel = configured_game_channel()
     raw = _configured_game_path()
     if raw:
         exe = normalize_launcher_exe(raw)
         if not exe:
             raise QuickLaunchError(_LAUNCHER_PATH_INVALID.format(path=raw))
+        _ensure_launcher_channel(exe, channel)
         _verify_launcher_file(exe)
         return exe
-    exe = discover_launcher_exe(device_exe=(device or {}).get('full_path'))
+    exe = discover_launcher_exe(device_exe=(device or {}).get('full_path'), channel=channel)
     if not exe:
+        if channel != CHANNEL_AUTO:
+            raise QuickLaunchError(_LAUNCHER_CHANNEL_NOT_FOUND.format(channel=channel))
         raise QuickLaunchError(_LAUNCHER_PATH_NOT_FOUND)
     _verify_launcher_file(exe)
     return exe
 
 
-def find_launcher_window() -> int:
+def find_launcher_window(channel: str | None = None) -> int:
     """Return the official launcher's real top-level UI window.
 
     Qt creates several internal top-level helper windows in the launcher
     process.  In particular ``QTrayIconMessageWindow`` is a hidden message
     window; calling ShowWindow on it turns it into a large blank white window.
     Only real ``QWindow`` UI windows are eligible here, and any tray helper that
-    was previously shown is restored to its hidden state.
+    was previously shown is restored to its hidden state.  When ``channel`` is
+    given, only a launcher belonging to that channel is eligible.
     """
     if os.name != 'nt':
         return 0
-    pids = _launcher_process_ids()
+    pids = _launcher_process_ids(channel)
     if not pids:
         return 0
     try:
@@ -1059,13 +1167,13 @@ def launch_launcher(exe_path: str) -> subprocess.Popen:
     return process
 
 
-def _wait_for_launcher_window(timeout: float | None = None) -> int:
+def _wait_for_launcher_window(timeout: float | None = None, *, channel: str | None = None) -> int:
     timeout = LAUNCHER_WINDOW_TIMEOUT if timeout is None else timeout
     deadline = time.monotonic() + timeout
     while True:
         _raise_if_cancelled()
         _report_launch_progress('launcher', '正在等待官方启动器窗口出现')
-        hwnd = find_launcher_window()
+        hwnd = find_launcher_window(channel=channel)
         if hwnd:
             return hwnd
         if time.monotonic() >= deadline:
@@ -1160,7 +1268,8 @@ def _click_update_button(hwnd) -> None:
 
 
 def _wait_for_start_button(timeout: float | None = None, update_timeout: float | None = None,
-                           launcher_exe: str | None = None) -> tuple[int, LauncherButton]:
+                           launcher_exe: str | None = None,
+                           channel: str | None = None) -> tuple[int, LauncherButton]:
     """Wait until the launcher is ready to start, driving its update flow if needed."""
     timeout = LAUNCHER_BUTTON_TIMEOUT if timeout is None else timeout
     update_timeout = LAUNCHER_UPDATE_TIMEOUT if update_timeout is None else update_timeout
@@ -1179,7 +1288,7 @@ def _wait_for_start_button(timeout: float | None = None, update_timeout: float |
     while True:
         _raise_if_cancelled()
         now = time.monotonic()
-        hwnd = find_launcher_window()
+        hwnd = find_launcher_window(channel=channel)
         if hwnd:
             missing_since = None
             if hwnd != status_hwnd:
@@ -1246,7 +1355,7 @@ def _wait_for_start_button(timeout: float | None = None, update_timeout: float |
                 missing_since = now
             elif (now - missing_since >= LAUNCHER_RESTART_GRACE
                   and launcher_restarts < LAUNCHER_MAX_RESTARTS
-                  and not _launcher_process_ids()):
+                  and not _launcher_process_ids(channel)):
                 logger.info('official launcher exited during update, restarting it')
                 launch_launcher(launcher_exe)
                 _report_launch_progress('restarting', '官方启动器在更新时退出，正在重新打开')
@@ -1352,6 +1461,7 @@ def _launch_via_official_launcher_locked(
     resolved on the host desktop; when it is omitted the path is resolved here.
     """
     _raise_if_cancelled()
+    channel = configured_game_channel()
     if launcher_exe is None:
         launcher_exe = resolve_launcher_exe(device)
     else:
@@ -1359,10 +1469,17 @@ def _launch_via_official_launcher_locked(
         if not resolved:
             raise QuickLaunchError(_LAUNCHER_PATH_INVALID.format(path=launcher_exe))
         launcher_exe = resolved
+    _ensure_launcher_channel(launcher_exe, channel)
+    conflict = _running_launcher_conflict(channel)
+    if conflict:
+        raise QuickLaunchError(
+            f'无法启动《白银之城》：检测到另一区服的启动器正在运行（{conflict}），'
+            f'与所选通道 {channel} 不一致。请先关闭该启动器并确认区服设置。')
     existing_game_pids = _game_process_ids()
     _active_launch['launcher_pid'] = None
     _active_launch['launcher_owned'] = False
-    hwnd = find_launcher_window()
+    channel_kwargs = {'channel': channel} if channel != CHANNEL_AUTO else {}
+    hwnd = find_launcher_window(**channel_kwargs)
     if hwnd:
         logger.info('official Silver Palace launcher is already running, reusing its window')
     else:
@@ -1370,10 +1487,10 @@ def _launch_via_official_launcher_locked(
         launch_launcher(launcher_exe)
         _active_launch['launcher_owned'] = True
         _report_launch_progress('launcher', '正在等待官方启动器窗口出现')
-        hwnd = _wait_for_launcher_window()
+        hwnd = _wait_for_launcher_window(**channel_kwargs)
         if not hwnd:
             raise QuickLaunchError('官方启动器已启动，但没有找到启动器窗口。请手动打开官方启动器后重试。')
-    hwnd, _button = _wait_for_start_button(launcher_exe=launcher_exe)
+    hwnd, _button = _wait_for_start_button(launcher_exe=launcher_exe, **channel_kwargs)
     _raise_if_cancelled()
     _report_launch_progress('starting_game', f'正在点击官方启动器的「{START_BUTTON_TEXT}」')
     clicked = click_start_button(hwnd)

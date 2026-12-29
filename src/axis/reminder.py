@@ -8,9 +8,8 @@ in :mod:`src.axis.hint` and the overlay.  It answers two questions:
   step should the strip show right now?
 
 Nothing in here sends input.  Key presses are only observed so that the manual
-reminder advances when the player follows it.  The bindings deliberately keep
-upstream's manual helper semantics; program-driven input belongs to N2b and is
-not part of this module.
+reminder advances when the player follows it.  Program-driven input belongs
+to N2b and is not part of this module.
 """
 from __future__ import annotations
 
@@ -18,26 +17,28 @@ from . import model
 from .hint import Follow
 from .model import EMPTY, AxisError
 from .overlay import View
-from .team_wheel import TeamReading, lineup_problem
+from .roster import lineup_check
+from .team_wheel import TeamReading
 
 
 NO_AXIS = 'no-axis'
 UNKNOWN_FRAME = '看不清战斗画面，先别照着按'
-LOST_AFTER = 2.0          # a non-combat gap longer than this ends the session
+LOST_AFTER = 2.0          # a confirmed non-combat gap longer than this ends the session
+TEAM_LOST_AFTER = 6.0     # missing/unreadable team wheel (e.g. ultimate animation) keeps guiding this long
 WORDS_SHOWN = 1.8         # how long a slip message stays visible
 KEY_ORDER = ('1', '2', '3', '4', 'e', 'q', 'shift', 'lmb')
 
 __all__ = [
     'ManualFollow', 'Reminder', 'active', 'team_mismatch', 'NO_AXIS',
-    'UNKNOWN_FRAME', 'LOST_AFTER', 'WORDS_SHOWN',
+    'UNKNOWN_FRAME', 'LOST_AFTER', 'TEAM_LOST_AFTER', 'WORDS_SHOWN',
 ]
 
 
 class ManualFollow(Follow):
     """Manual helper that advances time-based steps, including the gauge.
 
-    Upstream completes ``gauge`` only when the disc is seen full.  The local
-    build has no gear/gauge vision yet, so in manual mode the gauge step runs
+    The gauge could only be completed with disc vision, which is not wired
+    here yet, so in manual mode the gauge step runs
     on its configured duration just like attack and hold steps.  This is a
     conservative timer, not a claim that the disc was recognised.
     """
@@ -60,8 +61,11 @@ class Reminder:
     * ``'away'`` — a valid non-combat frame; hide at once;
     * ``'unknown'`` — no trustworthy frame; show an explanation, do not guide.
 
-    Any non-combat state lasting longer than ``LOST_AFTER`` ends the session,
-    so the next combat starts from the first opening step again.
+    A readable non-combat state lasting longer than ``LOST_AFTER`` ends the
+    session, so the next combat starts from the first opening step again.
+    An unconfirmed lineup (hidden wheel during ultimate animations, unreadable
+    avatars) keeps the current steps and progress for ``TEAM_LOST_AFTER``
+    before stopping guidance; a readable mismatch stops at once.
     """
 
     def __init__(self, axis, problem=''):
@@ -72,6 +76,7 @@ class Reminder:
         self.shown = False
         self.unknown = False
         self.lost_since = None
+        self.unconfirmed_since = None
         self.now = 0.
         self.known = frozenset()
         self.team = ''
@@ -82,6 +87,7 @@ class Reminder:
         self.shown = True
         self.unknown = False
         self.lost_since = None
+        self.unconfirmed_since = None
         self.known = frozenset()
         self.team = ''
         self.follow = None if self.problem else ManualFollow(self.axis)
@@ -92,29 +98,52 @@ class Reminder:
         self.shown = False
         self.unknown = False
         self.lost_since = None
+        self.unconfirmed_since = None
         self.known = frozenset()
         self.follow = None
 
-    def bind_team(self, names):
+    def bind_team(self, names, now=None):
         """Compare the observed in-game lineup with the axis team.
 
-        ``names`` is the lineup in slot order.  ``None`` means the lineup
-        cannot be confirmed, which stops guidance.  A :class:`TeamReading`
-        from the real wheel adapter is compared by :func:`lineup_problem`,
-        which also fails closed on unrecognized slots and the characters that
-        have no wheel template.  Plain name sequences stay accepted for
-        injected probes and the legacy structural tests.
+        ``names`` is the lineup in slot order.  A :class:`TeamReading` from the
+        real wheel adapter is compared by :func:`lineup_check`, which fails
+        closed on unrecognized slots and characters without a template.  Plain
+        name sequences stay accepted for injected probes and legacy tests.
+
+        A readable different character stops guidance at once.  A temporarily
+        unreadable lineup (hidden wheel during ultimate animations, blurred
+        avatars or a failed probe) keeps the current axis and progress for up
+        to ``TEAM_LOST_AFTER`` seconds, then stops guidance with the reason.
         """
         if not self.fighting:
             return ''
+        now = self.now if now is None else now
         if isinstance(names, TeamReading):
-            self.team = lineup_problem(self.axis, names)
+            status, message = lineup_check(self.axis, names)
+        elif names is None:
+            status, message = 'unconfirmed', team_mismatch(self.axis, names)
         else:
-            self.team = team_mismatch(self.axis, names)
-        return self.team
+            message = team_mismatch(self.axis, names)
+            status = 'mismatch' if message else 'ok'
+        if status == 'ok':
+            self.unconfirmed_since = None
+            self.team = ''
+            return ''
+        if status == 'mismatch':
+            self.unconfirmed_since = None
+            self.team = message
+            return message
+        if self.team:
+            return self.team
+        if self.unconfirmed_since is None:
+            self.unconfirmed_since = now
+        if now - self.unconfirmed_since >= TEAM_LOST_AFTER:
+            self.team = message
+            return message
+        return ''
 
     # observation -------------------------------------------------------
-    def observe(self, state, now, keys=None):
+    def observe(self, state, now, keys=None, presses=None):
         self.now = max(self.now, now)
         if state == 'combat':
             if not self.fighting:
@@ -131,7 +160,7 @@ class Reminder:
                     # is held, but never move the arrow while it is stopped.
                     self.known = frozenset(keys)
                 else:
-                    self._keys(keys, now)
+                    self._keys(keys, now, presses)
             if self.follow is not None and self.shown and not self.problem and not self.team:
                 self.follow.tick(now)
             return
@@ -148,16 +177,23 @@ class Reminder:
         self.unknown = state == 'unknown'
         self.known = frozenset()
 
-    def _keys(self, keys, now):
+    def _keys(self, keys, now, presses=None):
         keys = frozenset(keys)
+        previous = self.known
         if self.follow is None:
             self.known = keys
             return
-        pressed = [key for key in KEY_ORDER if key in keys and key not in self.known]
-        released = [key for key in KEY_ORDER if key not in keys and key in self.known]
+        if presses is None:
+            pressed = [key for key in KEY_ORDER if key in keys and key not in previous]
+        else:
+            pressed = [key for key in presses if key in KEY_ORDER]
+        released = [key for key in KEY_ORDER if key not in keys and key in previous]
         self.known = keys
         for key in pressed:
             self.follow.press(key, now)
+            if presses is not None and key not in keys:
+                # The key was tapped and released between two reminder ticks.
+                self.follow.release(key, now)
         for key in released:
             self.follow.release(key, now)
 

@@ -184,12 +184,13 @@ class TestTrainingQueueRunner(unittest.TestCase):
         )
         report = runner.run()
         self.assertEqual([item for item, _ in factory.calls], list(items))
-        for (item, options) in factory.calls:
+        for index, (item, options) in enumerate(factory.calls):
             self.assertEqual(options, {
                 "mode": "fixed", "limit_runs": item.rounds, "multiplier": "2x",
                 "reserve": 30, "dungeon": item.dungeon, "combat_timeout": 180.0,
                 "poll": .1, "stability_timeout": 3.5, "journal": journal,
-                "skip_unavailable": True,
+                "skip_unavailable": True, "total_budget": 480 - 30 * index,
+                "allow_energy_use": False, "stabilizer_max": 0, "queue": True,
             })
         self.assertEqual(report.outcome, "completed")
         self.assertEqual(report.mode, "queue")
@@ -202,22 +203,22 @@ class TestTrainingQueueRunner(unittest.TestCase):
         self.assertEqual(report.policy, runner.policy.as_dict())
         self.assertEqual(report.policy, {
             "multiplier": "2x", "reserve": 30, "combat_timeout": 180.0,
-            "skip_unavailable": True, "stamina_unit": 30,
+            "skip_unavailable": True, "stamina_unit": 30, "total_budget": 480,
         })
         self.assertEqual(report.estimate["planned_runs"], 4)
-        self.assertEqual(report.estimate["min_stamina"], 240)
+        self.assertEqual(report.estimate["min_stamina"], 120)
         self.assertEqual(report.estimate["max_stamina"], 240)
         self.assertEqual(report.estimate["policy"], report.policy)
         self.assertEqual(
             [(entry["planned_runs"], entry["min_stamina"], entry["max_stamina"])
              for entry in report.estimate["entries"]],
-            [(1, 60, 60), (3, 180, 180)])
+            [(1, 30, 60), (3, 90, 180)])
         self.assertEqual([entry["label"] for entry in report.queue_items],
                          [item.label for item in items])
         self.assertEqual([entry["confirmed_points"] for entry in report.queue_items], [30, 90])
         self.assertEqual(
             [(entry["estimated_min_stamina"], entry["estimated_max_stamina"])
-             for entry in report.queue_items], [(60, 60), (180, 180)])
+             for entry in report.queue_items], [(30, 60), (90, 180)])
         self.assertIn("first entry note", report.notes)
         self.assertIn("second entry note", report.notes)
         self.assertTrue(any("entry 1/2" in note for note in report.notes))
@@ -229,14 +230,30 @@ class TestTrainingQueueRunner(unittest.TestCase):
         self.assertIn("verified 3/3 run(s), stamina spent 90", text)
         self.assertIn("Queue policy: multiplier=2x, reserve=30, combat timeout=180.0s, "
                       "skip indirect=True", text)
-        self.assertIn("Queue plan: 4 run(s), estimated stamina 240", text)
+        self.assertIn("Queue plan: 4 run(s), estimated stamina 120–240", text)
+
+    def test_shared_budget_stops_before_next_entry_below_one_battle(self):
+        items = self._items((0, 0, 1), (1, 0, 1))
+        factory = _Factory([
+            _report(confirmed_runs=1, confirmed_points=30, started_battles=1),
+        ])
+        runner = training_queue.TrainingQueueRunner(
+            _LogSession(), items, multiplier="1x", total_budget=30,
+            runner_factory=factory)
+        report = runner.run()
+        self.assertEqual(len(factory.calls), 1)
+        self.assertEqual(factory.calls[0][1]["total_budget"], 30)
+        self.assertEqual(report.outcome, "partial")
+        self.assertEqual(report.confirmed_points, 30)
+        self.assertIn("Training budget exhausted before entry 2/2", report.reason)
+        self.assertEqual(len(report.queue_items), 1)
 
     def test_estimate_uses_planning_range_for_auto_and_exact_price_for_fixed_rates(self):
         items = (_item(0, 0, 2), _item(1, 0, 1))
         expected = {
             "auto": ((60, 120), (30, 60), 90, 180),
             "1x": ((60, 60), (30, 30), 90, 90),
-            "2x": ((120, 120), (60, 60), 180, 180),
+            "2x": ((60, 120), (30, 60), 90, 180),
         }
         for multiplier, (first, second, low, high) in expected.items():
             with self.subTest(multiplier=multiplier):
@@ -478,7 +495,7 @@ class TestAutoDailyTaskQueueBranch(unittest.TestCase):
         self.assertIs(args[0], session_cls.return_value)
         self.assertEqual(args[1], (first, second))
         self.assertEqual(kwargs, {"multiplier": "2x", "combat_timeout": 180.0,
-                                  "reserve": 30})
+                                  "reserve": 30, "total_budget": 480})
         self.assertEqual(result.module, "auto_training")
         self.assertEqual(result.status, "completed")
         self.assertTrue(result.success)

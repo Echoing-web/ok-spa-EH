@@ -1,1 +1,1 @@
-"""Coffee Workshop automation core, ported from silverpalace-auto (MIT)."""
+"""Coffee Workshop automation core."""

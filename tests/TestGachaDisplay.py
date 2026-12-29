@@ -36,7 +36,7 @@ COMMON = textwrap.dedent(
 
 
 class GachaDisplayWidgetTest(unittest.TestCase):
-    """Offscreen rendering contracts for the upstream-shaped analysis widgets."""
+    """Offscreen rendering contracts for the analysis widgets."""
 
     def _run_script(self, body: str) -> None:
         env = os.environ.copy()

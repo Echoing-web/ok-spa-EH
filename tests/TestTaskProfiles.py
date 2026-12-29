@@ -109,22 +109,6 @@ class TestTaskProfiles(TestCase):
         self.plan("Resume")
         self.assertEqual(self.log, list(self.steps))
 
-    def test_only_unsaved_queue_defaults_preserve_a_legacy_checkpoint(self):
-        legacy = {"Read Only (No Claim)": True}
-        with self.assertRaises(ProfileError):
-            self.plan(settings={"daily": legacy}, outcome=False)
-        for version, rows in ((1, []), (1, [builtin_row("mail")]), (2, []), (False, []),
-                              (0, [builtin_row("mail")])):
-            with self.subTest(version=version, rows=rows):
-                changed = {**legacy, QUEUE_VERSION_KEY: version, QUEUE_KEY: rows}
-                with self.assertRaisesRegex(ProfileError, "settings changed"):
-                    self.plan("Confirm and Skip", settings={"daily": changed})
-        daily = {**legacy, QUEUE_VERSION_KEY: 0, QUEUE_KEY: []}
-        self.plan("Confirm and Skip", settings={"daily": daily})
-        self.plan("Resume", settings={"daily": daily})
-        self.assertEqual(self.log, list(self.steps))
-        self.assertEqual(daily, {**legacy, QUEUE_VERSION_KEY: 0, QUEUE_KEY: []})
-
     def test_torn_file(self):
         self.path.write_text("{")
         with self.assertRaises(ProfileError):

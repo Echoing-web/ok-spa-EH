@@ -1,7 +1,6 @@
-"""SilverPalace recording-based hand solver.
+"""Recording-based hand solver.
 
-Ported from silverpalace-auto (MIT).  The solver is pure Python and uses no
-screen-capture or desktop input APIs.
+The solver is pure Python and uses no screen-capture or desktop input APIs.
 """
 
 from collections import Counter

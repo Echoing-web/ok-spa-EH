@@ -83,17 +83,14 @@ class TrainingBudget:
         if remaining is not None and remaining <= 0:
             return None
         double_cost = self.unit * 2
-        if self.multiplier == "auto":
-            # A doubled claim is still one battle and one completed run.  Use
-            # it whenever the current balance can pay the doubled bill; an
-            # unaffordable doubled bill falls back to a single one.
+        if self.multiplier in ("auto", "2x"):
+            # A doubled claim is still one battle and one completed run.  Both
+            # Auto and 2x prefer it whenever the current balance and remaining
+            # budget can pay the doubled bill; otherwise they fall back to a
+            # single bill when that is still affordable.
             doubled = (spendable >= double_cost
                        and (budget_left is None or budget_left >= double_cost))
             points = double_cost if doubled else self.unit
-        elif self.multiplier == "2x":
-            # Explicit 2x never falls back to a single bill.
-            doubled = True
-            points = double_cost
         else:
             doubled = False
             points = self.unit
@@ -139,12 +136,10 @@ class TrainingBudget:
             if self.confirmed_runs >= 1:
                 return True
         else:
-            # No remaining bill (single, or doubled for explicit 2x) fits the
+            # No remaining bill (single, or doubled when affordable) fits the
             # spend cap any more.  A smaller leftover is not a failed run.
-            if self.total_budget - self.confirmed_points < self.unit * (
-                    2 if self.multiplier == "2x" else 1):
+            if self.total_budget - self.confirmed_points < self.unit:
                 return True
-        # Explicit 2x never falls back to a single bill.  In Auto mode the
-        # minimum bill is one run, so a leftover 30 still gets claimed.
-        minimum = self.unit * (2 if self.multiplier == "2x" else 1)
-        return available_after - self.reserve < minimum
+        # Every multiplier may fall back to a single bill, so a leftover 30
+        # still gets claimed whenever the reserve and budget allow it.
+        return available_after - self.reserve < self.unit

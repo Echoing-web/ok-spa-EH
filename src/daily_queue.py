@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import copy
 
-from src.daily_plan import DAILY_STEPS, STEP_BY_ID, normalize_order, ORDER_KEY
+from src.daily_plan import DAILY_STEPS, STEP_BY_ID, legacy_bool, migrate_plan, normalize_order, ORDER_KEY
 
 QUEUE_KEY = "Daily Task Queue"
 QUEUE_VERSION_KEY = "Daily Task Queue Version"
@@ -35,14 +35,18 @@ class TaskOption:
         return TASK_PREFIX + self.task_id
 
 
-# Only tasks with a verified, reusable run/exit boundary belong here.  Coffee
-# is followed by the dedicated workshop exit in the queue runtime.  Training
-# and estate already verify their own completion and safe-page exit.  Card and
-# hotel currently have no verified contract for leaving their final page, so
-# they are deliberately not offered rather than reported as false failures.
+# Manual tasks with a verified run/exit boundary.  Every one of them is
+# followed by exactly one bounded handoff attempt in the queue runtime; tasks
+# whose final page is not a shared resting page use their own page-verified
+# adapter in ``src.daily_queue_exit`` and never send guessed input.
 TASK_OPTIONS = (
     TaskOption("AutoCoffeeTask", "咖啡工坊", "Coffee Workshop"),
+    TaskOption("AutoCoffeeIdleTask", "速清空闲行程", "Coffee Idle Cleanup"),
     TaskOption("AutoTrainingTask", "自动历练", "Auto Training"),
+    TaskOption("AutoCardGameTask", "红藤卡牌", "Redvine Card Game"),
+    TaskOption("AutoHotelTask", "希尔伯特旅馆", "Hilbert Hotel"),
+    TaskOption("AutoBountyTask", "自动悬赏", "Auto Bounty"),
+    TaskOption("AutoStreetHuntTask", "自动刷狼人", "Auto Street Hunt"),
     TaskOption("AutoEstateTask", "城市地产收益", "City Estate Income"),
 )
 TASK_BY_ID = {option.task_id: option for option in TASK_OPTIONS}
@@ -66,21 +70,14 @@ def task_row(task_id: str, enabled: bool = True) -> dict:
             "target": task_id, "enabled": enabled}
 
 
-def _legacy_bool(value, name: str) -> bool:
-    """Read an old persisted switch without treating ``"false"`` as true."""
-    if type(value) is bool:
-        return value
-    if type(value) is str and value.strip().lower() in {"true", "false"}:
-        return value.strip().lower() == "true"
-    if type(value) is int and value in (0, 1):
-        return bool(value)
-    raise ValueError(f"legacy switch {name!r} is not a boolean")
-
-
 def _legacy_rows(config) -> list[dict]:
+    # Preview the same migration as AutoDailyTask.run without persisting it
+    # when opening the page or exporting a profile.
+    config = dict(config)
+    migrate_plan(config)
     order = normalize_order(config.get(ORDER_KEY))
-    return [builtin_row(step.id, _legacy_bool(config.get(step.config_key, step.default_enabled),
-                                               step.config_key))
+    return [builtin_row(step.id, legacy_bool(config.get(step.config_key, step.default_enabled),
+                                            step.config_key))
             for step in (STEP_BY_ID[step_id] for step_id in order)]
 
 
@@ -132,6 +129,25 @@ def normalize_rows(value, *, config=None) -> list[dict]:
     return rows
 
 
+def _upgrade_saved_activity(rows):
+    """Split the former combined activity row as in daily_plan.upgrade_order.
+
+    A saved queue can omit or reorder steps. Preserve its exact selection
+    and let normalize_rows reject collisions with either existing child.
+    """
+    if type(rows) not in (list, tuple):
+        return rows
+    result = []
+    for row in rows:
+        if (type(row) is dict and set(row) == _ROW_FIELDS and row["kind"] == "builtin"
+                and row["target"] == "activity" and row["key"] == BUILTIN_PREFIX + "activity"):
+            result.append(builtin_row("signin", row["enabled"]))
+            result.append(builtin_row("forecast", row["enabled"]))
+        else:
+            result.append(row)
+    return result
+
+
 def load_rows(config) -> tuple[list[dict], str]:
     """Return ``(rows, error)``.  Version 0 is migrated from the legacy plan."""
     raw_version = config.get(QUEUE_VERSION_KEY, 0)
@@ -141,7 +157,13 @@ def load_rows(config) -> tuple[list[dict], str]:
         version = int(raw_version)
     except (TypeError, ValueError):
         return [], "Daily Task Queue Version is invalid."
-    if version < QUEUE_VERSION:
+    if version < 0:
+        return [], "Daily Task Queue Version is invalid."
+    if version == 0:
+        # save_rows writes the rows first. An interrupted first save must
+        # not silently dispatch a different selection from legacy switches.
+        if config.get(QUEUE_KEY):
+            return [], "Daily Task Queue has rows but no saved version."
         try:
             return _legacy_rows(config), ""
         except ValueError as exc:
@@ -149,7 +171,8 @@ def load_rows(config) -> tuple[list[dict], str]:
     if version > QUEUE_VERSION:
         return [], "Daily Task Queue was saved by a newer version."
     try:
-        return normalize_rows(copy.deepcopy(config.get(QUEUE_KEY, []))), ""
+        saved = copy.deepcopy(config.get(QUEUE_KEY, []))
+        return normalize_rows(_upgrade_saved_activity(saved)), ""
     except ValueError as exc:
         return [], str(exc)
 

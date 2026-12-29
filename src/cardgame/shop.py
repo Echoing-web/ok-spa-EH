@@ -287,8 +287,18 @@ class CardGameShop:
     def run(self, ls):
         r = self.runner
         st = r.st
-        if decision.shop_mode(getattr(r, "experimental_strategy", False), st.get("cur_round")) == decision.ES:
+        if not getattr(r, "shop_enabled", True):
+            lines = r._look()
+            text = _text(lines)
+            r._log("商店已关闭，跳过买卖与更换")
+            return "桌边服务" in text and "下一回合" in text
+        if decision.shop_mode(
+            getattr(r, "experimental_strategy", False),
+            st.get("cur_round"),
+            strategy=getattr(r, "strategy_name", None),
+        ) == decision.ES:
             return self._run_es(ls)
+        weights = market.weights_for(getattr(r, "strategy_name", None))
         rerolls = 0
         for turn in range(7):
             ls = r._look()
@@ -333,7 +343,7 @@ class CardGameShop:
                 r._log("停止，钱读不到", money)
                 return False
 
-            rows = market.offers(st, ls)
+            rows = market.offers(st, ls, weights=weights)
             if getattr(r, "experimental_strategy", False):
                 rows = market.select_lagers(st, rows)
             r._log("商店", money, [l["t"] for l in ls if min(abs(l.get("cy", 1e9) - 309), abs(l.get("cy", 1e9) - 531)) < 10], [(row[0], row[1]) for row in rows])
@@ -350,7 +360,7 @@ class CardGameShop:
                 if cost > money or not 1 <= cost <= 18 or (money - cost < 5 and w < 10):
                     continue
                 verify = r._look()
-                if not r._offer_present(market.offers(st, verify), n, x, y) or "下一回合" not in _text(verify):
+                if not r._offer_present(market.offers(st, verify, weights=weights), n, x, y) or "下一回合" not in _text(verify):
                     return False
                 verified_full = displayed_price(verify, x, y)
                 verified_local = r._price((x, y))
@@ -378,7 +388,7 @@ class CardGameShop:
                 r._log("买入", n, cost, after, rec)
                 break
             else:
-                if money >= 23 and turn < 3 and any(
+                if money >= 23 and turn < 3 and getattr(r, "refresh_shop", True) and any(
                     str(line.get("t", "")).strip() == "更换"
                     and abs(line.get("cx", 1e9) - 748) < 25
                     and abs(line.get("cy", 1e9) - 967) < 25
@@ -446,7 +456,10 @@ class CardGameShop:
             except ValueError:
                 rnd = 1
             policy = ValueShop(st, money, rnd, TARGETS)
-            kind, slot, index = policy.choose(items, rerolls, allow_sell=r.allow_sell)
+            kind, slot, index = policy.choose(
+                items, rerolls, allow_sell=r.allow_sell,
+                allow_refresh=getattr(r, "refresh_shop", True),
+            )
             r._log(
                 "E_s商店", money,
                 [(item["name"], item["price"]) for item in items if item],
@@ -455,6 +468,9 @@ class CardGameShop:
             if kind == "leave":
                 return True
             if kind == "reroll":
+                if not getattr(r, "refresh_shop", True):
+                    r._log("刷新商店已关闭，不更换")
+                    return True
                 if not any(
                     str(line.get("t", "")).strip() == "更换"
                     and abs(line.get("cx", 1e9) - 748) < 25

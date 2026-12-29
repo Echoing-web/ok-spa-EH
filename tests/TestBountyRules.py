@@ -476,3 +476,38 @@ class ResultActionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BountyScopeRulesTests(unittest.TestCase):
+    def test_scope_defaults_to_all(self):
+        plan = rules.BountyPlan()
+        self.assertEqual(plan.scope, rules.SCOPE_ALL)
+        self.assertFalse(plan.small_only)
+        self.assertEqual(rules.parse_plan({}).scope, rules.SCOPE_ALL)
+
+    def test_small_only_scope_is_parsed_and_frozen(self):
+        plan = rules.parse_plan({"Bounty Scope": "Small Only"})
+        self.assertEqual(plan.scope, rules.SCOPE_SMALL_ONLY)
+        self.assertTrue(plan.small_only)
+        self.assertEqual(rules.parse_plan({"Bounty Scope": "small_only"}).scope, rules.SCOPE_SMALL_ONLY)
+        self.assertEqual(rules.BountyPlan(scope="small-only").scope, rules.SCOPE_SMALL_ONLY)
+        with self.assertRaises(FrozenInstanceError):
+            plan.scope = rules.SCOPE_ALL  # type: ignore[misc]
+
+    def test_invalid_or_unknown_scope_falls_back_to_all(self):
+        for value in ("", "Everything", "Small", None, 1, True, [], {}):
+            with self.subTest(value=value):
+                self.assertEqual(rules.parse_scope(value), rules.SCOPE_ALL)
+                self.assertEqual(
+                    rules.parse_plan({"Bounty Scope": value}).scope,
+                    rules.SCOPE_ALL,
+                )
+
+    def test_uncertain_names(self):
+        self.assertTrue(rules.is_uncertain_name("？？？"))
+        self.assertTrue(rules.is_uncertain_name("银刃…"))
+        self.assertTrue(rules.is_uncertain_name("未知？？目标"))
+        self.assertFalse(rules.is_uncertain_name("放贷者哈曼特"))
+        self.assertFalse(rules.is_uncertain_name("银刃？"))
+        self.assertFalse(rules.is_uncertain_name(None))
+        self.assertFalse(rules.is_uncertain_name(""))

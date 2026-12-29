@@ -49,6 +49,9 @@ class CursorSyncTestBase(unittest.TestCase):
         self.cursor_set_calls = []
         self.user_busy = False
         self.foreground_hwnd = OTHER_HWND
+        self.bring_calls = 0
+        self.bring_result = True
+        self.window.bring_to_front = self._bring_to_front
         self.on_sleep = None
         self.raise_after_down = False
         self.raise_after_real_down = False
@@ -78,6 +81,7 @@ class CursorSyncTestBase(unittest.TestCase):
             patch.object(cursor_sync, "_cursor_pos", side_effect=lambda: self.cursor[0]),
             patch.object(cursor_sync, "_set_cursor_pos", side_effect=self._set_cursor),
             patch.object(cursor_sync, "_user_input_held", side_effect=lambda: self.user_busy),
+            patch.object(cursor_sync, "_user_input_held_except_left", return_value=False),
             patch.object(cursor_sync, "_real_button", side_effect=self._real_button),
             patch.object(cursor_sync, "_real_wheel", side_effect=lambda amount: self.wheels.append(amount)),
             patch.object(cursor_sync, "_point_hits_window", side_effect=lambda root, x, y: self.point_hits),
@@ -105,6 +109,12 @@ class CursorSyncTestBase(unittest.TestCase):
 
     def _real_button(self, down, key):
         self.real_buttons.append((bool(down), key))
+
+    def _bring_to_front(self):
+        self.bring_calls += 1
+        if self.bring_result:
+            self.foreground_hwnd = GAME_HWND
+        return self.bring_result
 
     def _sleep(self, seconds):
         if self.raise_after_down and any(m[1] == win32con.WM_LBUTTONDOWN for m in self.messages):
@@ -664,7 +674,7 @@ class TestCursorSyncClassification(unittest.TestCase):
                 self.assertEqual(separator, " - ")
                 self.assertEqual(parsed_title, "CursorSyncBackground")
                 self.assertEqual(description, expected_description)
-                self.assertNotIn("移植", label)
+                self.assertNotIn("候选", label)
 
     def test_interaction_picker_label_does_not_override_ok_script_methods(self):
         from src.app_ui_i18n import _AppUiTranslator
@@ -1020,6 +1030,45 @@ class TestCursorSyncDiagnosticsLedger(CursorSyncTestBase):
         self.assertEqual(self.real_buttons, [(True, "left"), (False, "left"), (False, "left")])
 
 
+class TestCursorSyncBackgroundSwipe(CursorSyncTestBase):
+    def test_background_swipe_brings_game_to_front_and_uses_real_mouse(self):
+        self.assertTrue(self.interaction.swipe(
+            150, 260, 850, 660, duration=100, settle_time=0.05))
+
+        self.assertEqual(self.bring_calls, 1)
+        self.assertEqual(self.foreground_hwnd, GAME_HWND)
+        # 后台不再投递拖动消息：切回真实前台后用真实左键与光标完成拖动。
+        self.assertEqual(self.messages_of(
+            win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP,
+            win32con.WM_MOUSEMOVE), [])
+        self.assertEqual(self.real_buttons, [(True, "left"), (False, "left")])
+        self.assertEqual(self.cursor, [(10, 10)])
+        self.assertGreater(len(self.cursor_set_calls), 8)
+        self.assertEqual(self.interaction.input_ownership().mouse, frozenset())
+
+    def test_swipe_returns_false_when_game_cannot_be_brought_to_front(self):
+        self.bring_result = False
+        with self.assertLogs(cursor_sync.logger.logger, level="WARNING"):
+            self.assertFalse(self.interaction.swipe(150, 260, 850, 660, duration=100))
+
+        self.assertEqual(self.bring_calls, 1)
+        self.assertEqual(self.real_buttons, [])
+        self.assertEqual(self.messages_of(
+            win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP,
+            win32con.WM_MOUSEMOVE), [])
+        self.assertEqual(self.cursor_set_calls, [])
+
+    def test_swipe_failure_after_bring_releases_real_button_and_restores_cursor(self):
+        self.raise_after_real_down = True
+        with self.assertLogs(cursor_sync.logger.logger, level="WARNING"):
+            self.assertFalse(self.interaction.swipe(150, 260, 850, 660, duration=100))
+
+        self.assertEqual(self.bring_calls, 1)
+        self.assertEqual(self.real_buttons, [(True, "left"), (False, "left")])
+        self.assertEqual(self.cursor, [(10, 10)])
+        self.assertEqual(self.interaction.input_ownership().mouse, frozenset())
+
+
 class TestCursorSyncForegroundSwipe(CursorSyncTestBase):
     def test_foreground_swipe_holds_real_left_button_and_moves_cursor_along_path(self):
         self.foreground_hwnd = GAME_HWND
@@ -1038,7 +1087,7 @@ class TestCursorSyncForegroundSwipe(CursorSyncTestBase):
         self.foreground_hwnd = GAME_HWND
         self.raise_after_real_down = True
         with self.assertLogs(cursor_sync.logger.logger, level="WARNING"):
-            self.assertIsNone(self.interaction.swipe(150, 260, 850, 660, duration=200))
+            self.assertFalse(self.interaction.swipe(150, 260, 850, 660, duration=200))
 
         self.assertEqual(self.real_buttons, [(True, "left"), (False, "left")])
         self.assertEqual(self.cursor, [(10, 10)])
@@ -1051,7 +1100,7 @@ class TestCursorSyncForegroundSwipe(CursorSyncTestBase):
             side_effect=lambda: any(down for down, _key in self.real_buttons),
         ):
             with self.assertLogs(cursor_sync.logger.logger, level="WARNING"):
-                self.assertIsNone(self.interaction.swipe(150, 260, 850, 660, duration=200))
+                self.assertFalse(self.interaction.swipe(150, 260, 850, 660, duration=200))
 
         self.assertEqual(self.real_buttons, [(True, "left"), (False, "left")])
         self.assertEqual(self.cursor, [(10, 10)])
@@ -1060,7 +1109,8 @@ class TestCursorSyncForegroundSwipe(CursorSyncTestBase):
     def test_swipe_is_not_started_when_start_is_covered(self):
         self.foreground_hwnd = GAME_HWND
         self.point_hits = False
-        self.assertIsNone(self.interaction.swipe(150, 260, 850, 660, duration=200))
+        with self.assertLogs(cursor_sync.logger.logger, level="WARNING"):
+            self.assertFalse(self.interaction.swipe(150, 260, 850, 660, duration=200))
 
         self.assertEqual(self.real_buttons, [])
         self.assertEqual(self.cursor_set_calls, [

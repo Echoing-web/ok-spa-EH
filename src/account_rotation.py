@@ -16,11 +16,20 @@ region that the screenshot masker already uses.  Missing text therefore means
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 import time
 
 from ok import Logger
 
+from src.account_schedule import epoch_seconds, rotation_due
+from src.account_storage import (
+    PROGRESS_FILENAME,
+    RotationProgressStore,
+    default_account_root,
+    set_active_account,
+    storage_key,
+)
 from src.click_timing import click_task_relative
 from src.account_switch import (
     AGREEMENT,
@@ -40,7 +49,7 @@ from src.account_switch import (
     ScreenObservation,
     UnavailableLedger,
 )
-from src.accounts import AccountBook, AccountEntry, AccountState, apply_account
+from src.accounts import AccountBook, AccountEntry, AccountError, AccountState, apply_account
 from src.pending_charges import default_ledger
 
 logger = Logger.get_logger(__name__)
@@ -251,29 +260,72 @@ class LoginRotation:
     retried in a loop.
     """
 
-    def __init__(self, state: AccountState, *, ledger=None, book=None):
+    def __init__(self, state: AccountState, *, ledger=None, book=None,
+                 start_key: str = "", progress_store=None, active_root=None,
+                 clock=None):
         self.state = state
-        self.session = RotationSession(state, ledger=ledger)
+        self.session = RotationSession(state, ledger=ledger, start_key=start_key)
         self.book = book
         self.driver = None
         self.decision = None
         self.done = False
         self.last_stop = ""
+        self.progress_store = progress_store
+        self.active_root = active_root
+        self._clock = clock or time.time
+        self._schedule_enabled = bool(state.schedule.enabled)
         self._started_at = time.monotonic()
 
     @classmethod
-    def from_disk(cls, *, book=None):
-        """Load the rotation state from ``accounts.json``; ``None`` when disabled."""
+    def from_disk(cls, *, book=None, now=None, progress_store=None, active_root=None):
+        """Load the rotation state from ``accounts.json``; ``None`` when disabled.
+
+        With a timed schedule this returns ``None`` until a slot is due and,
+        on first observation without prior history, only records the schedule
+        baseline.  The target account is the one after the previously rotated
+        account key, wrapping around the configured order.
+        """
         book = book or AccountBook()
         state = book.load()
         if not state.enabled or not state.entries:
             return None
+        allowed, reason = state.server.rotation_policy()
+        if not allowed:
+            logger.info(f"account rotation paused: {reason}")
+            return None
+        if active_root is None:
+            book_path = getattr(book, "path", None)
+            root = Path(book_path).parent / "account_data" if book_path else default_account_root()
+        else:
+            root = Path(active_root)
+        store = progress_store or RotationProgressStore(root / PROGRESS_FILENAME)
+        if now is not None:
+            now_ts = float(epoch_seconds(now))
+            clock = lambda: now_ts
+        else:
+            clock = time.time
+        start_key = ""
+        if state.schedule.enabled:
+            progress = store.load()
+            now_ts = float(epoch_seconds(now))
+            if not progress.has_anchor:
+                try:
+                    store.save(progress.with_armed(now_ts))
+                except Exception as error:  # noqa: BLE001 - without a baseline no schedule can run
+                    logger.warning(f"account rotation: could not arm schedule: {error}")
+                    return None
+                return None
+            if not rotation_due(state.schedule, state.server, now_ts,
+                                progress.last_triggered_ts, progress.armed_ts):
+                return None
+            start_key = progress.last_key
         try:
             ledger = default_ledger()
         except Exception as error:  # noqa: BLE001 - an unreadable ledger blocks every switch
             logger.warning(f"account rotation: ledger unavailable: {error}")
             ledger = UnavailableLedger()
-        return cls(state, ledger=ledger, book=book)
+        return cls(state, ledger=ledger, book=book, start_key=start_key,
+                   progress_store=store, active_root=root, clock=clock)
 
     def advance(self, task) -> str:
         """Advance one frame and report what the caller may do with it.
@@ -298,12 +350,30 @@ class LoginRotation:
         if self.decision.action != DONE:
             return ROTATION_ACTIVE
         # Verified switch: write the owner metadata before any task starts.
+        entry = self.decision.entry
         try:
-            applied = apply_to_tasks(getattr(task, "executor", None), self.decision.entry)
+            applied = apply_to_tasks(getattr(task, "executor", None), entry)
         except Exception as error:  # noqa: BLE001 - never continue with stale metadata
             self.last_stop = f"账号配置写入失败，已停止轮换：{error}"
             logger.warning(f"account rotation stopped: {self.last_stop}")
             return ROTATION_HALT
+        if self.progress_store is not None:
+            try:
+                if self.active_root is not None:
+                    set_active_account(entry, root=self.active_root)
+                else:
+                    set_active_account(entry)
+                progress = self.progress_store.load()
+                key = storage_key(entry)
+                if self._schedule_enabled:
+                    progress = progress.with_triggered(key, float(self._clock()))
+                else:
+                    progress = progress.with_result(key, "ok")
+                self.progress_store.save(progress)
+            except Exception as error:  # noqa: BLE001 - never continue without isolated data
+                self.last_stop = f"账号状态写入失败，已停止轮换：{error}"
+                logger.warning(f"account rotation stopped: {self.last_stop}")
+                return ROTATION_HALT
         self.done = True
         logger.info(
             f"account rotation done: {self.decision.entry.label} (applied to {len(applied)})"

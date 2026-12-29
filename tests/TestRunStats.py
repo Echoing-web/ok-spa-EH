@@ -397,12 +397,22 @@ class RunStatsPageTest(unittest.TestCase):
                 page.refresh()
                 assert page.table.rowCount() == 0, page.table.rowCount()
                 assert page.status.text(), 'status stays empty'
+                assert page.detail_export_button.text(), 'detail export button has no text'
+                page.refresh()
+                assert page.detail_table.rowCount() == 0, page.detail_table.rowCount()
                 record = run_stats.RunRecord(task="Auto Training", scope="A/B",
                                              started_ts=1.0)
+                record.add_detail("training_dungeon", "A/B", count=2,
+                                  unit="runs", seconds=None)
                 assert store.append(record.payload(run_stats.RESULT_COMPLETED, ended_ts=2.0))
                 page.refresh()
                 assert page.table.rowCount() == 1, page.table.rowCount()
                 assert page.table.item(0, 0).text() == "Auto Training"
+                assert page.detail_table.rowCount() == 1, page.detail_table.rowCount()
+                assert page.detail_table.item(0, 3).text() == "A/B"
+                assert page.detail_table.item(0, 6).text() == "—"
+                target = page.export_details()
+                assert target is not None and Path(target).is_file(), 'detail export failed'
             finally:
                 page.deleteLater()
                 app.processEvents()
@@ -419,3 +429,276 @@ class RunStatsPageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunDetailsTest(unittest.TestCase):
+    def test_record_detail_rows_keep_known_values_and_unknown_as_none(self):
+        record = run_stats.RunRecord(task="Auto Training", task_id="m.AutoTrainingTask",
+                                     started_ts=1000.0)
+        record.add_detail("training_dungeon", "Category/Dungeon", count=2,
+                          unit="runs", seconds=12.5, ts=1001.0)
+        record.add_detail("training_material", "Category/Dungeon", count="bad",
+                          unit="items", seconds=-1, ts=1002.0)
+        payload = record.payload(run_stats.RESULT_COMPLETED, ended_ts=1010.0)
+        details = payload["details"]
+        self.assertEqual(len(details), 2)
+        self.assertEqual(details[0]["kind"], "training_dungeon")
+        self.assertEqual(details[0]["name"], "Category/Dungeon")
+        self.assertEqual(details[0]["count"], 2.0)
+        self.assertEqual(details[0]["seconds"], 12.5)
+        self.assertEqual(details[0]["unit"], "runs")
+        self.assertEqual(details[0]["task"], "Auto Training")
+        self.assertIsNone(details[1]["count"])
+        self.assertIsNone(details[1]["seconds"])
+        self.assertIn("T", details[0]["time"])
+
+    def test_detail_labels_drop_private_paths_and_account_fields(self):
+        record = run_stats.RunRecord(task="Auto Hotel")
+        record.add_detail(
+            "hotel_room", "C:\\Users\\alice\\ok-spa\\room",
+            count=1, unit="rooms", seconds=5,
+        )
+        row = record.payload(run_stats.RESULT_COMPLETED)["details"][0]
+        text = json.dumps(row, ensure_ascii=False)
+        self.assertNotIn("\\", text)
+        self.assertNotIn("alice", text)
+        self.assertNotIn("uid", text)
+        self.assertNotIn("account", text)
+
+    def test_recent_details_keeps_the_newest_five_hundred(self):
+        records = [
+            {"task": "T", "details": [
+                {"time": f"2026-01-01T00:00:{i % 60:02d}", "kind": "hotel_room",
+                 "name": f"room-{i}", "count": 1, "unit": "rooms", "seconds": i}
+                for i in range(400)
+            ]},
+            {"task": "T", "details": [
+                {"time": f"2026-01-02T00:00:{i % 60:02d}", "kind": "training_dungeon",
+                 "name": f"dungeon-{i}", "count": 1, "unit": "runs", "seconds": None}
+                for i in range(300)
+            ]},
+        ]
+        rows = run_stats.recent_details(records)
+        self.assertEqual(len(rows), 500)
+        self.assertEqual(rows[0]["name"], "room-200")
+        self.assertEqual(rows[-1]["name"], "dungeon-299")
+        self.assertIsNone(rows[-1]["seconds"])
+        self.assertEqual([r["name"] for r in run_stats.recent_details(records, limit=2)],
+                         ["dungeon-298", "dungeon-299"])
+
+    def test_detail_csv_marks_unknown_and_escapes_formulas(self):
+        text = run_stats.detail_csv_text([
+            {"time": "2026-01-01T00:00:00+08:00", "task": "T",
+             "kind": "hotel_room", "name": "=cmd|x", "count": None,
+             "unit": "rooms", "seconds": None, "uid": "123", "path": "C:/a"},
+        ])
+        rows = list(csv.reader(io.StringIO(text)))
+        self.assertEqual(rows[0], list(run_stats.DETAIL_CSV_COLUMNS))
+        self.assertEqual(rows[1][3], "'=cmd|x")
+        self.assertEqual(rows[1][4], "unknown")
+        self.assertEqual(rows[1][6], "unknown")
+        self.assertNotIn("123", text)
+        self.assertNotIn("C:/a", text)
+
+    def test_detail_export_tolerates_bad_folder(self):
+        with TemporaryDirectory() as temp:
+            target = run_stats.export_detail_csv(
+                [{"kind": "hotel_room", "name": "1/3"}],
+                Path(temp) / "details.csv",
+            )
+            self.assertIsNotNone(target)
+            self.assertTrue(target.read_bytes().startswith(b"\xef\xbb\xbf"))
+            blocked = Path(temp) / "blocked"
+            blocked.write_text("", encoding="utf-8")
+            self.assertIsNone(
+                run_stats.export_detail_csv([], blocked / "details.csv")
+            )
+
+
+class _DetailTask(run_stats.RunStatsMixin):
+    name = "Detail Task"
+
+    def __init__(self, store, behaviour="ok"):
+        self.run_stats_store = store
+        self.behaviour = behaviour
+
+    def run(self):
+        self.record_detail("training_dungeon", "Cat/Dungeon", count=2,
+                           unit="runs", seconds=9.5)
+        if self.behaviour == "false":
+            return False
+        if self.behaviour == "raise":
+            raise RuntimeError("boom")
+        if self.behaviour == "stop":
+            raise TaskDisabledException()
+        return True
+
+
+class DetailMixinTest(unittest.TestCase):
+    def setUp(self):
+        self._temp = TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.store = run_stats.RunStatsStore(Path(self._temp.name))
+
+    def test_details_are_persisted_for_completed_failed_and_stopped_runs(self):
+        for behaviour, expected in (("ok", "completed"), ("false", "failed"),
+                                    ("raise", "failed"), ("stop", "stopped")):
+            with self.subTest(behaviour=behaviour):
+                store = run_stats.RunStatsStore(Path(self._temp.name) / behaviour)
+                task = _DetailTask(store, behaviour)
+                if behaviour in ("raise", "stop"):
+                    with self.assertRaises(Exception):
+                        task.run()
+                else:
+                    task.run()
+                record = store.records()[0]
+                self.assertEqual(record["result"], expected)
+                self.assertEqual(len(record["details"]), 1)
+                self.assertEqual(record["details"][0]["name"], "Cat/Dungeon")
+                self.assertEqual(record["details"][0]["seconds"], 9.5)
+
+    def test_detail_store_failure_never_breaks_the_task(self):
+        blocker = Path(self._temp.name) / "blocked"
+        blocker.write_text("", encoding="utf-8")
+        task = _DetailTask(run_stats.RunStatsStore(blocker), "ok")
+        self.assertTrue(task.run())
+
+
+class TrainingDetailRowsTest(unittest.TestCase):
+    def test_standalone_training_records_dungeon_and_unknown_materials(self):
+        from types import SimpleNamespace
+        from src.training import TrainingReport, record_training_details
+
+        rows = []
+
+        class Task:
+            def record_detail(self, kind, name, **kwargs):
+                rows.append((kind, name, kwargs))
+
+        report = TrainingReport(
+            outcome="partial", mode="fixed", dungeon="Cat/Dungeon",
+            confirmed_runs=2, confirmed_points=60, elapsed_seconds=12.5,
+        )
+        record_training_details(Task(), report)
+        self.assertEqual([r[0] for r in rows],
+                         ["training_dungeon", "training_material"])
+        self.assertEqual(rows[0][1], "Cat/Dungeon")
+        self.assertEqual(rows[0][2], {"count": 2, "unit": "runs", "seconds": 12.5})
+        self.assertEqual(rows[1][2], {"count": None, "unit": "items"})
+
+    def test_queue_training_records_one_dungeon_row_per_confirmed_entry(self):
+        from src.training import record_training_details
+        from src.training_queue import TrainingQueueReport
+
+        rows = []
+
+        class Task:
+            def record_detail(self, kind, name, **kwargs):
+                rows.append((kind, name, kwargs))
+
+        report = TrainingQueueReport(
+            outcome="partial", mode="queue", returned_home=True,
+            queue_items=[
+                {"category": "A", "dungeon": "D1", "confirmed_runs": 1,
+                 "seconds": 4.0, "outcome": "completed"},
+                {"category": "B", "dungeon": "D2", "confirmed_runs": 0,
+                 "seconds": None, "outcome": "failed"},
+            ],
+        )
+        record_training_details(Task(), report)
+        dungeons = [r for r in rows if r[0] == "training_dungeon"]
+        materials = [r for r in rows if r[0] == "training_material"]
+        self.assertEqual([(r[1], r[2]) for r in dungeons], [
+            ("A/D1", {"count": 1, "unit": "runs", "seconds": 4.0}),
+            ("B/D2", {"count": 0, "unit": "runs", "seconds": None}),
+        ])
+        self.assertEqual(len(materials), 2)
+        self.assertTrue(all(m[2] == {"count": None, "unit": "items"} for m in materials))
+
+
+class HotelDetailRowsTest(unittest.TestCase):
+    def test_hotel_engine_timing_tracks_room_door_renew_and_stamina(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from src.hotel.engine import HotelEngine
+
+        clock = SimpleNamespace(now=100.0)
+        session = SimpleNamespace(
+            task=Mock(), now=lambda: clock.now, log=Mock(), _ensure_running=Mock(),
+        )
+        engine = HotelEngine(session, clock=lambda: clock.now)
+        engine._timing_start_room((1, 3))
+        clock.now = 110.0
+        engine._timing_start_door()
+        clock.now = 112.0
+        engine._timing_pause_door(clock.now)
+        engine._timing_start_renew()
+        clock.now = 115.0
+        engine._timing_pause_renew(clock.now)
+        engine._room_timing_active["stamina"] = 60
+        clock.now = 118.0
+        result = engine._stop("测试停止")
+        self.assertFalse(result.ok)
+        self.assertEqual(len(result.room_details), 1)
+        detail = result.room_details[0]
+        self.assertEqual(detail.progress, (1, 3))
+        self.assertEqual(detail.seconds, 18.0)
+        self.assertEqual(detail.door_seconds, 2.0)
+        self.assertEqual(detail.renew_seconds, 3.0)
+        self.assertEqual(detail.stamina, 60)
+
+    def test_hotel_task_records_room_door_renew_stamina_and_fallback(self):
+        from src.hotel.engine import HotelResult, HotelRoomDetail
+        from src.tasks.AutoHotelTask import record_hotel_details
+
+        rows = []
+
+        class Task:
+            def record_detail(self, kind, name, **kwargs):
+                rows.append((kind, name, kwargs))
+
+        result = HotelResult(
+            True, "done", ((1, 3),), 4, 60,
+            room_details=(
+                HotelRoomDetail((1, 3), seconds=20.0, door_seconds=5.0,
+                                renew_seconds=2.0, stamina=60),
+                HotelRoomDetail((2, 3), seconds=None, door_seconds=None,
+                                renew_seconds=None, stamina=None),
+            ),
+            unattributed_stamina=60,
+        )
+        record_hotel_details(Task(), result)
+        by_kind = {}
+        for kind, name, kwargs in rows:
+            by_kind.setdefault(kind, []).append((name, kwargs))
+        self.assertEqual(by_kind["hotel_room"][0],
+                         ("1/3", {"count": 1, "unit": "rooms", "seconds": 20.0}))
+        self.assertEqual(by_kind["hotel_room"][1],
+                         ("2/3", {"count": 1, "unit": "rooms", "seconds": None}))
+        self.assertEqual(by_kind["hotel_door"],
+                         [("1/3", {"count": 1, "unit": "times", "seconds": 5.0})])
+        self.assertEqual(by_kind["hotel_renew"],
+                         [("1/3", {"count": 1, "unit": "times", "seconds": 2.0})])
+        self.assertEqual(by_kind["hotel_stamina"], [
+            ("1/3", {"count": 60, "unit": "points"}),
+            ("unattributed", {"count": 60, "unit": "points"}),
+        ])
+        rows.clear()
+        record_hotel_details(Task(), HotelResult(False, "stopped", ((1, 3),), 2))
+        self.assertEqual(rows, [(
+            "hotel_room", "1/3",
+            {"count": 1, "unit": "rooms", "seconds": None},
+        )])
+
+    def test_page_detail_rows_show_unknown_as_dash(self):
+        from src.run_stats_page import display_detail_rows
+
+        rows = display_detail_rows([{
+            "time": "2026-01-01T00:00:00+08:00", "task": "Auto Hotel",
+            "kind": "hotel_room", "name": "1/3", "count": 1,
+            "unit": "rooms", "seconds": None,
+        }])
+        self.assertIn(rows[0][2], ("旅馆房间", "Hotel room"))
+        self.assertEqual(rows[0][4], "1")
+        self.assertIn(rows[0][5], ("间", "rooms"))
+        self.assertEqual(rows[0][6], UNKNOWN)

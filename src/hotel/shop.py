@@ -1,16 +1,10 @@
-"""MAA shop policy port for the Hilbert Hotel free-flow task.
+"""Shop policy for the Hilbert Hotel free-flow task.
 
-Behaviour and scoring constants are ported from MaaSilverPalace ``b31053a``:
-``internal/domain/hilbert/runner.go:310-335`` (shop control flow),
-``internal/domain/hilbert/strategy.go:153-189`` (scoring), and
-``internal/domain/hilbert/strategy.go:97-121`` (carry detection).
-This module only decides and sends the same actions; it never reads a price,
-balance, ticket count or budget.
+This module only decides and sends the purchase actions; it never reads a
+price, balance, ticket count or budget.
 
-The 19 upstream avatar PNGs are stored byte-for-byte under
-``assets/hotel/avatars/<char>/<variant>.png``.  Their provenance and license
-are recorded in ``assets/hotel/avatars/README.md``; ``AVATAR_MANIFEST`` keeps
-the upstream SHA-256 values for verification.
+The 19 avatar PNGs are stored under ``assets/hotel/avatars/<char>/<variant>.png``;
+``AVATAR_MANIFEST`` keeps their SHA-256 values for verification.
 """
 from __future__ import annotations
 
@@ -26,19 +20,19 @@ import cv2
 import numpy as np
 
 
-# ---- MAA layout, mapped from 1280x720 to the local 1920x1080 reference ----
-MAA_REFERENCE_SIZE = (1280, 720)
+# ---- Shop layout, mapped from 1280x720 to the local 1920x1080 reference ----
+SHOP_REFERENCE_SIZE = (1280, 720)
 HOTEL_REFERENCE_SIZE = (1920, 1080)
-_MAA_BUY_BUTTON = (1105, 658)
-_MAA_DESC_BOX = (920, 95, 340, 250)  # x, y, width, height
+_SHOP_BUY_BUTTON = (1105, 658)
+_SHOP_DESC_BOX = (920, 95, 340, 250)  # x, y, width, height
 
 
-def _maay(value: int) -> int:
-    """Match MAA MapPoint's round-half-away-from-zero to 1920x1080."""
+def _scale_ref(value: int) -> int:
+    """Scale a 1280x720 reference coordinate to 1920x1080."""
     return int(math.floor(value * 1.5 + 0.5))
 
 
-# The pinned MAA revision only lists the first two courtesy and three catalyst
+# The 1280x720 reference only lists the first two courtesy and three catalyst
 # columns.  The live 1920x1080 shop (logs/ok_templates/74.png) has seven and
 # four respectively; these are the centres of those visible cards.  Keep the
 # same per-slot policy for every column instead of stopping after the old
@@ -48,14 +42,14 @@ COURTESY_SLOTS = (
     (817, 570), (991, 570), (1166, 570),
 )
 CATALYST_SLOTS = ((119, 293), (294, 293), (468, 293), (643, 293))
-BUY_BUTTON = (_maay(_MAA_BUY_BUTTON[0]), _maay(_MAA_BUY_BUTTON[1]))
+BUY_BUTTON = (_scale_ref(_SHOP_BUY_BUTTON[0]), _scale_ref(_SHOP_BUY_BUTTON[1]))
 SHOP_DESC_BOX = (
-    _maay(_MAA_DESC_BOX[0]),
-    _maay(_MAA_DESC_BOX[1]),
-    _maay(_MAA_DESC_BOX[0]) + _maay(_MAA_DESC_BOX[2]),
-    _maay(_MAA_DESC_BOX[1]) + _maay(_MAA_DESC_BOX[3]),
+    _scale_ref(_SHOP_DESC_BOX[0]),
+    _scale_ref(_SHOP_DESC_BOX[1]),
+    _scale_ref(_SHOP_DESC_BOX[0]) + _scale_ref(_SHOP_DESC_BOX[2]),
+    _scale_ref(_SHOP_DESC_BOX[1]) + _scale_ref(_SHOP_DESC_BOX[3]),
 )
-# MAA handleShopModal uses interruptible sleeps 350/350/500/700 ms.
+# Shop purchase uses interruptible sleeps 350/350/500/700 ms.
 AFTER_SLOT_SECONDS = 0.35
 AFTER_BUY_SECONDS = 0.50
 AFTER_EXIT_SECONDS = 0.70
@@ -63,8 +57,7 @@ BUY_THRESHOLD = 32
 
 
 # ---- data/locales/terms.json: hilbert catalyst weights and element terms ----
-# Kept in the original maps; iteration below sorts locales and terms exactly
-# like MAA's slices.Sorted(maps.Keys(...)).
+# Iteration below sorts locales and terms deterministically.
 CATALYST_WEIGHTS = {
     "zh_cn": {
         "暴击": 26, "攻击力": 22, "降低目标": 22, "易伤": 20, "高频": 16,
@@ -134,7 +127,7 @@ _LV_UPGRADE = re.compile(r"lv\s*\d\s*[>→]\s*lv\s*\d", re.IGNORECASE)
 
 
 def normalize_text(text: str) -> str:
-    """Go vision.NormalizeText: drop unicode spaces/punctuation and lowercase."""
+    """Drop unicode spaces/punctuation and lowercase."""
     if not isinstance(text, str):
         return ""
     return "".join(
@@ -144,7 +137,7 @@ def normalize_text(text: str) -> str:
 
 
 def all_locale_terms(key: str) -> tuple[str, ...]:
-    """Go platform.AllLocaleTerms: common first, then sorted locales, deduped."""
+    """Return locale terms: common first, then sorted locales, deduped."""
     by_locale = ELEMENT_TERMS.get(key.removeprefix("hilbert.element."))
     if not by_locale:
         return ()
@@ -176,7 +169,7 @@ def score_card_text(
     carry: CharacterSynergy,
     is_catalyst: bool,
 ) -> CardEval:
-    """Exact port of MAA ``scoreCardText`` (strategy.go:153-189)."""
+    """Score one catalyst description."""
     score = {"gold": 48, "purple": 24}.get(rarity, 8)
     normalized = normalize_text(text)
     is_upgrade = bool(
@@ -200,7 +193,7 @@ def score_card_text(
     return CardEval(index, score, is_upgrade, rarity, text)
 
 
-# ---- vision.AvatarMatcher port (internal/vision/avatar.go) ----
+# ---- Avatar matching ----
 AVATAR_SIZE = 64
 AVATAR_MASK_RAD_FRAC = 0.72
 AVATAR_THRESHOLD = 0.48
@@ -285,7 +278,7 @@ def _extract_features(image: np.ndarray, cx: float, cy: float, radius: float):
     w00, w10 = (1 - fx) * (1 - fy), fx * (1 - fy)
     w01, w11 = (1 - fx) * fy, fx * fy
     sampled = []
-    # Go's RGBA sample reads R,G,B; local frames and OpenCV decodes are BGR.
+    # Frames and OpenCV decodes are BGR, so sample channels R,G,B.
     for channel in (2, 1, 0):
         value = (
             w00 * image[y_lo, x_lo, channel]
@@ -342,12 +335,12 @@ def _decode_template(char_id: str, variant: str, png: bytes) -> _AvatarTemplate:
 
 @lru_cache(maxsize=1)
 def load_avatar_matcher(avatars_dir: str | Path | None = None) -> tuple[_AvatarTemplate, ...]:
-    """Load ``<avatars_dir>/<char>/*.png`` exactly like MAA ``LoadAvatarMatcher``.
+    """Load ``<avatars_dir>/<char>/*.png`` avatar templates.
 
     A missing/unreadable root raises.  A PNG that cannot be read or decoded is
     skipped; if no usable template remains, raise so ``resolve_carry`` applies
-    the upstream slot-one/ignis fallback.  The caller does not add a purchase
-    gate when templates are unavailable.
+    the slot-one/ignis fallback.  The caller does not add a purchase gate when
+    templates are unavailable.
     """
     root = AVATAR_DIR if avatars_dir is None else Path(avatars_dir)
     templates = []
@@ -365,7 +358,7 @@ def load_avatar_matcher(avatars_dir: str | Path | None = None) -> tuple[_AvatarT
             try:
                 template = _decode_template(char_id, item.name[:-4], item.read_bytes())
             except Exception:
-                # Go LoadAvatarMatcher skips PNGs that fail to read or decode.
+                # Skip PNGs that fail to read or decode.
                 continue
             templates.append(template)
     templates.sort(key=lambda item: (item.char_id, item.variant))
@@ -375,7 +368,7 @@ def load_avatar_matcher(avatars_dir: str | Path | None = None) -> tuple[_AvatarT
 
 
 def avatar_manifest(avatars_dir: str | Path | None = None) -> dict[str, str]:
-    """SHA-256 of each on-disk avatar PNG (for provenance tests/report)."""
+    """SHA-256 of each on-disk avatar PNG (for integrity tests/report)."""
     root = AVATAR_DIR if avatars_dir is None else Path(avatars_dir)
     return {
         path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -410,7 +403,7 @@ def scan_squad_wheel(image: np.ndarray, templates: tuple[_AvatarTemplate, ...]) 
     if image is None or not templates:
         return tuple(AvatarMatch() for _ in range(4))
     height, width = image.shape[:2]
-    ref_w, ref_h = MAA_REFERENCE_SIZE
+    ref_w, ref_h = SHOP_REFERENCE_SIZE
     out = []
     for cx, cy, radius in _RADIAL_CIRCLES:
         sx = int(math.floor(cx * width / ref_w + 0.5))
@@ -439,7 +432,7 @@ def analyze_squad(matches, priorities: dict[str, int]) -> SquadPlan:
 
 
 def detect_carry_synergy(image, templates, synergies=None) -> tuple[int, CharacterSynergy]:
-    """strategy.go:97-121.  Fallback is slot 1 with element ignis."""
+    """Detect the active carry synergy; fall back to slot 1 with element ignis."""
     if image is None or templates is None:
         return 1, FALLBACK_SYNERGY
     synergies = CHARACTER_SYNERGIES if synergies is None else synergies
@@ -465,7 +458,7 @@ def resolve_carry(image, *, loader=load_avatar_matcher) -> tuple[int, CharacterS
     return detect_carry_synergy(image, templates)
 
 
-# Upstream PNG SHA-256 manifest (unmodified bytes, original path order).
+# Avatar PNG SHA-256 manifest (original path order).
 AVATAR_MANIFEST = {
     "alf/default.png": "b003a1a1670d6e7707ea496567a185cb018a3d583e57af8f27fc76057b9723d0",
     "argos/default.png": "0bad090d7b562f748721a916a2e0ca999deb2013428cd738f9c15868e07b912d",

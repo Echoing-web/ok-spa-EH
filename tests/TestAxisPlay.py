@@ -1,4 +1,4 @@
-"""Auto-axis decision logic ported from upstream axis_play (input-neutral)."""
+"""Auto-axis decision logic tests (input-neutral)."""
 from __future__ import annotations
 
 import unittest

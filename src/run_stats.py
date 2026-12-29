@@ -34,6 +34,7 @@ STATS_VERSION = 1
 STATS_DIRNAME = "run_stats"
 STATS_FILENAME = "runs.json"
 MAX_RECORDS = 5000
+MAX_DETAILS = 500
 
 RESULT_COMPLETED = "completed"
 RESULT_STOPPED = "stopped"
@@ -55,6 +56,23 @@ CSV_COLUMNS = (
     "income",
     "unknown",
 )
+
+DETAIL_CSV_COLUMNS = (
+    "time",
+    "task",
+    "kind",
+    "name",
+    "count",
+    "unit",
+    "seconds",
+)
+
+DETAIL_KIND_TRAINING = "training_dungeon"
+DETAIL_KIND_MATERIAL = "training_material"
+DETAIL_KIND_HOTEL_ROOM = "hotel_room"
+DETAIL_KIND_HOTEL_DOOR = "hotel_door"
+DETAIL_KIND_HOTEL_RENEW = "hotel_renew"
+DETAIL_KIND_HOTEL_STAMINA = "hotel_stamina"
 
 
 def stats_dir(directory=None) -> Path:
@@ -95,6 +113,51 @@ def _clean_amount(value):
     return round(float(value), 3)
 
 
+def _non_negative(value):
+    amount = _clean_amount(value)
+    if amount is None or amount < 0:
+        return None
+    return amount
+
+
+def _detail_row(kind, name, *, count=None, unit="", seconds=None, ts=None, task=""):
+    """Normalize one detail row; unobservable values stay ``None``."""
+
+    when = _clean_amount(ts)
+    if when is None or when <= 0:
+        when = time.time()
+    return {
+        "time": _iso(when),
+        "task": _clean_name(task),
+        "kind": _clean_name(kind, 40),
+        "name": _clean_name(name, 120),
+        "count": _non_negative(count),
+        "unit": _clean_name(unit, 24),
+        "seconds": _non_negative(seconds),
+    }
+
+
+def _normalize_detail(item, task=""):
+    if not isinstance(item, dict):
+        return None
+    kind = _clean_name(item.get("kind"), 40)
+    if not kind:
+        return None
+    when = item.get("time")
+    if not isinstance(when, str) or not when.strip():
+        ts = item.get("ts", item.get("timestamp"))
+        when = _iso(_clean_amount(ts) or time.time())
+    return {
+        "time": _clean_name(when, 40),
+        "task": _clean_name(item.get("task") or task),
+        "kind": kind,
+        "name": _clean_name(item.get("name"), 120),
+        "count": _non_negative(item.get("count")),
+        "unit": _clean_name(item.get("unit"), 24),
+        "seconds": _non_negative(item.get("seconds")),
+    }
+
+
 class RunRecord:
     """Mutable record for one run; the task fills in what it already knows."""
 
@@ -110,6 +173,7 @@ class RunRecord:
         self.settled_kinds: dict[str, int] = {}
         self.unknown: list[str] = []
         self.notes: list[str] = []
+        self.details: list[dict] = []
 
     # -- what a task reports -------------------------------------------------
     def add_consumption(self, resource, amount=None) -> None:
@@ -168,6 +232,19 @@ class RunRecord:
         if label and label not in self.notes and len(self.notes) < 12:
             self.notes.append(label)
 
+    def add_detail(self, kind, name, *, count=None, unit="", seconds=None, ts=None) -> None:
+        """Append one confirmed dungeon/room/income detail row."""
+
+        row = _detail_row(
+            kind, name, count=count, unit=unit, seconds=seconds, ts=ts,
+            task=self.task,
+        )
+        if not row["kind"]:
+            return
+        if len(self.details) >= MAX_DETAILS:
+            self.details = self.details[-(MAX_DETAILS - 1):]
+        self.details.append(row)
+
     # -- serialization -------------------------------------------------------
     def run_id(self) -> str:
         tail = self.task_id.rsplit(".", 1)[-1] or "task"
@@ -193,6 +270,7 @@ class RunRecord:
             "income": dict(sorted(self.income.items())),
             "unknown": sorted(set(self.unknown)),
             "notes": list(self.notes),
+            "details": list(self.details),
         }
 
 
@@ -407,6 +485,73 @@ def export_default(store: RunStatsStore | None = None):
     return export_csv(store.records(), store.directory / f"runs-{stamp}.csv")
 
 
+def recent_details(records, limit: int = MAX_DETAILS) -> list[dict]:
+    """Return the newest ``limit`` valid detail rows across stored runs."""
+
+    try:
+        cap = max(1, int(limit))
+    except (TypeError, ValueError):
+        cap = MAX_DETAILS
+    rows: list[dict] = []
+    for record in records or ():
+        if not isinstance(record, dict):
+            continue
+        details = record.get("details")
+        if not isinstance(details, list):
+            continue
+        task = record.get("task", "")
+        for item in details:
+            row = _normalize_detail(item, task=task)
+            if row is not None:
+                rows.append(row)
+    return rows[-cap:]
+
+
+def detail_csv_text(details) -> str:
+    """Export detail rows as CSV without accounts, UIDs or paths."""
+
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer)
+    writer.writerow(DETAIL_CSV_COLUMNS)
+    for row in details or ():
+        item = _normalize_detail(row)
+        if item is None:
+            continue
+        writer.writerow([
+            _csv_cell(item.get("time")),
+            _csv_cell(item.get("task")),
+            _csv_cell(item.get("kind")),
+            _csv_cell(item.get("name")),
+            _csv_cell(item.get("count")),
+            _csv_cell(item.get("unit")),
+            _csv_cell(item.get("seconds")),
+        ])
+    return buffer.getvalue()
+
+
+def export_detail_csv(details, path) -> Path | None:
+    """Write the detail CSV best-effort and return its path, or None on failure."""
+
+    try:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(detail_csv_text(details), encoding="utf-8-sig", newline="")
+        return target
+    except (OSError, UnicodeEncodeError, TypeError, ValueError):
+        return None
+
+
+def export_details(store: RunStatsStore | None = None):
+    """Export the newest detail rows next to the store; None when unwritable."""
+
+    store = store or default_store()
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return export_detail_csv(
+        recent_details(store.records()),
+        store.directory / f"details-{stamp}.csv",
+    )
+
+
 # -- task integration --------------------------------------------------------
 
 
@@ -528,3 +673,11 @@ class RunStatsMixin:
         record = getattr(self, "run_stats", None)
         if record is not None:
             record.mark_unknown(field)
+
+    def record_detail(self, kind, name, *, count=None, unit="", seconds=None,
+                      ts=None) -> None:
+        record = getattr(self, "run_stats", None)
+        if record is not None:
+            record.add_detail(
+                kind, name, count=count, unit=unit, seconds=seconds, ts=ts,
+            )

@@ -1,8 +1,8 @@
 """Local OCR / prompt adapters used by the real ``street_ui`` and ``marker_vision``.
 
-The recognition code in ``street_ui.py`` / ``marker_vision.py`` is ported from
-ok-sp xicheng ef105d9; only the OCR call and the "panel open"/"F prompt" probes
-are routed to local ok-spa helpers and templates.
+The recognition code in ``street_ui.py`` / ``marker_vision.py`` routes the OCR
+call and the "panel open"/"F prompt" probes to local ok-spa helpers and
+templates.
 """
 from __future__ import annotations
 

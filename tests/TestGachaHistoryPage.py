@@ -83,7 +83,7 @@ class GachaHistoryPageTest(unittest.TestCase):
                 page.resize(1100, 1000)
                 page.show()
                 pump()
-                # The upstream layout keeps analytics/history inside the active card.
+                # The analytics/history view stays inside the active card.
                 page._select_pool(page._selected_pool)
                 pump()
                 view = page.history_view

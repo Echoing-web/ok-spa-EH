@@ -145,6 +145,7 @@ INSTALLER_REGISTRY = {
     "install_ui_polish": "src.ui_polish",
     "install_run_bar_phase": "src.run_bar_phase",
     "install_child_session_methods": "src.child_session_methods",
+    "install_schedule_snapshots": "src.schedule_snapshots",
     # Nested installers, invoked by another registered installer module.
     "install_app_ui_i18n": "src.app_ui_i18n",
     "install_default_appearance": "src.window_material",
@@ -271,6 +272,7 @@ def _install_updates(rid):
 
 def _install_ui():
     from src.run_bar_phase import install_run_bar_phase
+    from src.schedule_snapshots import install_schedule_snapshots
     from src.task_ui_i18n import install_task_ui_i18n
     from src.template_groups_ui import install_template_groups
     from src.ui_polish import install_ui_polish
@@ -282,6 +284,7 @@ def _install_ui():
     from src.child_session_methods import install_child_session_methods
 
     install_child_session_methods()
+    install_schedule_snapshots()
 
 
 def install_window(window):

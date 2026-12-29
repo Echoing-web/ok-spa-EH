@@ -2,8 +2,15 @@ import time
 
 from ok import Logger
 from src.account_rotation import ROTATION_HALT, ROTATION_IDLE
+from src.accounts import AccountBook, default_book_path
+from src.game_server import ServerProfile
 from src.click_timing import CLICK_AFTER_SLEEP, click_task_relative
 from src.diagnostic_log import record_diagnostic
+from src.game_language import (
+    canonicalize_text_for_task,
+    contains_login_prompt,
+    english_ocr_fallback_enabled,
+)
 from src.task_diagnostics import describe_box, record_poll
 from src.tasks.GameTriggerTask import GameTriggerTask
 from src.task_icons import task_icon
@@ -37,6 +44,9 @@ class AutoLoginTask(ForegroundGuard, GameTriggerTask):
         self._rotation_checked = False
         self._rotation_stamp = None
         self._rotation_notified = False
+        self._schedule_enabled = False
+        self._server_profile = ServerProfile()
+        self._manual_login_notified = False
         self.default_config.update({
             "_enabled": True,
             "_cooldown_default_v2": False,
@@ -86,6 +96,16 @@ class AutoLoginTask(ForegroundGuard, GameTriggerTask):
             record_poll(self, "not_foreground")
             return False
 
+        self._refresh_rotation()
+        allowed, reason = self._server_profile.login_policy()
+        if not allowed:
+            if not self._manual_login_notified:
+                self._manual_login_notified = True
+                self.log_info(f"已暂停自动登录：{reason}", notify=True)
+            record_poll(self, "manual_login_required", detail=reason)
+            return False
+        self._manual_login_notified = False
+
         # 轮换进行期间不能用登录标题门控：切换成功后是「大世界」画面，
         # 那里没有登录模板，门控会让 UID 核对永远不可达。停止后也不得继续
         # 发送登录点击，所以只有 IDLE 才走正常登录流程。
@@ -106,6 +126,8 @@ class AutoLoginTask(ForegroundGuard, GameTriggerTask):
             record_poll(self, "template_missing", interval=1.0, template=LOGIN_TEMPLATE)
             return False
         self._missing_template_warned = False
+        if not box:
+            box = self._english_ocr_login_box()
         if not box:
             record_poll(self, "no_match", interval=1.0, threshold=threshold)
             return False
@@ -135,6 +157,36 @@ class AutoLoginTask(ForegroundGuard, GameTriggerTask):
             notify=True,
         )
         return True
+
+    def _english_ocr_login_box(self):
+        """Fallback for an English login screen when the CN template misses.
+
+        Only explicit English mode uses OCR, and the click still goes through
+        the same standard hover/recheck/hold timing and cooldown below.
+        """
+        try:
+            if not english_ocr_fallback_enabled(self):
+                return None
+            frame = self.frame
+            if frame is None:
+                return None
+            boxes = self.ocr(frame=frame, threshold=0.6) or ()
+            texts = []
+            for item in boxes:
+                raw = getattr(item, "name", None) or getattr(item, "text", None) or ""
+                try:
+                    raw = canonicalize_text_for_task(raw, self)
+                except Exception:
+                    pass
+                texts.append(raw)
+            if not contains_login_prompt(texts):
+                return None
+            record_poll(self, "english_ocr_login_prompt")
+            from types import SimpleNamespace
+
+            return SimpleNamespace(confidence=0.0, name="english_login_prompt")
+        except Exception:
+            return None
 
     def _confirm_login_click(self):
         if not self._is_foreground():
@@ -173,23 +225,48 @@ class AutoLoginTask(ForegroundGuard, GameTriggerTask):
         return state
 
     def _refresh_rotation(self):
-        """(Re)load the account book when ``accounts.json`` changed on disk."""
+        """Reload the account book on change and poll a timed schedule."""
         try:
-            from src.accounts import default_book_path
-
             path = default_book_path()
             stamp = path.stat().st_mtime_ns if path.exists() else 0
         except Exception:  # noqa: BLE001 - an unknown path just keeps the current book
+            path = None
             stamp = None
-        if self._rotation_checked and stamp == self._rotation_stamp:
-            return
-        self._rotation_checked = True
-        self._rotation_stamp = stamp
-        self._rotation_notified = False
-        try:
-            from src.account_rotation import LoginRotation
-
-            self._rotation = LoginRotation.from_disk()
-        except Exception as error:  # noqa: BLE001 - a broken book must not stop login
-            logger.warning(f"account rotation unavailable: {error}")
+        changed = not self._rotation_checked or stamp != self._rotation_stamp
+        if changed:
+            self._rotation_checked = True
+            self._rotation_stamp = stamp
+            self._rotation_notified = False
+            self._manual_login_notified = False
             self._rotation = None
+            self._schedule_enabled = False
+            book = AccountBook(path) if path is not None else AccountBook()
+            try:
+                state = book.load()
+                self._server_profile = state.server
+                self._schedule_enabled = bool(state.enabled and state.schedule.enabled)
+            except Exception as error:  # noqa: BLE001 - a broken book keeps conservative defaults
+                logger.warning(f"account book unavailable: {error}")
+                self._server_profile = ServerProfile()
+                self._schedule_enabled = False
+            try:
+                from src.account_rotation import LoginRotation
+
+                self._rotation = LoginRotation.from_disk(book=book)
+            except Exception as error:  # noqa: BLE001 - a broken book must not stop login
+                logger.warning(f"account rotation unavailable: {error}")
+                self._rotation = None
+            return
+        if self._schedule_enabled and (self._rotation is None or self._rotation.done):
+            try:
+                from src.account_rotation import LoginRotation
+
+                book = AccountBook(path) if path is not None else AccountBook()
+                scheduled = LoginRotation.from_disk(book=book)
+            except Exception as error:  # noqa: BLE001 - keep waiting for the next tick
+                logger.warning(f"account rotation schedule unavailable: {error}")
+                scheduled = None
+            if scheduled is not None:
+                self._rotation = scheduled
+                self._rotation_notified = False
+                self._manual_login_notified = False

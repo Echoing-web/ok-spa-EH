@@ -387,11 +387,14 @@ class TestAxisAutoTask(unittest.TestCase):
         self.assertEqual(held_controls(task), set())
         self.assertTrue(task.log_warning.called)
 
-    def test_reminder_task_is_not_modified_in_auto_mode(self):
-        from src.axis.task import AxisReminderTask
-        task = AxisReminderTask(Mock(), None)
-        self.assertFalse(hasattr(task, '_drive'))
+    def test_unified_axis_task_defaults_to_read_only_reminder_mode(self):
+        from src.axis.task import AxisTask
+        task = AxisTask(Mock(), None)
+        self.assertEqual(task.name, 'Axis')
         self.assertEqual(task.default_config['_enabled'], False)
+        self.assertEqual(task.default_config['Mode'], '提醒打轴')
+        self.assertEqual(task.config_type['Mode']['options'], ['提醒打轴', '自动打轴'])
+        self.assertEqual(task._mode(), '提醒打轴')
 
     def test_executor_paused_listener_can_be_registered_through_ledger_hook(self):
         task, _, rec = make_task(seen=Seen(slot=1, skill=True))

@@ -1,29 +1,32 @@
-"""Workshop page and UI-independent catalog controller.
+"""Workshop page and UI-independent catalog/community controller.
 
-The page only browses an explicitly configured read-only workshop service,
-validates downloads, and delegates install/update/uninstall to the public
-ok-script 3.0.31 plugin entry points (through :mod:`src.workshop_install`).
-There is no default service address, no login, no upload and no credential.
-The last successfully loaded catalog is kept when a later refresh fails.
+The page browses an explicitly configured workshop service, validates
+downloads, and delegates install/update/uninstall to the public ok-script
+3.0.31 plugin entry points (through :mod:`src.workshop_install`).  Optional
+workshop accounts provide likes, favorites, subscriptions, ratings, comments
+and submissions; all write actions are confirmed and failures keep existing
+state.  There is no built-in service address.
 """
 
 from __future__ import annotations
 
+import gettext
 import logging
 import os
+from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog, QLineEdit,
-    QListWidget, QListWidgetItem, QMessageBox, QSizePolicy, QTextBrowser,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QSizePolicy, QTextBrowser, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
 from ok.ui.qt.kit import Button, Card, Label
 from ok.ui.qt.widget.CustomTab import CustomTab
 
-from src.ui_text import tr as _tr
+from src.ui_text import uses_simplified_chinese_ui
 from src.axis import model as axis_model
 from src.workshop_client import (
     Client, NotFoundError, PLUGIN_KIND, Work, WorkshopError, parse_share_code,
@@ -36,6 +39,35 @@ from src.workshop_axis import KIND as AXIS_KIND, SCHEMA as AXIS_SCHEMA, save as 
 logger = logging.getLogger(__name__)
 
 ENV_ORIGIN = "OK_SPA_WORKSHOP_URL"
+_I18N_DIR = Path(__file__).resolve().parent.parent / "i18n"
+
+
+@lru_cache(maxsize=8)
+def _load_catalog(locale: str, mtime_ns: int, size: int):
+    del mtime_ns, size
+    path = _I18N_DIR / locale / "LC_MESSAGES" / "ok.mo"
+    with path.open("rb") as stream:
+        return gettext.GNUTranslations(stream)
+
+
+def _catalog_text(locale: str, msgid: str) -> str:
+    path = _I18N_DIR / locale / "LC_MESSAGES" / "ok.mo"
+    try:
+        stat = path.stat()
+        catalog = _load_catalog(locale, stat.st_mtime_ns, stat.st_size)
+        return catalog.gettext(msgid)
+    except (OSError, EOFError, ValueError):
+        return msgid
+
+
+def _tr(zh: str, en: str) -> str:
+    locale = "zh_CN" if uses_simplified_chinese_ui() else "en_US"
+    translated = _catalog_text(locale, zh)
+    if locale == "zh_CN":
+        return translated if translated and any("\u4e00" <= char <= "\u9fff" for char in translated) else zh
+    if translated and translated != zh:
+        return translated
+    return en
 
 
 def configured_origin() -> str:
@@ -89,6 +121,8 @@ class WorkshopController:
         self.stale = False
         self.error = ""
         self.login = ""
+        self.meta_info: dict = {}
+        self.comments: dict[int, tuple] = {}
         self.detail_versions: dict[int, tuple[Work, ...]] = {}
         self._installed: dict[str, dict] = {}
         self._updates: dict[str, Work] = {}
@@ -151,6 +185,11 @@ class WorkshopController:
         self.loaded = True
         self.stale = False
         self.error = ""
+        try:
+            self.meta_info = client.meta()
+        except WorkshopError:
+            # Older compatible services may not advertise capabilities.
+            self.meta_info = {}
         self.refresh_installed()
         return items, login
 
@@ -180,6 +219,68 @@ class WorkshopController:
         client = self._require_client()
         payload = client.data(work)
         return save_axis_payload(payload, store=self.axis_store)
+
+    # -- account and community actions ------------------------------------
+    def sign_in(self, username: str, password: str, *, register: bool = False,
+                remember: bool = True) -> dict:
+        client = self._require_client()
+        if register:
+            user = client.register(username, password, remember=remember)
+        else:
+            user = client.login(username, password, remember=remember)
+        self.login = str(user.get("login") or "")
+        return user
+
+    def sign_out(self) -> dict:
+        client = self._require_client()
+        result = client.logout()
+        self.login = ""
+        return result
+
+    def vote(self, work: Work, key: str, value: int) -> Work:
+        client = self._require_client()
+        updated = client.vote(work, key, value)
+        self._replace_work(updated)
+        return updated
+
+    def _replace_work(self, updated: Work) -> None:
+        self.items = tuple(
+            updated if item.number == updated.number and item.revision == updated.revision else item
+            for item in self.items
+        )
+        for number, versions in list(self.detail_versions.items()):
+            if number == updated.number:
+                self.detail_versions[number] = tuple(
+                    updated if item.revision == updated.revision else item for item in versions
+                )
+
+    def load_comments(self, number: int):
+        client = self._require_client()
+        items = client.comments(number)
+        self.comments[int(number)] = tuple(items)
+        return items
+
+    def add_comment(self, number: int, body: str):
+        client = self._require_client()
+        created = client.comment(number, body)
+        self.comments[int(number)] = tuple(client.comments(number))
+        return created
+
+    def delete_comment(self, number: int, comment_id: int):
+        client = self._require_client()
+        client.delete_comment(comment_id)
+        self.comments[int(number)] = tuple(client.comments(number))
+        return True
+
+    def report(self, target_type: str, target_id: int, reason: str) -> dict:
+        return self._require_client().report(target_type, target_id, reason)
+
+    def author(self, login: str):
+        return self._require_client().author(login)
+
+    def submit(self, metadata: dict, content: bytes, *, cover: bytes | None = None,
+               cover_type: str = "") -> Work:
+        return self._require_client().submit(metadata, content, cover=cover, cover_type=cover_type)
 
     # -- actions -----------------------------------------------------------
     def install(self, work: Work, *, auto_update_consent: bool = False) -> dict:
@@ -278,8 +379,135 @@ class _Job(QRunnable):
             pass
 
 
+class _LoginDialog(QDialog):
+    """Small sign-in/register dialog; passwords stay only in this field."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(_tr("登录工坊账号", "Sign in to the workshop"))
+        layout = QFormLayout(self)
+        self.username_edit = QLineEdit(self)
+        self.username_edit.setObjectName("workshopLoginUsername")
+        self.username_edit.setMaxLength(24)
+        self.password_edit = QLineEdit(self)
+        self.password_edit.setObjectName("workshopLoginPassword")
+        self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password_edit.setMaxLength(128)
+        self.register_check = QCheckBox(_tr("注册新账号", "Register a new account"), self)
+        self.register_check.setObjectName("workshopLoginRegister")
+        layout.addRow(_tr("用户名", "Username"), self.username_edit)
+        layout.addRow(_tr("密码", "Password"), self.password_edit)
+        layout.addRow("", self.register_check)
+        note = Label(
+            _tr("登录令牌只用于当前工坊服务；Windows 上使用当前用户 DPAPI 加密保存。",
+                "The session token is only used for this workshop service; on Windows it is "
+                "encrypted with current-user DPAPI."),
+            "secondary", self, word_wrap=True,
+        )
+        layout.addRow(note)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self,
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def values(self) -> tuple[str, str, bool]:
+        return (
+            self.username_edit.text().strip(),
+            self.password_edit.text(),
+            self.register_check.isChecked(),
+        )
+
+
+class _SubmitDialog(QDialog):
+    """Metadata form for an uploaded plugin archive or axis JSON file."""
+
+    def __init__(self, parent=None, path: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle(_tr("投稿到工坊", "Submit to workshop"))
+        self.path = path
+        suffix = Path(path).suffix.lower() if path else ""
+        self.kind = "plugin" if suffix in (".zip", ".okscript") else "axis"
+        layout = QFormLayout(self)
+        layout.addRow(_tr("文件", "File"), Label(Path(path).name if path else "-", "body", self))
+        layout.addRow(_tr("类型", "Kind"),
+                      Label(_tr("插件", "Plugin") if self.kind == "plugin" else _tr("战斗轴数据", "Axis data"),
+                            "secondary", self))
+        self.slug_edit = QLineEdit(self)
+        self.slug_edit.setObjectName("workshopSubmitSlug")
+        self.slug_edit.setPlaceholderText(_tr("插件可用清单 file_name；留空自动生成",
+                                             "Plugin manifest file_name; blank to auto-generate"))
+        self.title_edit = QLineEdit(self)
+        self.title_edit.setObjectName("workshopSubmitTitle")
+        self.title_edit.setMaxLength(48)
+        self.version_edit = QLineEdit("1.0.0", self)
+        self.version_edit.setObjectName("workshopSubmitVersion")
+        self.version_edit.setMaxLength(22)
+        self.minimum_edit = QLineEdit("1.0.0", self)
+        self.minimum_edit.setObjectName("workshopSubmitMinimum")
+        self.minimum_edit.setMaxLength(22)
+        self.category_edit = QLineEdit("utility", self)
+        self.category_edit.setObjectName("workshopSubmitCategory")
+        self.category_edit.setMaxLength(12)
+        self.tags_edit = QLineEdit(self)
+        self.tags_edit.setObjectName("workshopSubmitTags")
+        self.tags_edit.setPlaceholderText(_tr("用逗号分隔，最多 8 个", "Comma separated, up to 8"))
+        self.license_box = QComboBox(self)
+        self.license_box.setObjectName("workshopSubmitLicense")
+        for item in ("AGPL-3.0-or-later", "GPL-3.0-or-later", "LGPL-3.0-or-later",
+                     "Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "MPL-2.0",
+                     "ISC", "CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0"):
+            self.license_box.addItem(item, item)
+        self.description_edit = QTextEdit(self)
+        self.description_edit.setObjectName("workshopSubmitDescription")
+        self.description_edit.setMaximumHeight(80)
+        self.notes_edit = QTextEdit(self)
+        self.notes_edit.setObjectName("workshopSubmitNotes")
+        self.notes_edit.setMaximumHeight(60)
+        layout.addRow(_tr("作品 ID（可留空）", "Work ID (optional)"), self.slug_edit)
+        layout.addRow(_tr("标题", "Title"), self.title_edit)
+        layout.addRow(_tr("版本", "Version"), self.version_edit)
+        layout.addRow(_tr("最低助手版本", "Minimum app version"), self.minimum_edit)
+        layout.addRow(_tr("分类", "Category"), self.category_edit)
+        layout.addRow(_tr("标签", "Tags"), self.tags_edit)
+        layout.addRow(_tr("许可证", "License"), self.license_box)
+        layout.addRow(_tr("说明", "Description"), self.description_edit)
+        layout.addRow(_tr("更新说明", "Update notes"), self.notes_edit)
+        note = Label(
+            _tr("投稿会先进入待审核状态，通过后公开显示；请勿上传个人配置、账号信息或未授权内容。",
+                "Submissions enter review and become public after approval; do not upload personal "
+                "configs, account data or unauthorised content."),
+            "secondary", self, word_wrap=True,
+        )
+        layout.addRow(note)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self,
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def metadata(self) -> dict:
+        tags = [part.strip() for part in self.tags_edit.text().replace("，", ",").split(",")
+                if part.strip()]
+        return {
+            "kind": self.kind,
+            "schema": 1,
+            "slug": self.slug_edit.text().strip(),
+            "title": self.title_edit.text().strip(),
+            "description": self.description_edit.toPlainText().strip(),
+            "category": self.category_edit.text().strip(),
+            "version": self.version_edit.text().strip(),
+            "minimum": self.minimum_edit.text().strip(),
+            "tags": tags,
+            "notes": self.notes_edit.toPlainText().strip(),
+            "license": self.license_box.currentData() or "AGPL-3.0-or-later",
+        }
+
+
 class WorkshopPage(CustomTab):
-    """Read-only workshop browser, installer and manual ZIP importer."""
+    """Workshop browser, installer, optional account and submission UI."""
 
     name = _tr("创意工坊", "Workshop")
 
@@ -320,6 +548,9 @@ class WorkshopPage(CustomTab):
         self.controller.refresh_installed()
         self._build_ui()
         self._refresh_installed_view()
+        self._update_origin_label()
+        self._update_account_view()
+        self._refresh_comments_view(None)
         self._update_buttons()
         if auto_refresh and self.controller.client is not None:
             QTimer.singleShot(0, self.refresh_catalog)
@@ -366,24 +597,17 @@ class WorkshopPage(CustomTab):
                 "confirmation, saved as a new Axis entry: nothing is executed, existing axes are never "
                 "overwritten, the active axis is not changed and no input is sent; data works are never "
                 "installed as plugins. "
-                "This page does not log in, like, upload, or bundle any service address.",
+                "Optional workshop accounts enable likes, favorites, subscriptions, ratings and comments; "
+                "signed-in authors can upload plugins or axis JSON files (submissions enter review first). "
+                "Service addresses are never built in; account tokens are kept in memory or protected "
+                "local storage and are never shown in the UI.",
             ),
             "secondary", self.content, word_wrap=True,
         )
         intro.setObjectName("workshopIntro")
         root.addWidget(intro)
 
-        origin_text = (
-            _tr("工坊服务：{origin}", "Workshop service: {origin}").format(origin=self.controller.origin)
-            if self.controller.client is not None else
-            _tr("未配置工坊服务：设置环境变量 OK_SPA_WORKSHOP_URL 后可浏览目录，本地导入仍可用。",
-                "No workshop service configured: set OK_SPA_WORKSHOP_URL to browse the catalog; "
-                "local import still works.")
-        )
-        if self._config_error:
-            origin_text = _tr("工坊服务地址无效：{reason}", "Invalid workshop service address: {reason}").format(
-                reason=self._config_error,
-            )
+        origin_text = self._origin_text()
         self.origin_label = Label(origin_text, "secondary", self.content, word_wrap=True)
         self.origin_label.setObjectName("workshopOrigin")
         root.addWidget(self.origin_label)
@@ -419,6 +643,28 @@ class WorkshopPage(CustomTab):
         for widget in (self.refresh_button, self.search_edit, self.find_button, self.category_box, self.sort_box):
             toolbar.addWidget(widget, 1 if widget is self.search_edit else 0)
         root.addLayout(toolbar)
+
+        account_row = QHBoxLayout()
+        account_row.setSpacing(8)
+        self.account_label = Label("", "secondary", self.content, word_wrap=True)
+        self.account_label.setObjectName("workshopAccount")
+        self.login_button = Button(_tr("登录 / 注册…", "Sign in / register…"), variant="secondary",
+                                   size="small", parent=self.content)
+        self.login_button.setObjectName("workshopLogin")
+        self.login_button.clicked.connect(self._on_login_clicked)
+        self.logout_button = Button(_tr("退出登录", "Sign out"), variant="subtle", size="small",
+                                    parent=self.content)
+        self.logout_button.setObjectName("workshopLogout")
+        self.logout_button.clicked.connect(self._on_logout_clicked)
+        self.submit_button = Button(_tr("投稿 / 上传…", "Submit / upload…"), variant="secondary",
+                                    size="small", parent=self.content)
+        self.submit_button.setObjectName("workshopSubmit")
+        self.submit_button.clicked.connect(self._on_submit_clicked)
+        account_row.addWidget(self.account_label, 1)
+        account_row.addWidget(self.login_button)
+        account_row.addWidget(self.logout_button)
+        account_row.addWidget(self.submit_button)
+        root.addLayout(account_row)
 
         self.status_label = Label("", "secondary", self.content, word_wrap=True)
         self.status_label.setObjectName("workshopStatus")
@@ -482,6 +728,57 @@ class WorkshopPage(CustomTab):
         actions.addWidget(self.detail_button)
         actions.addWidget(self.install_button)
         right_layout.addLayout(actions)
+
+        social = QHBoxLayout()
+        social.setSpacing(6)
+        self.author_button = Button(_tr("作者信息", "Author"), variant="subtle", size="small", parent=right)
+        self.author_button.setObjectName("workshopAuthor")
+        self.author_button.clicked.connect(self._on_author_clicked)
+        self.like_button = Button(_tr("点赞", "Like"), variant="secondary", size="small", parent=right)
+        self.like_button.setObjectName("workshopLike")
+        self.like_button.clicked.connect(self._on_like_clicked)
+        self.save_button = Button(_tr("收藏", "Favorite"), variant="secondary", size="small", parent=right)
+        self.save_button.setObjectName("workshopSave")
+        self.save_button.clicked.connect(self._on_save_clicked)
+        self.follow_button = Button(_tr("订阅", "Subscribe"), variant="secondary", size="small", parent=right)
+        self.follow_button.setObjectName("workshopFollow")
+        self.follow_button.clicked.connect(self._on_follow_clicked)
+        self.rate_button = Button(_tr("评分", "Rate"), variant="secondary", size="small", parent=right)
+        self.rate_button.setObjectName("workshopRate")
+        self.rate_button.clicked.connect(self._on_rate_clicked)
+        for widget in (self.author_button, self.like_button, self.save_button,
+                       self.follow_button, self.rate_button):
+            social.addWidget(widget)
+        right_layout.addLayout(social)
+
+        self.comments_list = QListWidget(right)
+        self.comments_list.setObjectName("workshopComments")
+        self.comments_list.setMaximumHeight(90)
+        self.comments_list.currentRowChanged.connect(lambda _row: self._update_buttons())
+        right_layout.addWidget(self.comments_list)
+        comment_row = QHBoxLayout()
+        comment_row.setSpacing(6)
+        self.comment_edit = QLineEdit(right)
+        self.comment_edit.setObjectName("workshopCommentEdit")
+        self.comment_edit.setPlaceholderText(_tr("写评论（最多 500 字）…", "Write a comment (up to 500 characters)…"))
+        self.comment_edit.setMaxLength(500)
+        self.comment_post_button = Button(_tr("发表评论", "Post comment"), variant="secondary",
+                                          size="small", parent=right)
+        self.comment_post_button.setObjectName("workshopCommentPost")
+        self.comment_post_button.clicked.connect(self._on_comment_post_clicked)
+        self.comment_refresh_button = Button(_tr("加载评论", "Load comments"), variant="subtle",
+                                             size="small", parent=right)
+        self.comment_refresh_button.setObjectName("workshopCommentsRefresh")
+        self.comment_refresh_button.clicked.connect(self._on_comments_refresh_clicked)
+        self.comment_delete_button = Button(_tr("删除所选", "Delete selected"), variant="subtle",
+                                            size="small", parent=right)
+        self.comment_delete_button.setObjectName("workshopCommentDelete")
+        self.comment_delete_button.clicked.connect(self._on_comment_delete_clicked)
+        comment_row.addWidget(self.comment_edit, 1)
+        comment_row.addWidget(self.comment_post_button)
+        comment_row.addWidget(self.comment_refresh_button)
+        comment_row.addWidget(self.comment_delete_button)
+        right_layout.addLayout(comment_row)
         columns.addWidget(right, 3)
         root.addLayout(columns, 1)
 
@@ -526,6 +823,54 @@ class WorkshopPage(CustomTab):
         installed_layout.addLayout(import_row)
         root.addWidget(installed_card)
 
+    def _origin_text(self) -> str:
+        if self.controller.client is not None:
+            text = _tr("工坊服务：{origin}", "Workshop service: {origin}").format(origin=self.controller.origin)
+            meta = self.controller.meta_info
+            if meta:
+                version = meta.get("service_version", "?")
+                caps = meta.get("capabilities") or {}
+                names = [
+                    name for name in ("auth", "vote", "comments", "rating", "submit")
+                    if isinstance(caps, dict) and caps.get(name)
+                ]
+                if names:
+                    text += "  ·  " + _tr("服务 v{version}（支持：{caps}）",
+                                         "service v{version} (supports: {caps})").format(
+                        version=version, caps=", ".join(names))
+                else:
+                    text += "  ·  " + _tr("服务 v{version}", "service v{version}").format(version=version)
+            return text
+        if self._config_error:
+            return _tr("工坊服务地址无效：{reason}", "Invalid workshop service address: {reason}").format(
+                reason=self._config_error,
+            )
+        return _tr("未配置工坊服务：设置环境变量 OK_SPA_WORKSHOP_URL 后可浏览目录，本地导入仍可用。",
+                   "No workshop service configured: set OK_SPA_WORKSHOP_URL to browse the catalog; "
+                   "local import still works.")
+
+    def _update_origin_label(self) -> None:
+        if hasattr(self, "origin_label"):
+            self.origin_label.setText(self._origin_text())
+
+    def _update_account_view(self) -> None:
+        if not hasattr(self, "account_label"):
+            return
+        client = self.controller.client
+        if client is None:
+            text = _tr("未配置工坊服务，账号与投稿不可用。",
+                       "No workshop service configured; accounts and submissions are unavailable.")
+        elif self.controller.login:
+            text = _tr("已登录工坊账号：@{login}", "Signed in as @{login}").format(login=self.controller.login)
+        elif getattr(client, "is_authenticated", False):
+            text = _tr("已保存登录状态（刷新目录后确认账号）。",
+                       "Saved session loaded (refresh the catalog to confirm the account).")
+        else:
+            text = _tr("未登录（可浏览公开目录；登录后可点赞、收藏、订阅、评分、评论和投稿）。",
+                       "Not signed in (browse publicly; sign in for likes, favorites, subscriptions, "
+                       "ratings, comments and submissions).")
+        self.account_label.setText(text)
+
     # -- small UI helpers --------------------------------------------------
     def _set_status(self, text: str, *, error: bool = False) -> None:
         self.status_label.setText(text)
@@ -541,6 +886,13 @@ class WorkshopPage(CustomTab):
         self.refresh_button.setEnabled(not busy and configured)
         self.find_button.setEnabled(not busy and configured)
         self.local_import_button.setEnabled(not busy)
+        self.github_button.setEnabled(not busy)
+        self.login_button.setEnabled(not busy and configured)
+        self.logout_button.setEnabled(not busy and configured and bool(self.controller.login))
+        self.submit_button.setEnabled(not busy and configured)
+        self.comment_post_button.setEnabled(not busy and configured)
+        self.comment_refresh_button.setEnabled(not busy and configured)
+        self.comment_delete_button.setEnabled(not busy and configured)
         self._update_buttons()
 
     def _start_job(self, tag, operation) -> bool:
@@ -689,6 +1041,7 @@ class WorkshopPage(CustomTab):
             self.detail_view.setPlainText(_tr("选择一件作品查看详情。", "Select a work to view details."))
         else:
             self._show_detail(self._current_work)
+        self._refresh_comments_view(self._current_work.number if self._current_work else None)
         self._update_buttons()
 
     def _detail_text(self, work: Work, versions=None) -> str:
@@ -709,6 +1062,12 @@ class WorkshopPage(CustomTab):
             _tr("说明：", "Description:"),
             work.description or "-",
         ]
+        if work.license:
+            lines.insert(6, _tr("许可证：{license}", "License: {license}").format(license=work.license))
+        if work.likes or work.ratings:
+            lines.append(_tr("点赞：{likes}    评分：{rating:.1f}（{ratings} 人）",
+                             "Likes: {likes}    Rating: {rating:.1f} ({ratings} ratings)").format(
+                likes=work.likes, rating=work.rating, ratings=work.ratings))
         if work.notes:
             lines += ["", _tr("更新说明：", "Update notes:"), work.notes]
         if work.reason:
@@ -726,6 +1085,51 @@ class WorkshopPage(CustomTab):
     def _show_detail(self, work: Work) -> None:
         versions = self.controller.detail_versions.get(work.number)
         self.detail_view.setPlainText(self._detail_text(work, versions))
+
+    def _refresh_comments_view(self, number) -> None:
+        if not hasattr(self, "comments_list"):
+            return
+        self.comments_list.blockSignals(True)
+        self.comments_list.clear()
+        items = self.controller.comments.get(number, ()) if number is not None else ()
+        for comment in items:
+            prefix = f"@{comment.author}" + (_tr("（我）", " (me)") if comment.mine else "")
+            item = QListWidgetItem(f"{prefix}: {comment.body}")
+            item.setData(Qt.ItemDataRole.UserRole, comment)
+            self.comments_list.addItem(item)
+        if not items:
+            placeholder = QListWidgetItem(
+                _tr("暂无评论。点击“加载评论”或登录后发表评论。",
+                    "No comments yet. Load comments or sign in to post one."),
+            )
+            placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.comments_list.addItem(placeholder)
+        self.comments_list.blockSignals(False)
+        self._update_buttons()
+
+    def _selected_comment(self):
+        item = self.comments_list.currentItem() if hasattr(self, "comments_list") else None
+        if item is None:
+            return None
+        data = item.data(Qt.ItemDataRole.UserRole)
+        return data if hasattr(data, "id") else None
+
+    def _show_author_dialog(self, profile) -> None:
+        QMessageBox.information(
+            self,
+            _tr("作者信息：@{login}", "Author: @{login}").format(login=profile.login),
+            _tr(
+                "作者：@{login}（{display}）\n加入时间：{joined}\n公开作品：{published} / 总作品：{total}\n\n{bio}",
+                "Author: @{login} ({display})\nJoined: {joined}\nPublished works: {published} / total: {total}\n\n{bio}",
+            ).format(
+                login=profile.login,
+                display=profile.display_name or profile.login,
+                joined=profile.joined,
+                published=profile.published_count,
+                total=profile.works_count,
+                bio=profile.bio or "-",
+            ),
+        )
 
     def _on_detail_clicked(self) -> None:
         work = self._current_work
@@ -819,8 +1223,40 @@ class WorkshopPage(CustomTab):
         self.uninstall_button.setEnabled(can_remove and self._busy is None)
         self.github_button.setEnabled(self._busy is None)
         self.local_import_button.setEnabled(self._busy is None)
-        self.refresh_button.setEnabled(self._busy is None and self.controller.client is not None)
-        self.find_button.setEnabled(self._busy is None and self.controller.client is not None)
+        configured = self.controller.client is not None
+        self.refresh_button.setEnabled(self._busy is None and configured)
+        self.find_button.setEnabled(self._busy is None and configured)
+        self.login_button.setEnabled(self._busy is None and configured)
+        self.logout_button.setEnabled(self._busy is None and configured and bool(self.controller.login))
+        self.submit_button.setEnabled(self._busy is None and configured)
+        busy = self._busy is not None
+        if hasattr(self, "author_button"):
+            self.author_button.setEnabled(work is not None and configured and not busy)
+            for button in (self.like_button, self.save_button, self.follow_button, self.rate_button):
+                button.setEnabled(work is not None and configured and not busy)
+            if work is not None:
+                like_text = (
+                    _tr("已点赞 ({n})", "Liked ({n})") if work.liked
+                    else _tr("点赞 ({n})", "Like ({n})")
+                ).format(n=work.likes)
+                self.like_button.setText(like_text)
+                self.save_button.setText(_tr("已收藏", "Favorited") if work.saved else _tr("收藏", "Favorite"))
+                self.follow_button.setText(_tr("已订阅", "Subscribed") if work.follow else _tr("订阅", "Subscribe"))
+                self.rate_button.setText(
+                    _tr("我的评分：{n}", "My rating: {n}").format(n=work.my_rating)
+                    if work.my_rating else _tr("评分", "Rate")
+                )
+            else:
+                self.like_button.setText(_tr("点赞", "Like"))
+                self.save_button.setText(_tr("收藏", "Favorite"))
+                self.follow_button.setText(_tr("订阅", "Subscribe"))
+                self.rate_button.setText(_tr("评分", "Rate"))
+            self.comment_post_button.setEnabled(work is not None and configured and not busy)
+            self.comment_refresh_button.setEnabled(work is not None and configured and not busy)
+            selected = self._selected_comment()
+            self.comment_delete_button.setEnabled(
+                work is not None and configured and not busy and selected is not None and bool(selected.mine),
+            )
 
     def _refresh_installed_view(self) -> None:
         self.installed_list.blockSignals(True)
@@ -1001,6 +1437,229 @@ class WorkshopPage(CustomTab):
         if not confirmed and not self._confirm_import(path):
             return False
         return self._start_job(("import", str(path)), lambda: self.controller.import_local(path))
+
+    # -- account actions ---------------------------------------------------
+    def _prompt_login(self):
+        dialog = _LoginDialog(self)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                return dialog.values()
+            return None
+        finally:
+            dialog.deleteLater()
+
+    def _on_login_clicked(self) -> None:
+        value = self._prompt_login()
+        if value:
+            self.login_account(value[0], value[1], register=value[2])
+
+    def login_account(self, username: str, password: str, *, register: bool = False,
+                      remember: bool = True) -> bool:
+        if self._busy is not None or self.controller.client is None:
+            return False
+        if not username.strip() or not password:
+            self._set_status(_tr("请输入用户名和密码。", "Please enter a username and password."), error=True)
+            return False
+        return self._start_job(
+            ("login", bool(register)),
+            lambda: self.controller.sign_in(username.strip(), password,
+                                            register=register, remember=remember),
+        )
+
+    def _on_logout_clicked(self) -> None:
+        self.logout_account()
+
+    def logout_account(self) -> bool:
+        if self._busy is not None or self.controller.client is None:
+            return False
+        return self._start_job(("logout",), self.controller.sign_out)
+
+    # -- community actions -------------------------------------------------
+    def _require_account(self, action_text: str) -> bool:
+        client = self.controller.client
+        if client is None:
+            self._set_status(_tr("未配置工坊服务，无法{action}。", "No workshop service configured; cannot {action}.")
+                             .format(action=action_text), error=True)
+            return False
+        if not getattr(client, "is_authenticated", False):
+            self._set_status(_tr("请先登录工坊账号后再{action}。", "Please sign in to the workshop before {action}.")
+                             .format(action=action_text), error=True)
+            return False
+        return True
+
+    def vote_work(self, work: Work | None, key: str, value: int) -> bool:
+        if self._busy is not None or work is None:
+            return False
+        if not self._require_account(_tr("进行此操作", "doing that")):
+            return False
+        if key not in ("like", "save", "follow", "star") or type(value) is not int:
+            return False
+        return self._start_job(
+            ("vote", work.number, key),
+            lambda: self.controller.vote(work, key, value),
+        )
+
+    def _toggle_vote(self, key: str) -> bool:
+        work = self._current_work
+        if work is None:
+            return False
+        if key == "like":
+            value = 0 if work.liked else 1
+            action = _tr("点赞作品", "liking")
+        elif key == "save":
+            value = 0 if work.saved else 1
+            action = _tr("收藏作品", "favoriting")
+        elif key == "follow":
+            value = 0 if work.follow else 1
+            action = _tr("订阅作者", "subscribing")
+        else:
+            return False
+        if self._busy is not None:
+            return False
+        if not self._require_account(action):
+            return False
+        return self.vote_work(work, key, value)
+
+    def _on_like_clicked(self) -> None:
+        self._toggle_vote("like")
+
+    def _on_save_clicked(self) -> None:
+        self._toggle_vote("save")
+
+    def _on_follow_clicked(self) -> None:
+        self._toggle_vote("follow")
+
+    def _prompt_rating(self, work: Work):
+        value, ok = QInputDialog.getInt(
+            self,
+            _tr("给作品评分", "Rate this work"),
+            _tr("评分（0 清除，1–5 星）：", "Rating (0 to clear, 1–5 stars):"),
+            int(work.my_rating or 5), 0, 5, 1,
+        )
+        return int(value) if ok else None
+
+    def _on_rate_clicked(self) -> None:
+        work = self._current_work
+        if work is None or self._busy is not None:
+            return
+        if not self._require_account(_tr("评价作品", "rating")):
+            return
+        value = self._prompt_rating(work)
+        if value is not None:
+            self.vote_work(work, "star", int(value))
+
+    def _on_author_clicked(self) -> None:
+        work = self._current_work
+        if work is None or self.controller.client is None or self._busy is not None:
+            return
+        self._start_job(("author", work.author), lambda: self.controller.author(work.author))
+
+    def _on_comments_refresh_clicked(self) -> None:
+        work = self._current_work
+        if work is None or self.controller.client is None or self._busy is not None:
+            return
+        self._start_job(("comments", work.number), lambda: self.controller.load_comments(work.number))
+
+    def post_comment(self, body: str | None = None) -> bool:
+        work = self._current_work
+        if work is None or self._busy is not None:
+            return False
+        if not self._require_account(_tr("评论", "commenting")):
+            return False
+        value = self.comment_edit.text().strip() if body is None else str(body).strip()
+        if not value:
+            self._set_status(_tr("评论内容不能为空。", "Comment cannot be empty."), error=True)
+            return False
+        return self._start_job(
+            ("comment", work.number),
+            lambda: self.controller.add_comment(work.number, value),
+        )
+
+    def _on_comment_post_clicked(self) -> None:
+        self.post_comment()
+
+    def delete_selected_comment(self) -> bool:
+        work = self._current_work
+        comment = self._selected_comment()
+        if work is None or comment is None or self._busy is not None:
+            return False
+        if not self._require_account(_tr("删除这条评论", "deleting this comment")):
+            return False
+        if not comment.mine:
+            self._set_status(_tr("只能删除自己的评论。", "You can only delete your own comments."), error=True)
+            return False
+        if not self._ask(_tr("删除评论", "Delete comment"),
+                         _tr("删除这条评论？", "Delete this comment?")):
+            return False
+        return self._start_job(
+            ("delete_comment", work.number, comment.id),
+            lambda: self.controller.delete_comment(work.number, comment.id),
+        )
+
+    def _on_comment_delete_clicked(self) -> None:
+        self.delete_selected_comment()
+
+    # -- submissions -------------------------------------------------------
+    def _prompt_submit(self):
+        path, _selected = QFileDialog.getOpenFileName(
+            self,
+            _tr("选择要投稿的作品文件", "Choose a work file to submit"),
+            "",
+            _tr("作品文件 (*.zip *.okscript *.json)", "Work files (*.zip *.okscript *.json)"),
+        )
+        if not path:
+            return None
+        dialog = _SubmitDialog(self, path)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                return dialog.metadata(), path
+            return None
+        finally:
+            dialog.deleteLater()
+
+    def _on_submit_clicked(self) -> None:
+        if self._busy is not None or self.controller.client is None:
+            return
+        value = self._prompt_submit()
+        if value:
+            self.submit_path(value[0], value[1])
+
+    def _confirm_submit(self, metadata: dict, path: str) -> bool:
+        return self._ask(
+            _tr("投稿到创意工坊", "Submit to workshop"),
+            _tr(
+                "将提交「{title}」v{version}（{name}）到工坊。投稿会先进入待审核状态，"
+                "审核通过后公开显示；请确认内容不含个人配置、账号信息或未授权代码。确认投稿？",
+                "Submit '{title}' v{version} ({name}) to the workshop. It enters review first and "
+                "becomes public after approval; make sure it contains no personal configs, account "
+                "data or unauthorised code. Continue?",
+            ).format(title=str(metadata.get("title", "")), version=str(metadata.get("version", "")),
+                     name=Path(path).name),
+        )
+
+    def submit_path(self, metadata: dict, path: str, *, confirmed: bool = False) -> bool:
+        if self._busy is not None or self.controller.client is None:
+            return False
+        if not self._require_account(_tr("投稿", "submitting")):
+            return False
+        source = Path(path)
+        try:
+            if not source.is_file():
+                raise OSError("文件不存在")
+            if source.stat().st_size > 8 * 1024 * 1024:
+                raise OSError("文件超过 8 MiB")
+        except OSError as error:
+            self._set_status(_tr("无法读取投稿文件：{reason}", "Cannot read submission file: {reason}").format(
+                reason=error), error=True)
+            return False
+        if not confirmed and not self._confirm_submit(metadata, path):
+            self._set_status(_tr("已取消投稿。", "Submission cancelled."))
+            return False
+        payload = dict(metadata)
+        return self._start_job(
+            ("submit", source.name),
+            lambda: self.controller.submit(payload, source.read_bytes()),
+        )
 
     # -- axis data works (read-only preview / save-as) ---------------------
     def preview_work(self, work: Work) -> bool:
@@ -1205,6 +1864,8 @@ class WorkshopPage(CustomTab):
                 self._refresh_categories()
                 self._populate_list()
                 self._refresh_installed_view()
+                self._update_origin_label()
+                self._update_account_view()
                 count = len(self.controller.items)
                 self._set_status(_tr("已加载 {count} 件公开作品。", "Loaded {count} public works.").format(count=count))
                 if self.controller.pending_auto_updates():
@@ -1275,13 +1936,86 @@ class WorkshopPage(CustomTab):
                 self._set_status(_tr("已另存为「{name}」，到「打轴」里选用。正在使用的轴没有改动。",
                                      "Saved as '{name}'; pick it in Axis. The active axis was not changed.").format(
                     name=name))
+        elif kind == "login":
+            if error:
+                self._set_status(_tr("登录失败：{reason}", "Sign-in failed: {reason}").format(reason=error), error=True)
+            else:
+                self._update_account_view()
+                login = str((result or {}).get("login") or self.controller.login)
+                self._set_status(_tr("已登录工坊账号 @{login}。", "Signed in as @{login}.").format(login=login))
+        elif kind == "logout":
+            self._update_account_view()
+            if error:
+                self._set_status(_tr("已清除本地登录状态。", "Local session cleared."))
+            else:
+                self._set_status(_tr("已退出工坊账号。", "Signed out of the workshop account."))
+        elif kind == "vote":
+            if error:
+                self._set_status(_tr("操作失败：{reason}", "Action failed: {reason}").format(reason=error), error=True)
+            else:
+                updated = result
+                if isinstance(updated, Work) and self._current_work is not None \
+                        and self._current_work.number == updated.number:
+                    self._current_work = updated
+                    self._show_detail(updated)
+                self._populate_list()
+                self._update_buttons()
+                self._set_status(_tr("已更新作品状态。", "Work state updated."))
+        elif kind == "comments":
+            number = tag[1] if len(tag) > 1 else None
+            if error:
+                self._set_status(_tr("加载评论失败：{reason}", "Could not load comments: {reason}").format(reason=error),
+                                 error=True)
+            else:
+                work = self._current_work
+                self._refresh_comments_view(work.number if work is not None else number)
+                self._set_status(_tr("已加载评论（{count} 条）。", "Loaded comments ({count}).").format(
+                    count=len(result or ())))
+        elif kind == "comment":
+            number = tag[1] if len(tag) > 1 else None
+            if error:
+                self._set_status(_tr("发表评论失败：{reason}", "Could not post comment: {reason}").format(reason=error),
+                                 error=True)
+            else:
+                self.comment_edit.clear()
+                work = self._current_work
+                self._refresh_comments_view(work.number if work is not None else number)
+                self._set_status(_tr("评论已发布。", "Comment posted."))
+        elif kind == "delete_comment":
+            number = tag[1] if len(tag) > 1 else None
+            if error:
+                self._set_status(_tr("删除评论失败：{reason}", "Could not delete comment: {reason}").format(reason=error),
+                                 error=True)
+            else:
+                self._refresh_comments_view(number)
+                self._set_status(_tr("评论已删除。", "Comment deleted."))
+        elif kind == "author":
+            if error:
+                self._set_status(_tr("读取作者信息失败：{reason}", "Could not load author: {reason}").format(reason=error),
+                                 error=True)
+            else:
+                profile = result
+                self._show_author_dialog(profile)
+                self._set_status(_tr("作者：@{login}，公开作品 {count} 件。",
+                                     "Author @{login}, {count} published works.").format(
+                    login=profile.login, count=profile.published_count))
+        elif kind == "submit":
+            if error:
+                self._set_status(_tr("投稿失败：{reason}", "Submission failed: {reason}").format(reason=error), error=True)
+            else:
+                work = result
+                self._set_status(_tr(
+                    "已提交「{name}」 v{version}（{code}，状态：{status}）。审核通过后公开显示。",
+                    "Submitted '{name}' v{version} ({code}, status: {status}). It becomes public after review.",
+                ).format(name=work.name, version=work.version, code=work.code,
+                         status=_status_label(work.status)))
         elif kind in ("install", "update", "delete", "import", "github_import"):
             self._refresh_installed_view()
             self._populate_list()
             self._refresh_installed_view()
             if error:
                 action = {
-                    "install": _tr("安装", "Installation"), "update": _tr("更新", "Update"),
+                    "install": _tr("安装", "Install"), "update": _tr("更新", "Update"),
                     "delete": _tr("卸载", "Uninstall"), "import": _tr("导入", "Import"),
                     "github_import": _tr("GitHub 导入", "GitHub import"),
                 }[kind]

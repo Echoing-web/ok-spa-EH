@@ -15,7 +15,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from src.account_storage import storage_key
 from src.accounts import AccountEntry, AccountState, apply_account
+from src.game_server import (
+    CHANNEL_AUTO,
+    ROTATION_BLOCKED_CHANNELS,
+)
 
 # Screen kinds an observer can report.
 SAVED_LIST = "saved_list"
@@ -98,10 +103,16 @@ class RotationSession:
     account's settings.
     """
 
-    def __init__(self, state: AccountState, *, ledger=None):
+    def __init__(self, state: AccountState, *, ledger=None, start_key: str = ""):
         self.state = state
         self.ledger = ledger
-        self.entries = state.order()
+        ordered = list(state.order())
+        if start_key:
+            keys = [storage_key(entry) for entry in ordered]
+            if start_key in keys:
+                index = keys.index(start_key)
+                ordered = ordered[index + 1:] + ordered[:index + 1]
+        self.entries = tuple(ordered)
         self.index = 0
         self.phase = PHASE_IDLE
         self.current: AccountEntry | None = None
@@ -113,6 +124,21 @@ class RotationSession:
         if 0 <= self.index < len(self.entries):
             return self.entries[self.index]
         return None
+
+    def _channel_blocked(self, target: AccountEntry) -> str:
+        """Return a reason when the configured channel/server forbids a switch."""
+        profile = self.state.server
+        allowed, reason = profile.rotation_policy()
+        if not allowed:
+            return reason
+        if profile.channel == CHANNEL_AUTO:
+            if target.channel in ROTATION_BLOCKED_CHANNELS:
+                return f"账号 {target.label} 已指定不自动轮换的区服，已停止轮换"
+        elif target.channel != CHANNEL_AUTO and target.channel != profile.channel:
+            return "账号区服通道与当前区服设置不一致，已停止轮换"
+        if profile.server and target.server and profile.server != target.server:
+            return "账号区服名称与当前区服设置不一致，已停止轮换"
+        return ""
 
     def _pending_blocked(self) -> str:
         """Return a reason when the pending-charge ledger forbids a switch."""
@@ -140,6 +166,9 @@ class RotationSession:
         target = self.target
         if target is None:
             return _stop("轮换顺序已走到末尾")
+        blocked_channel = self._channel_blocked(target)
+        if blocked_channel:
+            return _stop(blocked_channel, target)
 
         kind = observation.kind
         if kind in (CAPTCHA, AGREEMENT):
