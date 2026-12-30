@@ -413,6 +413,12 @@ class TestZhTwTaskText(unittest.TestCase):
         cases = {
             "Card Game run finished (single_done).": "紅藤卡牌運行結束（單次推關完成）。",
             "City Estate: verified.": "城市地產：已核驗。",
+            "Ordinary income is on cooldown 00:00; skipped without claiming.":
+                "普通收益冷卻中（00:00）；已跳過，未領取。",
+            "Ordinary income is not ready or its income/rate reading is incomplete; no claim.":
+                "普通收益尚未就緒，或收益/速率讀數不完整；未領取。",
+            "The pre-claim balance was incomplete; no claim.":
+                "領取前餘額讀數不完整；未領取。",
             "Daily Automation · completed": "一鍵日常 · 已完成",
             "A · training": "方案 A · 自動歷練",
             "B · estate": "方案 B · 城市地產收益",

@@ -600,21 +600,24 @@ _rule(
     r"(?: (?P<desc>" + _DESC + r")\.)?",
     lambda m: f"普通收益冷却中（{m['clock']}）；已跳过，未领取。"
     + (f"{_estate_desc(m)}。" if m["desc"] is not None else ""),
-    lambda m: f"普通收益冷卻中（{m['clock']}）；已跳過，未領取。" + f"{_estate_desc(m)}。" if m["desc"] is not None else '',
+    lambda m: f"普通收益冷卻中（{m['clock']}）；已跳過，未領取。"
+    + (f"{_estate_desc(m)}。" if m["desc"] is not None else ""),
 )
 _rule(
     r"Ordinary income is not ready or its income/rate reading is incomplete; no claim\."
     r"(?: (?P<desc>" + _DESC + r")\.)?",
     lambda m: "普通收益尚未就绪，或收益/速率读数不完整；未领取。"
     + (f"{_estate_desc(m)}。" if m["desc"] is not None else ""),
-    lambda m: '普通收益尚未就緒，或收益/速率讀數不完整；未領取。' + f"{_estate_desc(m)}。" if m["desc"] is not None else '',
+    lambda m: '普通收益尚未就緒，或收益/速率讀數不完整；未領取。'
+    + (f"{_estate_desc(m)}。" if m["desc"] is not None else ""),
 )
 _rule(
     r"The pre-claim balance was incomplete; no claim\."
     r"(?: (?P<desc>" + _DESC + r")\.)?",
     lambda m: "领取前余额读数不完整；未领取。"
     + (f"{_estate_desc(m)}。" if m["desc"] is not None else ""),
-    lambda m: '領取前餘額讀數不完整；未領取。' + f"{_estate_desc(m)}。" if m["desc"] is not None else '',
+    lambda m: '領取前餘額讀數不完整；未領取。'
+    + (f"{_estate_desc(m)}。" if m["desc"] is not None else ""),
 )
 _rule(
     r"Read-only preview: ordinary income is claimable; (?P<desc>" + _DESC
@@ -663,7 +666,7 @@ _rule(
     r"Ordinary income (?P<amount>" + _PAIR + r") cleared; balance (?P<old>" + _PAIR
     + r") -> (?P<new>" + _PAIR + r") \(change (?P<change>" + _PAIR
     + r")\): one column is \+1, accepted by config; cooldown (?P<clock>\d+:\d+)\.",
-    _format("普通收益 {amount} 已到账；余额 {old} → {new}（变化 {change}）：其中一栏多 +1，設定接受；冷却 {clock}。"),
+    _format("普通收益 {amount} 已到账；余额 {old} → {new}（变化 {change}）：其中一栏多 +1，配置接受；冷却 {clock}。"),
     _format('普通收益 {amount} 已到賬；餘額 {old} → {new}（變化 {change}）：其中一欄多 +1，設定接受；冷卻 {clock}。'),
 )
 _rule(

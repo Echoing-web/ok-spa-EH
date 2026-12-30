@@ -52,7 +52,8 @@ def _gift_summary(config) -> str:
         scope_en = f"up to {value.people_per_day} partners per day"
     return _tr(
         f"赠礼：已开启 · {scope_zh} · 每人最多 {value.items_per_person} 份",
-        f"Gifts: on · {scope_en} · up to {value.items_per_person} each", f"贈禮：已開啟 · {scope_zh} · 每人最多 {value.items_per_person} 份",
+        f"Gifts: on · {scope_en} · up to {value.items_per_person} each",
+        f"贈禮：已開啟 · {scope_tw} · 每人最多 {value.items_per_person} 份",
     )
 
 
