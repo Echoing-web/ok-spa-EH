@@ -4691,6 +4691,97 @@ class TestWeeklyTrainingRecognition(unittest.TestCase):
                                 target="永恒与瞬息")
         self.assertEqual(doubled.page, "unknown")
 
+    def test_payout_accepts_measured_multiplier_scores_and_strips_leading_new_from_ocr(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[746:780, 1028:1070] = 220
+        frame[472:483, 1309:1320] = 220
+        scores = {
+            "training_payout": (.931, (544, 291)),
+            "training_confirm": (.942, (1132, 762)),
+            "training_confirm_text": (.671, (770, 373)),
+            "training_x1": (.823, (805, 478)),
+            "training_x2": (.791, (842, 612)),
+        }
+        thresholds = {}
+
+        def hit(name, left, top, right, bottom, threshold=.90):
+            thresholds[name] = threshold
+            if name == "training_selected":
+                score, point = ((.963, (1314, 476)) if top == 451
+                                else (0, (1314, 611)))
+            elif name == "training_clear1":
+                score, point = ((.958, (1314, 611)) if top == 585
+                                else (0, (1314, 476)))
+            elif name == "training_clear":
+                return None
+            else:
+                score, point = scores.get(name, (0, None))
+            return point if score and score >= threshold else None
+
+        lines = {"first": " 新·x30获取奖励。 ", "second": "x60获取2倍奖励"}
+
+        def fake_read(task, frame, region):
+            if region == (761, 451, 941, 508):
+                return [self._word(lines["first"], 851, 479)]
+            if region == (763, 585, 1013, 640):
+                return [self._word(lines["second"], 888, 612)]
+            return []
+
+        with patch("src.training_flow._read", side_effect=fake_read), patch(
+                "src.training_flow._balance", return_value=240):
+            view = recognize(frame, object(), hit, target="实战锻炼")
+        self.assertEqual(view, Scene("single", (1132, 762), 240, alternate=(1314, 611)))
+        self.assertEqual(thresholds["training_confirm_text"], .55)
+        self.assertEqual(thresholds["training_x1"], .72)
+        self.assertEqual(thresholds["training_x2"], .70)
+
+        lines["second"] = "x60获取3倍奖励"
+        with patch("src.training_flow._read", side_effect=fake_read), patch(
+                "src.training_flow._balance", return_value=240):
+            self.assertEqual(recognize(frame, object(), hit, target="实战锻炼").page,
+                             "unknown")
+
+    def test_weekly_payout_uses_the_same_measured_scores_but_keeps_x2_rejection_strict(self):
+        frame = self._frame(fill=220)
+        scores = {
+            "training_payout": (.931, (544, 291)),
+            "training_confirm": (.942, (1132, 762)),
+            "training_confirm_text": (.671, (770, 373)),
+            "training_x1": (.823, (805, 478)),
+            # A stray x2 scoring .823 must stay below the strict .85 rejection cutoff.
+            "training_x2": (.823, (842, 612)),
+            "training_selected": (.963, (1314, 476)),
+        }
+        thresholds = {}
+
+        def hit(name, left, top, right, bottom, threshold=.90):
+            thresholds[name] = threshold
+            if name not in scores:
+                return None
+            score, point = scores[name]
+            return point if score >= threshold else None
+
+        lines = {"text": " 新 · x60获取奖励 "}
+
+        def fake_read(task, frame, region):
+            if region == (761, 451, 941, 508):
+                return [self._word(lines["text"], 851, 479)]
+            return []
+
+        with patch("src.training_flow._read", side_effect=fake_read), patch(
+                "src.training_flow._balance", return_value=240):
+            view = recognize(frame, object(), hit, target="永恒与瞬息")
+        self.assertEqual(view, Scene("weekly_single", (1132, 762), 240))
+        self.assertEqual(thresholds["training_confirm_text"], .55)
+        self.assertEqual(thresholds["training_x1"], .72)
+        self.assertEqual(thresholds["training_x2"], .85)
+
+        lines["text"] = "新x30获取奖励"
+        with patch("src.training_flow._read", side_effect=fake_read), patch(
+                "src.training_flow._balance", return_value=240):
+            self.assertEqual(recognize(frame, object(), hit, target="永恒与瞬息").page,
+                             "unknown")
+
     def test_weekly_party_page_is_recognized_only_outside_a_prompt(self):
         frame = self._frame()
         with patch("src.training_flow._weekly_party", return_value=(1715, 988)), \

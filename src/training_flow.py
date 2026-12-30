@@ -138,6 +138,14 @@ _CATALOG_GO_SCORE = .80
 # have to pass, so .85 keeps a wide margin without accepting a wrong tab.
 _NAV_TAB_SCORE = .85
 # Camera deltas live in camera_control and are re-exported above for callers
+# Reward-multiplier dialog: confirm copy scored .671, x1 .823 and x2 .791 on
+# real frames.  Selection markers, dot counts, balance and brightness remain
+# strict; the weekly dialog keeps the stricter x2 rejection cutoff because it
+# must never show a second multiplier row.
+_PAYOUT_CONFIRM_TEXT_SCORE = .55
+_PAYOUT_X1_SCORE = .72
+_PAYOUT_X2_SCORE = .70
+_WEEKLY_PAYOUT_X2_REJECT_SCORE = .85
 # and tests that calibrate the training reward search.
 _TURNS = {"reward_" + name: name
           for name in ("left", "right", "left_small", "right_small")}
@@ -360,6 +368,21 @@ def _read(task, frame, region):
             (y + (box.y + box.height / 2) / 3) / 1080,
         ))
     return words
+
+
+def _payout_line_matches(words, expected):
+    """Match one OCR payout row after removing noise around the reward text.
+
+    Live OCR occasionally prefixes the first row with a stray 「新」 and may
+    include whitespace or punctuation.  Only a single row is accepted, and the
+    expected reward phrase must still appear verbatim inside the normalised
+    row so a wrong multiplier or wrong reward text remains unknown.
+    """
+    if len(words) != 1:
+        return False
+    text = unicodedata.normalize("NFKC", str(words[0].text or "")).casefold()
+    text = re.sub(r"[\s·•:：,，.。!！?？]", "", text).removeprefix("新")
+    return expected in text
 
 
 def _energy(words):
@@ -1185,12 +1208,15 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
         if weekly:
             # 重案回顾领奖弹窗只有 x1 的单倍选项「消耗x60获取奖励」，没有 x2；
             # 出现双倍选项或文字不符时必须当作未知页面，绝不照着普通页点击。
-            if not (confirm and mark("confirm_text", 513, 337, 1039, 415)
-                    and mark("x1", 673, 439, 963, 521, .85)
-                    and not mark("x2", 669, 567, 1004, 669, .85)):
+            if not (confirm
+                    and mark("confirm_text", 513, 337, 1039, 415,
+                             _PAYOUT_CONFIRM_TEXT_SCORE)
+                    and mark("x1", 673, 439, 963, 521, _PAYOUT_X1_SCORE)
+                    and not mark("x2", 669, 567, 1004, 669,
+                                 _WEEKLY_PAYOUT_X2_REJECT_SCORE)):
                 return unknown
-            texts = tuple(word.text.lower() for word in _read(task, frame, (761, 451, 941, 508)))
-            if texts != ("x60获取奖励",):
+            if not _payout_line_matches(
+                    _read(task, frame, (761, 451, 941, 508)), "x60获取奖励"):
                 return unknown
             energy = _balance(task, frame, 1742)
             if (energy is None or frame[746:780, 1028:1070, :3].mean() < 165
@@ -1198,13 +1224,16 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
                     or (frame[472:483, 1309:1320, :3].min(axis=2) > 93).sum() < 45):
                 return unknown
             return Scene("weekly_single", confirm, energy)
-        if not (confirm and mark("confirm_text", 513, 337, 1039, 415)
-                and mark("x1", 673, 439, 963, 521, .85)
-                and mark("x2", 669, 567, 1004, 669, .85)):
+        if not (confirm
+                and mark("confirm_text", 513, 337, 1039, 415,
+                         _PAYOUT_CONFIRM_TEXT_SCORE)
+                and mark("x1", 673, 439, 963, 521, _PAYOUT_X1_SCORE)
+                and mark("x2", 669, 567, 1004, 669, _PAYOUT_X2_SCORE)):
             return unknown
-        texts = [tuple(word.text.lower() for word in _read(task, frame, roi))
-                 for roi in ((761, 451, 941, 508), (763, 585, 1013, 640))]
-        if texts != [("x30获取奖励",), ("x60获取2倍奖励",)]:
+        if not (_payout_line_matches(
+                    _read(task, frame, (761, 451, 941, 508)), "x30获取奖励")
+                and _payout_line_matches(
+                    _read(task, frame, (763, 585, 1013, 640)), "x60获取2倍奖励")):
             return unknown
         energy = _balance(task, frame, 1742)
         if energy is None or frame[746:780, 1028:1070, :3].mean() < 165:
