@@ -144,7 +144,7 @@ class KeybindingsPage(CustomTab):
             for choice in keybindings.KEY_CHOICES:
                 combo.addItem(key_label(choice), choice)
             combo.setToolTip(_tr(
-                f"当前动作：{action.zh}", f"Action: {action.en}",
+                f"当前动作：{action.zh}", f"Action: {action.en}", f"當前動作：{action.zh}",
             ))
             line.addWidget(combo, 0, Qt.AlignmentFlag.AlignVCenter)
             rows.addWidget(row)
@@ -229,11 +229,11 @@ class KeybindingsPage(CustomTab):
         try:
             saved = self.store.save(self._collect())
         except keybindings.KeybindingError as error:
-            self._set_status(_tr(f"无法保存：{error}", f"Could not save: {error}"))
+            self._set_status(_tr(f"无法保存：{error}", f"Could not save: {error}", f"無法保存：{error}"))
             return
         except OSError as error:
             self._set_status(_tr(
-                f"无法写入键位文件：{error}", f"Could not write the key bindings file: {error}",
+                f"无法写入键位文件：{error}", f"Could not write the key bindings file: {error}", f"無法寫入鍵位文件：{error}",
             ))
             return
         keybindings.set_active_bindings(saved)

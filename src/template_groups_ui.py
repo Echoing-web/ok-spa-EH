@@ -36,10 +36,11 @@ from src.ui_patch_guard import (
     guard_ui_patch,
 )
 from src.ui_text import uses_simplified_chinese as _uses_simplified_chinese
+from src.ui_text import uses_traditional_chinese as _uses_traditional_chinese
 
 # ok-script's bundled Qt translations only cover its own sources, so the strings
-# added by this module need their own catalog.  Simplified Chinese is the
-# project's primary UI language; every other language falls back to the source
+# added by this module need their own catalog.  Simplified and Traditional
+# Chinese are covered here; every other language falls back to the source
 # English text.
 _ZH_CN = {
     "Template group name": "分组名称",
@@ -83,6 +84,47 @@ _ZH_CN = {
     "Image name cannot be empty.": "图片名称不能为空。",
 }
 
+_ZH_TW = {
+    'Template group name': '分組名稱',
+    'For example: 16:9 combat': '例如：16:9 戰鬥',
+    'Move to group': '移動到分組',
+    'Choose where the selected template should appear.': '選擇所選模板要顯示在哪個分組中。',
+    'Move': '移動',
+    'Ungrouped': '未分組',
+    'Group': '分組',
+    'Filter templates by group': '按分組篩選模板',
+    'New Group': '新建分組',
+    'Rename': '重命名',
+    'Delete Group': '刪除分組',
+    'Assign Selected': '移動所選',
+    'Move the selected template to a group': '將所選模板移動到分組',
+    'Manage groups': '管理分組',
+    'Clear filters': '清除篩選',
+    'No matching templates': '沒有匹配的模板',
+    'Try a different search, or clear the filters.': '請嘗試其他搜索條件，或清除篩選。',
+    'No ungrouped templates': '沒有未分組的模板',
+    'All templates are already in a group. Clear the filter to see them all.': '所有模板都已歸入分組，清除篩選即可查看全部。',
+    'Choose another group, or clear the filter to see all templates.': '請選擇其他分組，或清除篩選查看全部模板。',
+    'All groups': '全部分組',
+    'No templates in this group': '該分組暫無模板',
+    'No templates yet': '暫無模板',
+    'Create': '創建',
+    "A group named '{}' already exists.": '名爲“{}”的分組已存在。',
+    'Group created: {}': '已創建分組：{}',
+    'Rename Group': '重命名分組',
+    'Delete': '刪除',
+    "Delete the group '{}'? Its templates stay in the library as ungrouped.": '刪除分組“{}”？其中的模板會保留在模板庫中，並變爲未分組。',
+    'Moved to {}': '已移動到“{}”',
+    'Group update failed: {}': '分組更新失敗：{}',
+    'Group name must be text.': '分組名稱必須是文本。',
+    'Group name cannot be empty.': '分組名稱不能爲空。',
+    'Group name cannot exceed {} characters.': '分組名稱不能超過 {} 個字符。',
+    'Group name cannot contain control characters.': '分組名稱不能包含控制字符。',
+    'Unknown group: {}': '未知分組：{}',
+    'Group already exists: {}': '分組已存在：{}',
+    'Image name cannot be empty.': '圖片名稱不能爲空。',
+}
+
 _GROUP_ERROR_TEMPLATES = {
     "name_not_text": "Group name must be text.",
     "empty_name": "Group name cannot be empty.",
@@ -100,12 +142,16 @@ _UNGROUPED_FILTER = "\x00ungrouped"
 
 
 class _GroupUiTranslator(QTranslator):
-    """Translate this module's Qt strings when the UI is Simplified Chinese."""
+    """Translate this module's Qt strings for Simplified/Traditional Chinese."""
 
     def translate(self, context, sourceText, disambiguation=None, n=-1):
-        if context not in _GROUP_UI_CONTEXTS or not _uses_simplified_chinese(cfg.language.value):
+        if context not in _GROUP_UI_CONTEXTS:
             return None
-        return _ZH_CN.get(sourceText)
+        if _uses_simplified_chinese(cfg.language.value):
+            return _ZH_CN.get(sourceText)
+        if _uses_traditional_chinese(cfg.language.value):
+            return _ZH_TW.get(sourceText, _ZH_CN.get(sourceText))
+        return None
 
     def isEmpty(self) -> bool:
         return False
