@@ -3,6 +3,10 @@ main = "workshop_worker/src/index.js"
 compatibility_date = "2026-11-01"
 workers_dev = true
 
+routes = [
+  { pattern = "workshop.ok-spa.bond", custom_domain = true }
+]
+
 [observability]
 enabled = true
 

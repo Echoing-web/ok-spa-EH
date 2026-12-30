@@ -9,17 +9,19 @@ audio, uploads data, sends input, or changes any task decision.
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget,
+    QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from ok.ui.qt.kit import Button, Card, Label
+from ok.ui.qt.kit import Button, Card, Label, Switch, theme
 from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src.sound_controller import SoundController, game_window_state
+from src.ui_page_parts import PageHeader
 from src.ui_text import tr as _tr
 
 
@@ -41,6 +43,7 @@ class SoundPage(CustomTab):
         self.window_probe = window_probe if window_probe is not None else game_window_state
         self._closed = False
         self._last_status = ""
+        theme.changed.connect(self._render_status)
         self._build_ui()
         self._load_settings()
         self._timer = QTimer(self)
@@ -73,23 +76,33 @@ class SoundPage(CustomTab):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
 
-        root.addWidget(Label(_tr("游戏声音", "Game Audio"), "title", self.content))
-        intro = Label(
+        root.addWidget(PageHeader(
+            _tr("游戏声音", "Game Audio"),
             _tr(
                 "两个开关都默认关闭，只影响本机，不发送任何按键或游戏输入。",
                 "Both switches default off, stay local, and never send keys or game input.",
             ),
-            "secondary", self.content, word_wrap=True,
-        )
-        intro.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        root.addWidget(intro)
+            self.content,
+        ))
 
         mute_card = Card(self.content)
         mute_card.setObjectName("soundMuteCard")
         mute_layout = QVBoxLayout(mute_card)
-        mute_layout.setContentsMargins(20, 16, 20, 16)
-        mute_layout.setSpacing(8)
-        mute_layout.addWidget(Label(_tr("后台静音", "Background mute"), "body", mute_card))
+        mute_layout.setContentsMargins(16, 12, 16, 14)
+        mute_layout.setSpacing(6)
+        mute_head = QHBoxLayout()
+        mute_head.setContentsMargins(0, 0, 0, 0)
+        mute_head.setSpacing(12)
+        mute_head.addWidget(Label(_tr("后台静音", "Background mute"), "subtitle", mute_card))
+        mute_head.addStretch(1)
+        self.mute_checkbox = Switch(False, mute_card)
+        self.mute_checkbox.setObjectName("soundBackgroundMute")
+        self.mute_checkbox.setAccessibleName(_tr(
+            "切到其他窗口时静音游戏", "Mute the game while another window is active",
+        ))
+        self.mute_checkbox.toggled.connect(self._on_mute_toggled)
+        mute_head.addWidget(self.mute_checkbox, 0, Qt.AlignmentFlag.AlignVCenter)
+        mute_layout.addLayout(mute_head)
         mute_help = Label(
             _tr(
                 "切到其他窗口时，自动静音游戏进程的声音；切回游戏、关闭本开关或退出助手时恢复原有声音状态。"
@@ -103,21 +116,34 @@ class SoundPage(CustomTab):
         )
         mute_help.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         mute_layout.addWidget(mute_help)
-        self.mute_checkbox = QCheckBox(
-            _tr("切到其他窗口时静音游戏", "Mute the game while another window is active"),
-            mute_card,
-        )
-        self.mute_checkbox.setObjectName("soundBackgroundMute")
-        self.mute_checkbox.toggled.connect(self._on_mute_toggled)
-        mute_layout.addWidget(self.mute_checkbox)
         root.addWidget(mute_card)
 
         observe_card = Card(self.content)
         observe_card.setObjectName("soundObserveCard")
         observe_layout = QVBoxLayout(observe_card)
-        observe_layout.setContentsMargins(20, 16, 20, 16)
-        observe_layout.setSpacing(8)
-        observe_layout.addWidget(Label(_tr("声音与战斗提示（仅观察）", "Sound and combat prompts (observation only)"), "body", observe_card))
+        observe_layout.setContentsMargins(16, 12, 16, 14)
+        observe_layout.setSpacing(6)
+        observe_head = QHBoxLayout()
+        observe_head.setContentsMargins(0, 0, 0, 0)
+        observe_head.setSpacing(12)
+        observe_head.addWidget(Label(
+            _tr(
+                "声音与战斗提示（仅观察）",
+                "Sound and combat prompts (observation only)",
+            ),
+            "subtitle", observe_card,
+        ))
+        observe_head.addStretch(1)
+        self.observe_checkbox = Switch(False, observe_card)
+        self.observe_checkbox.setObjectName("soundObservePrompts")
+        self.observe_checkbox.setAccessibleName(_tr(
+            "观察化解和闪避提示", "Observe resolve and dodge prompts",
+        ))
+        self.observe_checkbox.toggled.connect(self._on_observe_toggled)
+        observe_head.addWidget(
+            self.observe_checkbox, 0, Qt.AlignmentFlag.AlignVCenter
+        )
+        observe_layout.addLayout(observe_head)
         observe_help = Label(
             _tr(
                 "关闭后台静音后，可观察游戏进程的声音，并把画面明确出现的化解、闪避提示与声音峰值对齐统计。"
@@ -138,28 +164,32 @@ class SoundPage(CustomTab):
         )
         observe_help.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         observe_layout.addWidget(observe_help)
-        observe_row = QHBoxLayout()
-        observe_row.setSpacing(10)
-        self.observe_checkbox = QCheckBox(
-            _tr("观察化解和闪避提示", "Observe resolve and dodge prompts"),
-            observe_card,
-        )
-        self.observe_checkbox.setObjectName("soundObservePrompts")
-        self.observe_checkbox.toggled.connect(self._on_observe_toggled)
-        observe_row.addWidget(self.observe_checkbox)
-        observe_row.addStretch(1)
+        observe_layout.addSpacing(4)
+        stats_head = QHBoxLayout()
+        stats_head.setContentsMargins(0, 0, 0, 0)
+        stats_head.setSpacing(8)
+        stats_head.addWidget(Label(
+            _tr("状态与统计", "Status and statistics"), "section", observe_card,
+        ))
+        stats_head.addStretch(1)
         self.clear_button = Button(
-            _tr("清空声音样本", "Clear sound samples"),
+            _tr("清空声音样本", "Clear sound samples"), icon="trash",
             variant="subtle", size="small", parent=observe_card,
         )
         self.clear_button.setObjectName("soundClearSamples")
         self.clear_button.clicked.connect(self._on_clear_samples)
-        observe_row.addWidget(self.clear_button)
-        observe_layout.addLayout(observe_row)
-        self.status_label = Label("", "secondary", observe_card, word_wrap=True)
+        stats_head.addWidget(self.clear_button)
+        observe_layout.addLayout(stats_head)
+        self.status_panel = Card(observe_card, look="inset")
+        self.status_panel.setObjectName("soundStatusPanel")
+        status_layout = QVBoxLayout(self.status_panel)
+        status_layout.setContentsMargins(12, 10, 12, 10)
+        self.status_label = Label("", "secondary", self.status_panel, word_wrap=True)
         self.status_label.setObjectName("soundStatus")
+        self.status_label.setTextFormat(Qt.TextFormat.RichText)
         self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        observe_layout.addWidget(self.status_label)
+        status_layout.addWidget(self.status_label)
+        observe_layout.addWidget(self.status_panel)
         root.addWidget(observe_card)
         root.addStretch(1)
 
@@ -204,9 +234,35 @@ class SoundPage(CustomTab):
         except Exception as exc:
             status = _tr("声音控制不可用：", "Sound controls unavailable: ") + type(exc).__name__
         self._last_status = status
-        self.status_label.setText(status)
+        self._render_status()
         self._sync_checks()
         return status
+
+    def _render_status(self) -> None:
+        text = self._last_status or ""
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if not lines:
+            self.status_label.setText("")
+            return
+        secondary = theme.color("text_secondary").name()
+        primary = theme.color("text").name()
+        warning = theme.color("warning").name()
+        success = theme.color("success").name()
+        blocks = []
+        for index, line in enumerate(lines):
+            escaped = html.escape(line)
+            if index == 0 and "观察" in line:
+                style = f"color:{primary}; font-weight:600;"
+            elif line.startswith(("状态：", "状态:")):
+                style = f"color:{primary}; font-weight:600;"
+            elif line.startswith(("样本不足", "尚未达标", "当前采样率")):
+                style = f"color:{warning}; font-weight:600;"
+            elif line.startswith("验证达标"):
+                style = f"color:{success}; font-weight:600;"
+            else:
+                style = f"color:{secondary};"
+            blocks.append(f"<div style='{style}'>{escaped}</div>")
+        self.status_label.setText("".join(blocks))
 
     def _sync_checks(self) -> None:
         for widget, value in (

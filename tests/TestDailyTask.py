@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from tests.TestDaily import *  # noqa: F401,F403
 
 from src.daily_plan import (
@@ -241,6 +243,7 @@ class TestBlockedExternalQueueReportIntegration(unittest.TestCase):
         task = AutoDailyTask(Mock(), None)
         task._enabled = True
         task.config = dict(task.default_config)
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
         task.config.update({
             QUEUE_VERSION_KEY: QUEUE_VERSION,
             QUEUE_KEY: rows,

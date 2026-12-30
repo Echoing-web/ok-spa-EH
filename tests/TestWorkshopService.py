@@ -8,6 +8,7 @@ configuration is touched.  Qt UI tests live in ``TestWorkshopCommunityPage``.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import sqlite3
@@ -30,6 +31,7 @@ from src.workshop_client import (
     ConflictError,
     ForbiddenError,
     HttpResponse,
+    IntegrityError,
     NotFoundError,
     ProtocolError,
     RateLimitError,
@@ -776,6 +778,52 @@ class WorkshopClientCommunityUnitTest(unittest.TestCase):
             client = Client(origin, transport=transport, app_version=APP)
             with self.assertRaises(ProtocolError):
                 client.login("alice", "password123", remember=False)
+
+    def test_cover_download_validation(self):
+        from src.workshop_client import parse_work
+        from src.workshop_mock import work_row
+
+        origin = "https://workshop.example.test"
+        work = parse_work(work_row(1, "helper", "1.0.0", plugin_archive("helper"), cover=True))
+        transport = _MemoryTransport([(200, PNG)])
+        client = Client(origin, transport=transport, app_version=APP)
+        self.assertEqual(PNG, client.cover(work))
+        self.assertTrue(transport.calls[0]["url"].endswith(f"/api/v1/cover/{work.revision}"))
+        self.assertNotIn("Authorization", transport.calls[0]["headers"])
+
+        no_cover = parse_work(work_row(1, "helper", "1.0.0", plugin_archive("helper"), cover=False))
+        with self.assertRaises(UnavailableError):
+            client.cover(no_cover)
+        for bad in (b"", b"not-an-image", b"<html>"):
+            transport = _MemoryTransport([(200, bad)])
+            client = Client(origin, transport=transport, app_version=APP)
+            with self.assertRaises(IntegrityError):
+                client.cover(work)
+
+    def test_pairing_login_flow(self):
+        origin = "https://workshop.example.test"
+        cred = tempfile.mkdtemp()
+        transport = _MemoryTransport([(200, {"pending": True})])
+        client = Client(origin, transport=transport, app_version=APP, credentials_dir=cred)
+        secret, code, url = client.pairing()
+        self.assertRegex(secret, r"^[0-9a-f]{64}$")
+        challenge = hashlib.sha256(secret.encode("ascii")).hexdigest()
+        self.assertEqual(code, challenge[:8].upper())
+        self.assertEqual(url, origin + "/#pair=" + challenge)
+        self.assertIsNone(client.poll_pairing(secret))
+        self.assertEqual(transport.calls[0]["url"], origin + "/api/v1/auth/poll")
+        self.assertEqual(transport.calls[0]["json"], {"secret": secret})
+        self.assertNotIn("Authorization", transport.calls[0]["headers"])
+
+        token = "b" * 64
+        client.transport = _MemoryTransport([(200, {"token": token, "user": {"login": "ghuser"}})])
+        self.assertEqual(client.poll_pairing(secret), {"login": "ghuser", "token": token})
+        self.assertTrue(client.is_authenticated)
+        with self.assertRaises(ValidationError):
+            client.poll_pairing("bad")
+        with self.assertRaises(ProtocolError):
+            Client(origin, transport=_MemoryTransport([(200, {"token": "short", "user": {}})]),
+                   app_version=APP, credentials_dir=cred).poll_pairing(secret)
 
     def test_meta_and_client_input_validation_without_network(self):
         origin = "https://workshop.example.test"

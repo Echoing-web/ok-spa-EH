@@ -240,13 +240,19 @@ class _Window:
 
 
 class _Task(ForegroundGuard):
-    def __init__(self, window=None, interaction=None):
+    def __init__(self, window=None, interaction=None, sleep=None):
         self.hwnd = window or _Window()
         self.executor = SimpleNamespace(paused=False, interaction=interaction)
         self.stopped = False
+        self._sleep = sleep or (lambda _seconds: None)
+        self.sleeps = []
 
     def exit_is_set(self):
         return self.stopped
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self._sleep(seconds)
 
 
 class TestForegroundGuardWiring(unittest.TestCase):
@@ -254,10 +260,52 @@ class TestForegroundGuardWiring(unittest.TestCase):
         task = _Task()
         with patch("src.input_guard.held_user_controls", return_value=()):
             self.assertTrue(task._input_guard_check().ok)
+        with patch("src.input_guard.held_user_controls", side_effect=[("Alt",), ("Alt",), ()]):
+            decision = task._input_guard_check()
+        self.assertTrue(decision.ok)
+        self.assertEqual(len(task.sleeps), 2)
+
+    def test_wait_for_user_release_stops_when_task_is_stopped(self):
+        task = _Task()
+        task._sleep = lambda _seconds: setattr(task, "stopped", True)
         with patch("src.input_guard.held_user_controls", return_value=("Alt",)):
             decision = task._input_guard_check()
         self.assertFalse(decision.ok)
+        self.assertEqual(decision.code, "stopped")
+        self.assertEqual(len(task.sleeps), 1)
+
+    def test_wait_for_user_release_returns_when_foreground_is_lost(self):
+        task = _Task()
+        task._sleep = lambda _seconds: setattr(task.executor, "paused", True)
+        with patch("src.input_guard.held_user_controls", return_value=("Alt",)):
+            decision = task._input_guard_check()
+        self.assertFalse(decision.ok)
+        self.assertEqual(decision.code, "not_foreground")
+
+    def test_wait_for_user_release_does_not_wait_on_unknown_probe(self):
+        task = _Task()
+        with patch("src.input_guard.held_user_controls", return_value=("unknown",)):
+            decision = task._input_guard_check()
+        self.assertFalse(decision.ok)
         self.assertEqual(decision.code, "user_busy")
+        self.assertEqual(task.sleeps, [])
+
+    def test_wait_for_user_release_can_be_disabled(self):
+        task = _Task()
+        with patch("src.input_guard.held_user_controls", return_value=("Alt",)):
+            decision = task._input_guard_check(wait=False)
+        self.assertFalse(decision.ok)
+        self.assertEqual(decision.code, "user_busy")
+        self.assertEqual(task.sleeps, [])
+
+    def test_wait_for_user_release_times_out_with_user_busy(self):
+        task = _Task()
+        with patch("src.input_guard.held_user_controls", return_value=("Alt",)), \
+                patch("src.tasks.foreground.time.monotonic", side_effect=[0.0, 0.1, 20.0]):
+            decision = task._input_guard_check()
+        self.assertFalse(decision.ok)
+        self.assertEqual(decision.code, "user_busy")
+        self.assertEqual(len(task.sleeps), 2)
 
     def test_failed_probe_or_missing_window_handling(self):
         task = _Task()
@@ -295,8 +343,9 @@ class TestForegroundGuardWiring(unittest.TestCase):
 
     def test_post_message_still_respects_user_input_when_game_is_foreground(self):
         task = _Task(_Window(foreground=True), interaction=PostMessageInteraction())
-        with patch("src.input_guard.held_user_controls", return_value=("Alt",)):
-            self.assertEqual(task._input_guard_check().code, "user_busy")
+        with patch("src.input_guard.held_user_controls", side_effect=[("Alt",), ()]):
+            self.assertTrue(task._input_guard_check().ok)
+        self.assertEqual(len(task.sleeps), 1)
 
     def test_send_lock_click_posts_move_and_middle_button_hold(self):
         interaction = PostMessageInteraction()

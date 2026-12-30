@@ -13,12 +13,12 @@ import logging
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFormLayout, QHBoxLayout,
-    QHeaderView, QLineEdit, QSizePolicy, QSpinBox, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QFormLayout, QHBoxLayout,
+    QHeaderView, QLineEdit, QSizePolicy, QSpinBox, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
-from ok.ui.qt.kit import Button, Card, Label
+from ok.ui.qt.kit import Button, Card, Label, Switch, Table
 from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src import accounts
@@ -32,6 +32,7 @@ from src.game_server import (
     format_clock_minutes, format_timezone_offset, format_weekdays_list,
     parse_weekdays_list,
 )
+from src.ui_page_parts import EmptyState, NoteCallout, PageHeader, SectionHeader
 from src.ui_text import tr as _tr
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,38 @@ class AccountsPage(CustomTab):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
 
-        intro = Label(
+        header = PageHeader(
+            _tr("多账号", "Accounts"),
+            _tr(
+                "通过游戏已保存的登录列表识别并切换账号；本功能默认关闭。",
+                "Identify and switch accounts through the game's saved-login list; "
+                "off by default.",
+            ),
+            self.content,
+        )
+        header.title_label.setObjectName("accountsTitle")
+        enable_box_widget = QWidget(header)
+        enable_box_widget.setObjectName("accountsEnableRow")
+        enable_box_layout = QHBoxLayout(enable_box_widget)
+        enable_box_layout.setContentsMargins(0, 0, 0, 0)
+        enable_box_layout.setSpacing(10)
+        enable_box_layout.addWidget(Label(
+            _tr("启用多账号轮换", "Enable account rotation"), "strong",
+            enable_box_widget,
+        ))
+        self.enable_box = Switch(False, enable_box_widget)
+        self.enable_box.setObjectName("accountsEnabled")
+        self.enable_box.setAccessibleName(_tr("启用多账号轮换", "Enable account rotation"))
+        self.enable_box.setToolTip(_tr(
+            "关闭时只管理账号列表，不会自动切换。",
+            "When off, the account list is managed without switching accounts.",
+        ))
+        self.enable_box.toggled.connect(self._on_enabled)
+        enable_box_layout.addWidget(self.enable_box)
+        header.add_action(enable_box_widget)
+        root.addWidget(header)
+
+        intro = NoteCallout(
             _tr(
                 "只通过游戏内已保存的登录列表切换账号：按手机号前 3 位与后 4 位识别，"
                 "进入大世界后核对 UID 再加载该账号的方案。"
@@ -115,37 +147,64 @@ class AccountsPage(CustomTab):
                 "manual login. Multi-account automation may conflict with the game's terms or "
                 "risk controls, so confirm that it is acceptable for you before enabling it.",
             ),
-            "secondary", self.content, word_wrap=True,
+            self.content, icon_name="alert", tone="warning",
         )
         intro.setObjectName("accountsIntro")
-        intro.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         root.addWidget(intro)
 
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
-        self.enable_box = QCheckBox(_tr("启用多账号轮换", "Enable account rotation"), self.content)
-        self.enable_box.setObjectName("accountsEnabled")
-        self.enable_box.toggled.connect(self._on_enabled)
-        bar.addWidget(self.enable_box)
-        bar.addStretch(1)
+        self.card = Card(self.content)
+        self.card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(16, 12, 16, 14)
+        card_layout.setSpacing(10)
+        self.list_header = SectionHeader(
+            _tr("账号列表", "Accounts"), self.card,
+        )
+        card_layout.addWidget(self.list_header)
         self.add_button = Button(
-            _tr("添加", "Add"), variant="subtle", size="small", parent=self.content,
+            _tr("添加", "Add"), icon="plus", variant="subtle", size="small",
+            parent=self.card,
         )
         self.add_button.setObjectName("accountsAdd")
         self.add_button.clicked.connect(self._on_add)
         self.edit_button = Button(
-            _tr("编辑", "Edit"), variant="subtle", size="small", parent=self.content,
+            _tr("编辑", "Edit"), icon="pen", variant="subtle", size="small",
+            parent=self.card,
         )
         self.edit_button.setObjectName("accountsEdit")
         self.edit_button.clicked.connect(self._on_edit)
         self.remove_button = Button(
-            _tr("删除", "Remove"), variant="subtle", size="small", parent=self.content,
+            _tr("删除", "Remove"), icon="trash", variant="subtle", size="small",
+            parent=self.card,
         )
         self.remove_button.setObjectName("accountsRemove")
         self.remove_button.clicked.connect(self._on_remove)
         for button in (self.add_button, self.edit_button, self.remove_button):
-            bar.addWidget(button)
-        root.addLayout(bar)
+            self.list_header.add_action(button)
+
+        self.table = Table(0, len(_COLUMNS), self.card)
+        self.table.setObjectName("accountsTable")
+        self.table.setHorizontalHeaderLabels([_tr(zh, en) for _, zh, en in _COLUMNS])
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header_view = self.table.horizontalHeader()
+        header_view.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        card_layout.addWidget(self.table, 1)
+        self.empty_label = EmptyState(
+            "users",
+            _tr("还没有账号", "No accounts yet"),
+            _tr(
+                "点击「添加」填写名称与手机号前后几位，再点击「保存」写入。",
+                "Click Add to enter a name and the phone digits, then Save.",
+            ),
+            self.card,
+        )
+        self.empty_label.setObjectName("accountsEmpty")
+        card_layout.addWidget(self.empty_label, 1)
+        root.addWidget(self.card, 1)
 
         settings_row = QHBoxLayout()
         settings_row.setSpacing(12)
@@ -153,36 +212,22 @@ class AccountsPage(CustomTab):
         self._build_server_card(settings_row)
         self._build_schedule_card(settings_row)
 
-        self.card = Card(self.content)
-        self.card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(16, 12, 16, 12)
-        self.table = QTableWidget(0, len(_COLUMNS), self.card)
-        self.table.setObjectName("accountsTable")
-        self.table.setHorizontalHeaderLabels([_tr(zh, en) for _, zh, en in _COLUMNS])
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        card_layout.addWidget(self.table)
-        root.addWidget(self.card, 1)
-
         order_bar = QHBoxLayout()
-        order_bar.setSpacing(8)
+        order_bar.setSpacing(6)
         self.up_button = Button(
-            _tr("上移", "Move up"), variant="subtle", size="small", parent=self.content,
+            _tr("上移", "Move up"), icon="chevron-up", variant="subtle", size="small",
+            parent=self.content,
         )
         self.up_button.setObjectName("accountsUp")
         self.up_button.clicked.connect(lambda: self._move(-1))
         self.down_button = Button(
-            _tr("下移", "Move down"), variant="subtle", size="small", parent=self.content,
+            _tr("下移", "Move down"), icon="chevron-down", variant="subtle", size="small",
+            parent=self.content,
         )
         self.down_button.setObjectName("accountsDown")
         self.down_button.clicked.connect(lambda: self._move(1))
         self.save_button = Button(
-            _tr("保存", "Save"), variant="primary", parent=self.content,
+            _tr("保存", "Save"), icon="check", variant="primary", parent=self.content,
         )
         self.save_button.setObjectName("accountsSave")
         self.save_button.clicked.connect(self._on_save)
@@ -200,11 +245,14 @@ class AccountsPage(CustomTab):
         self.server_card = Card(self.content)
         self.server_card.setObjectName("accountsServerCard")
         layout = QVBoxLayout(self.server_card)
-        layout.setContentsMargins(12, 8, 12, 8)
-        title = Label(_tr("区服与刷新", "Server and reset"), "secondary", self.server_card)
-        layout.addWidget(title)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(8)
+        layout.addWidget(Label(
+            _tr("区服与刷新", "Server and reset"), "subtitle", self.server_card,
+        ))
         form = QFormLayout()
-        form.setSpacing(6)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(6)
         self.channel_combo = QComboBox(self.server_card)
         self.channel_combo.setObjectName("accountsChannel")
         for channel in CHANNEL_CHOICES:
@@ -232,17 +280,21 @@ class AccountsPage(CustomTab):
             self.weekly_weekday_combo.addItem(_tr(zh, en), value)
         form.addRow(_tr("每周刷新日", "Weekly reset day"), self.weekly_weekday_combo)
         layout.addLayout(form)
+        layout.addStretch(1)
         row.addWidget(self.server_card, 1)
 
     def _build_schedule_card(self, row: QHBoxLayout) -> None:
         self.schedule_card = Card(self.content)
         self.schedule_card.setObjectName("accountsScheduleCard")
         layout = QVBoxLayout(self.schedule_card)
-        layout.setContentsMargins(12, 8, 12, 8)
-        title = Label(_tr("定时轮换", "Timed rotation"), "secondary", self.schedule_card)
-        layout.addWidget(title)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(8)
+        layout.addWidget(Label(
+            _tr("定时轮换", "Timed rotation"), "subtitle", self.schedule_card,
+        ))
         form = QFormLayout()
-        form.setSpacing(6)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(6)
         self.schedule_mode_combo = QComboBox(self.schedule_card)
         self.schedule_mode_combo.setObjectName("accountsScheduleMode")
         for mode in SCHEDULE_MODES:
@@ -269,6 +321,7 @@ class AccountsPage(CustomTab):
         )
         form.addRow(hint)
         layout.addLayout(form)
+        layout.addStretch(1)
         row.addWidget(self.schedule_card, 1)
 
     # -- state ---------------------------------------------------------------
@@ -333,6 +386,13 @@ class AccountsPage(CustomTab):
         self.weekdays_edit.setText(format_weekdays_list(schedule.weekdays))
 
     def _fill_table(self) -> None:
+        has_entries = bool(self._entries)
+        self.table.setVisible(has_entries)
+        self.empty_label.setVisible(not has_entries)
+        self.list_header.set_count(
+            _tr(f"{len(self._entries)} 个账号", f"{len(self._entries)} account(s)")
+            if has_entries else ""
+        )
         self.table.setRowCount(len(self._entries))
         for row, entry in enumerate(self._entries):
             values = (

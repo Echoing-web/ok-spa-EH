@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from ok.core.translation import get_translations
 from ok.task.exceptions import TaskDisabledException
 from src import config as app_config
@@ -76,6 +78,7 @@ class TestAutoDailyTask(unittest.TestCase):
         task = AutoDailyTask(Mock(), None)
         task._enabled = True  # executor enables a task before run()
         task.config = dict(task.default_config)
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
         task.info_set = Mock()
         task.log_info = Mock()
         task.log_warning = Mock()

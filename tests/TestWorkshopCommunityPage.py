@@ -16,9 +16,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = r"""
 import base64, json, os, sys, tempfile
 from pathlib import Path
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog
 from ok.ui.qt.common.config import Language, cfg
 from src.axis import model as axis_model
+from src import workshop_page as wp
 from src.workshop_client import Client
 from src.workshop_install import WorkshopInstaller
 from src.workshop_mock import plugin_archive
@@ -152,9 +153,60 @@ try:
         mine = client.my_works()
         assert any(item.id.startswith("axis-") and item.status == "pending" for item in mine), mine
         assert len(client.listing()[0]) == 1
+
+        # Personal views reuse the same list: favorites, subscriptions, submissions.
+        page.view_box.setCurrentIndex(page.view_box.findData("favorites"))
+        assert page.wait_idle(15)
+        assert page.list_widget.count() == 1, page.list_widget.count()
+        first_card = page.list_widget.itemWidget(page.list_widget.item(0))
+        assert first_card.title_label.full_text() == "Helper One"
+        assert page.list_widget.item(0).text() == "", "item text must not overprint WorkCard"
+        assert "已加载 1 件作品" in page.status_label.text(), page.status_label.text()
+        page.view_box.setCurrentIndex(page.view_box.findData("subscriptions"))
+        assert page.wait_idle(15)
+        assert page.list_widget.count() == 1, page.list_widget.count()
+        page.view_box.setCurrentIndex(page.view_box.findData("mine"))
+        assert page.wait_idle(15)
+        cards = [page.list_widget.itemWidget(page.list_widget.item(i))
+                 for i in range(page.list_widget.count())]
+        assert any("Helper One" in card.title_label.full_text() for card in cards), cards
+        assert any(card.title_label.full_text() == "社区轴" and "axis" in card.meta_label.full_text()
+                   and card.action_button.text() == "审核中" for card in cards), [
+                       (card.title_label.full_text(), card.meta_label.full_text(), card.action_button.text())
+                       for card in cards]
+        page.view_box.setCurrentIndex(page.view_box.findData("all"))
+        assert page.wait_idle(15)
+        assert page.list_widget.count() == 1, page.list_widget.count()
+        assert "已加载 1 件公开作品" in page.status_label.text(), page.status_label.text()
         assert page.submit_path({"kind": "plugin", "schema": 1, "title": "x"},
                                 str(works / "missing.zip")) is False
         assert "无法读取投稿文件" in page.status_label.text(), page.status_label.text()
+
+        # --- Axis share flow from the Axis page opens a prefilled dialog --
+        shared = {}
+        original_exec = _SubmitDialog.exec
+
+        def fake_exec(dialog):
+            shared["dialog"] = dialog
+            shared["category"] = dialog.category_edit.text()
+            shared["title_default"] = dialog.title_edit.text()
+            dialog.title_edit.setText("分享轴")
+            dialog.description_edit.setPlainText("从打轴页分享")
+            return QDialog.DialogCode.Accepted
+
+        _SubmitDialog.exec = fake_exec
+        try:
+            assert page.share_axis_text(
+                "名称: 分享轴\n队伍: 灰姑娘\n[循环]\n灰姑娘 技能, 普攻 2秒\n", name="社区轴",
+            ) is True
+        finally:
+            _SubmitDialog.exec = original_exec
+        assert shared.get("category") == "战斗轴", shared
+        assert shared.get("title_default") == "社区轴", shared
+        assert page.wait_idle(20)
+        assert "已提交" in page.status_label.text(), page.status_label.text()
+        mine = client.my_works()
+        assert any(item.name == "分享轴" and item.kind == "axis" for item in mine), mine
 
         # The metadata dialog produces strict metadata and parses both comma forms.
         dialog = _SubmitDialog(page, str(axis_path))
@@ -172,6 +224,42 @@ try:
         assert page.wait_idle(15)
         assert "未登录" in page.account_label.text(), page.account_label.text()
         assert client.token == ""
+
+        # --- browser pairing login (GitHub flow) ---------------------------
+        original_support = page.controller.supports_pairing
+        original_pairing = page.controller.pairing
+        original_poll = page.controller.poll_pairing
+        original_open = wp.QDesktopServices.openUrl
+        page.controller.supports_pairing = lambda: True
+        page.controller.pairing = lambda: (
+            "a" * 64, "ABCDEF12", "https://workshop.example.test/#pair=" + "b" * 64,
+        )
+        page.controller.poll_pairing = lambda secret: (
+            client.login("alice", "password123", remember=False),
+            {"login": "alice", "token": client.token},
+        )[1]
+        wp.QDesktopServices.openUrl = staticmethod(lambda url: True)
+        try:
+            page._update_account_view()
+            assert page.login_button.text() == "使用 GitHub 登录", page.login_button.text()
+            page.login_button.click()
+            assert "配对码 ABCDEF12" in page.status_label.text(), page.status_label.text()
+            assert page.login_button.isEnabled() is False
+            page._poll_pairing()
+            assert page.wait_idle(15)
+            assert "已登录工坊账号：@alice" in page.account_label.text(), page.account_label.text()
+            assert page.wait_idle(15)
+            assert page.login_button.isEnabled() is True
+        finally:
+            page.controller.supports_pairing = original_support
+            page.controller.pairing = original_pairing
+            page.controller.poll_pairing = original_poll
+            wp.QDesktopServices.openUrl = original_open
+            page.controller.login = ""
+            client.token = ""
+            page._update_account_view()
+            page._update_buttons()
+        assert "未登录" in page.account_label.text(), page.account_label.text()
 
         srv.stop()
         page.logout_button.click()

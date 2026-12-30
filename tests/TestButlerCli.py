@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from src import butler_cli as cli
 from src import daily_queue
 from src import schedule_snapshots as snapshots
@@ -378,6 +380,9 @@ class MainFlowTests(unittest.TestCase):
         task = AutoDailyTask(Mock(exclusive_owner=None), None)
         task.after_init()
         task.enable()
+        # Headless CLI tests mock the runner below; give the real task a normal
+        # 16:9 frame so its queue preflight reaches the mocked plan step.
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
         task.log_info = task.log_warning = Mock()
         task._reports_dir = lambda: self.folder / "reports"
         task._run_plan_group = Mock(return_value=ModuleResult(

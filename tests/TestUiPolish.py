@@ -208,8 +208,8 @@ class TestUiPolishWidgets(unittest.TestCase):
             assert settings_page.ConfigSection is first[2]
             assert settings_page.SettingsPage is polish._settings_page_class()[0]
             assert config_editors.LineEditEditor is polish._credential_editor_classes()[0]
-            assert tasks_page.ROW_HEIGHT == 68
-            assert tasks_page.TRIGGER_LIST_MAX_HEIGHT == 4 * 68
+            assert tasks_page.ROW_HEIGHT == 72
+            assert tasks_page.TRIGGER_LIST_MAX_HEIGHT == 4 * 72
             from src.task_icons import task_icon
 
             settings = settings_page.SettingsPage()
@@ -324,15 +324,15 @@ class TestUiPolishWidgets(unittest.TestCase):
             row = tasks_page.TaskRow(task, False)
             assert type(row) is first[0]
             assert row.metaObject().className() == 'TaskRow'
-            assert row.height() == 68
-            assert row.tile.width() == row.tile.height() == 40
+            assert row.height() == 72
+            assert row.tile.width() == row.tile.height() == 44
             assert row.tile._source is None and row.tile._symbol == 'DE'
             assert not row.description_label.isHidden(), (
                 'task introductions stay visible beneath the task name'
             )
             # The manual row shows its labels inline with no native hover tips,
             # including after its native resize pass fills elided labels.
-            row.resize(600, 68)
+            row.resize(600, 72)
             row.show()
             app.processEvents()
             assert row.description_label.toolTip() == ''
@@ -359,7 +359,7 @@ class TestUiPolishWidgets(unittest.TestCase):
             assert detail.tabs.current_key() == 'settings'
             assert detail.reset_button.isHidden()
             assert not detail.task_icon_tile.isHidden()
-            assert detail.task_icon_tile.width() == 50
+            assert detail.task_icon_tile.width() == 56
             assert detail.task_icon_tile._symbol == 'DE', 'custom tasks keep the initial fallback'
             assert detail.task_icon_tile.toolTip() == '', 'manual header icons have no hover tip'
             assert detail.task_icon_tile.accessibleName() == '任务状态：已停用'
@@ -369,7 +369,7 @@ class TestUiPolishWidgets(unittest.TestCase):
             assert detail.task_icon_tile._tone == 'coffee'
             assert detail.task_icon_tile._source is not None and detail.task_icon_tile._symbol == ''
             painted = detail.task_icon_tile.grab().toImage()
-            assert painted.width() == painted.height() == 50
+            assert painted.width() == painted.height() == 56
             assert any(
                 painted.pixelColor(x, y).alpha() > 0
                 for x in range(painted.width()) for y in range(painted.height())
@@ -399,7 +399,7 @@ class TestUiPolishWidgets(unittest.TestCase):
             assert row.tile._visual_state == 'running'
             assert row.tile.toolTip() == '', 'manual task state changes must not add a hover tip'
             assert row.tile.accessibleName() == '任务状态：运行中'
-            row.resize(320, 68)
+            row.resize(320, 72)
             app.processEvents()
             assert row.name_label.toolTip() == '' and row.description_label.toolTip() == ''
             assert row.tile.toolTip() == ''

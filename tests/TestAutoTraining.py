@@ -38,7 +38,7 @@ from src.training_options import (CHOOSE, FOLLOW_GOAL, GOAL_CHOOSE, GOAL_MATERIA
                                   TRAINING_DUNGEON_CATEGORY, dungeons_in)
 from src.training_budget import TrainingBudget, TrainingBudgetError, TrainingCharge
 from src.training_flow import (EXERCISE, Scene, TrainingExhausted, TrainingSkip,
-                               TrainingTargetUnavailable, _GoalWord,
+                               TrainingTargetUnavailable, _APPROACH_STEPS, _GoalWord,
                                _REWARD_ALIGN_PX,
                                _REWARD_PROMPT_WAIT, _REWARD_SEARCH_TURNS,
                                _REWARD_TURN_LIMIT, _TURN_STEPS, _Word,
@@ -1770,7 +1770,12 @@ class TestTrainingFlowExit(unittest.TestCase):
         self.assertEqual(session.keys, [])
         self.assertEqual(session.clicks, [])
 
-    def test_forward_left_crest_after_scan_still_steers_toward_it(self):
+    def test_forward_left_crest_after_scan_keeps_sweeping_right(self):
+        # Regression for the 07:13 video: the reward marker's on-screen
+        # indicator shifts between ~399 and ~379 as the camera turns.  A
+        # forward-looking crest on the left must not steer the rightward
+        # search back to the left; keep sweeping right until the confirmed
+        # marker appears on the right or in the centre band.
         flow, session, _ = self.make_flow([])
         state = {"stage": "reward_scan", "turns": []}
 
@@ -1779,7 +1784,12 @@ class TestTrainingFlowExit(unittest.TestCase):
 
         def turn(command):
             state["turns"].append(command)
-            state["stage"] = "reward_left" if command == "right" else "reward_prompt"
+            if len(state["turns"]) == 1:
+                state["stage"] = "reward_left"
+            elif len(state["turns"]) == 2:
+                state["stage"] = "reward_right_small"
+            else:
+                state["stage"] = "reward_prompt"
 
         flow.sample = sample
         flow._turn = turn
@@ -1789,7 +1799,124 @@ class TestTrainingFlowExit(unittest.TestCase):
         )
 
         self.assertEqual(result.page, "reward_prompt")
-        self.assertEqual(state["turns"], ["right", "left"])
+        self.assertEqual(state["turns"], ["right", "right", "right_small"])
+        self.assertEqual(session.keys, [])
+        self.assertEqual(session.clicks, [])
+
+    def test_reward_left_forward_crest_during_right_sweep_does_not_reverse(self):
+        # Regression for the logged 07:13 loop: right sweep saw a forward
+        # left marker at -554, the marker then vanished on the next camera
+        # step, and the old recovery turned back left.  Keep turning right
+        # through the vanished frame until the real right-side marker is
+        # found, then fine-tune and walk to the prompt.
+        flow, session, _ = self.make_flow([])
+        state = {"stage": "scan_start", "turns": []}
+        infos = []
+        flow.task = SimpleNamespace(
+            info_set=lambda title, message: infos.append((title, message))
+        )
+
+        def sample(reward=False, in_run=False):
+            if state["stage"] == "left":
+                return Scene("reward_left", reward_dx=-554, reward_side=False)
+            if state["stage"] == "lost":
+                return Scene("reward_scan", reward_crest=True)
+            if state["stage"] == "right":
+                return Scene("reward_right", reward_dx=572)
+            if state["stage"] == "right_small":
+                return Scene("reward_right_small", reward_dx=67)
+            if state["stage"] == "walk":
+                return Scene("reward_walk", reward_dx=0)
+            if state["stage"] == "prompt":
+                return Scene("reward_prompt")
+            return Scene("reward_scan")
+
+        def turn(command):
+            state["turns"].append(command)
+            if state["stage"] == "scan_start":
+                state["stage"] = "left"
+            elif state["stage"] == "left":
+                state["stage"] = "lost"
+            elif state["stage"] == "lost":
+                state["stage"] = "right"
+            elif state["stage"] == "right":
+                state["stage"] = "right_small"
+            elif state["stage"] == "right_small":
+                state["stage"] = "walk"
+
+        def walk(key, seconds):
+            state["stage"] = "prompt"
+
+        flow.sample = sample
+        flow._turn = turn
+        flow._hold_key = walk
+        result = flow._approach(
+            Scene("reward_scan"), "reward_walk", "reward_prompt", reward=True,
+        )
+
+        self.assertEqual(result.page, "reward_prompt")
+        self.assertEqual(state["turns"],
+                         ["right", "right", "right", "right",
+                          "right_small"])
+        self.assertFalse(any(command.startswith("left") for command in state["turns"]))
+        self.assertFalse(any("先反向回正" in message for _, message in infos))
+        self.assertEqual(session.keys, [])
+        self.assertEqual(session.clicks, [])
+
+    def test_reward_left_turn_then_lost_marker_commits_to_right_sweep(self):
+        # Regression for the 07:13 video loop: steering left at -554 then
+        # losing the marker must not bounce back to another left turn when the
+        # left marker reappears during the right sweep.
+        flow, session, _ = self.make_flow([])
+        state = {"stage": "left", "turns": []}
+        flow.task = SimpleNamespace(
+            info_set=lambda title, message: None
+        )
+
+        def sample(reward=False, in_run=False):
+            if state["stage"] == "left":
+                return Scene("reward_left", reward_dx=-554, reward_side=False)
+            if state["stage"] == "lost":
+                return Scene("reward_scan", reward_crest=True)
+            if state["stage"] == "right_small":
+                return Scene("reward_right_small", reward_dx=67)
+            if state["stage"] == "walk":
+                return Scene("reward_walk", reward_dx=0)
+            if state["stage"] == "prompt":
+                return Scene("reward_prompt")
+            return Scene("reward_right", reward_dx=572)
+
+        def turn(command):
+            state["turns"].append(command)
+            if state["stage"] == "left":
+                state["stage"] = "lost"
+            elif state["stage"] == "lost":
+                state["stage"] = "left_again"
+            elif state["stage"] == "left_again":
+                state["stage"] = "right"
+            elif state["stage"] == "right":
+                state["stage"] = "right_small"
+            elif state["stage"] == "right_small":
+                state["stage"] = "walk"
+
+        def walk(key, seconds):
+            state["stage"] = "prompt"
+
+        flow.sample = lambda reward=False, in_run=False: (
+            Scene("reward_left", reward_dx=-554, reward_side=False)
+            if state["stage"] == "left_again" else sample(reward, in_run)
+        )
+        flow._turn = turn
+        flow._hold_key = walk
+        result = flow._approach(
+            Scene("reward_left", reward_dx=-554, reward_side=False),
+            "reward_walk", "reward_prompt", reward=True,
+        )
+
+        self.assertEqual(result.page, "reward_prompt")
+        self.assertEqual(state["turns"],
+                         ["left", "right", "right", "right",
+                          "right_small"])
         self.assertEqual(session.keys, [])
         self.assertEqual(session.clicks, [])
 
@@ -2035,6 +2162,52 @@ class TestTrainingFlowExit(unittest.TestCase):
         )
         self.assertEqual(session.keys, [])
         self.assertEqual(session.clicks, [])
+
+    def test_world_after_fast_travel_walks_forward_until_gate_is_visible(self):
+        flow, session, _ = self.make_flow([
+            Scene("world"), Scene("world"), Scene("world"),
+            Scene("world"), Scene("world"), Scene("world"), Scene("gate_walk")])
+        pressed = []
+        notes = []
+        flow._hold_key = lambda key, seconds: pressed.append((key, seconds))
+        flow._report_navigation = notes.append
+        result = flow._advance_to_entrance(Scene("world"))
+        self.assertEqual(result.page, "gate_walk")
+        self.assertEqual(pressed, [("w", .12), ("w", .12)])
+        self.assertTrue(any("向前移动" in note for note in notes))
+        self.assertEqual(session.keys, [])
+
+    def test_world_after_fast_travel_stops_after_bounded_forward_steps(self):
+        flow, session, _ = self.make_flow([Scene("world")])
+        pressed = []
+        flow._hold_key = lambda key, seconds: pressed.append((key, seconds))
+        flow._report_navigation = lambda note: None
+        with self.assertRaises(RuntimeError) as caught:
+            flow._advance_to_entrance(Scene("world"))
+        self.assertIn("未见历练入口", str(caught.exception))
+        self.assertEqual(len(pressed), _APPROACH_STEPS)
+        self.assertEqual(session.keys, [])
+
+    def test_fast_travel_world_hud_walks_to_entrance_instead_of_waiting(self):
+        flow, session, _ = self.make_flow([])
+        list_view = Scene("list", (671, 838), energy=240)
+        travel = Scene("travel", (1600, 980))
+        world = Scene("world")
+        gate = Scene("gate_walk")
+        flow.send = Mock()
+        flow.wait = Mock(side_effect=[travel, world])
+        flow._advance_to_entrance = Mock(return_value=gate)
+        flow._approach = Mock(return_value=Scene("battle"))
+        flow._reach_claim_after_battle = Mock(return_value=(Scene("single"), 240))
+        claim, baseline = flow.enter_and_reach_claim(list_view, limit=60, baseline=240)
+        self.assertEqual(claim.page, "single")
+        self.assertEqual(baseline, 240)
+        flow._advance_to_entrance.assert_called_once_with(world)
+        flow._approach.assert_called_once_with(gate, "gate_walk", "open_prompt")
+        self.assertEqual([call.args[0] for call in flow.wait.call_args_list], [
+            {"travel", "open_prompt", "difficulty", "enter"},
+            {"gate_walk", "open_prompt", "difficulty", "enter", "world"},
+        ])
 
     def test_reward_turn_steps_are_doubled(self):
         self.assertEqual(_TURN_STEPS, {
@@ -2679,9 +2852,13 @@ class _ForegroundTrainingTask:
         self.stopped = False
         self.moves = []
         self.clicks = []
+        self.sleeps = []
 
     def exit_is_set(self):
         return self.stopped
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
 
     def move(self, x, y):
         self.moves.append((x, y))
@@ -2784,15 +2961,20 @@ class TestTrainingForegroundClick(unittest.TestCase):
         self.assertEqual(interaction.events, [])
         self.assertEqual(task.clicks, [])
 
-    def test_user_input_prevents_focus_change_and_click(self):
+    def test_user_input_delays_focus_change_and_click_until_release(self):
         task, interaction, window, capture, gui, held = self.make_click(
-            foreground=False, held=("鼠标左键",))
-        with self.assertRaisesRegex(ForegroundClickError, "用户正在使用输入"):
-            self.click(task, gui, held)
+            foreground=False)
+        held.side_effect = [("鼠标左键",), (), (), ()]
+        self.click(task, gui, held)
 
-        self.assertEqual(window.bring_calls, 0)
-        self.assertEqual(interaction.events, [])
-        self.assertEqual(task.clicks, [])
+        self.assertEqual(task.sleeps, [0.1])
+        self.assertEqual(window.bring_calls, 1)
+        self.assertEqual(interaction.events, [
+            ("move", 1352, 916),
+            ("click", 1352, 916, "left", CLICK_HOLD_SECONDS),
+        ])
+        self.assertEqual(task.clicks, [
+            (352, 716, CLICK_HOLD_SECONDS, CLICK_AFTER_SLEEP)])
 
     def test_stopped_task_is_not_clicked(self):
         task, interaction, window, capture, gui, held = self.make_click(stopped=True)
@@ -2846,14 +3028,16 @@ class TestTrainingForegroundClick(unittest.TestCase):
         self.assertEqual([event[0] for event in interaction.events], ["move"])
         self.assertEqual(task.clicks, [])
 
-    def test_user_input_during_hover_is_not_clicked(self):
+    def test_user_input_during_hover_waits_for_release_then_clicks(self):
         task, interaction, window, capture, gui, _ = self.make_click()
-        held = Mock(side_effect=[(), (), ("鼠标左键",)])
-        with self.assertRaisesRegex(ForegroundClickError, "用户正在使用输入"):
-            self.click(task, gui, held)
+        held = Mock(side_effect=[
+            (), (), ("鼠标左键",), ("鼠标左键",), (), ()])
+        self.click(task, gui, held)
 
-        self.assertEqual([event[0] for event in interaction.events], ["move"])
-        self.assertEqual(task.clicks, [])
+        self.assertEqual(task.sleeps, [0.1])
+        self.assertEqual([event[0] for event in interaction.events], ["move", "click"])
+        self.assertEqual(task.clicks, [
+            (352, 716, CLICK_HOLD_SECONDS, CLICK_AFTER_SLEEP)])
 
     def test_target_covered_during_hover_is_not_clicked(self):
         task, interaction, window, capture, gui, held = self.make_click()
@@ -2895,11 +3079,17 @@ class TestTrainingForegroundClick(unittest.TestCase):
 
     def test_cursor_sync_background_click_still_checks_stop_input_and_window(self):
         task, interaction, window, capture, gui, held = self.make_click(
-            backend="cursor_sync", foreground=False, held=("鼠标左键",))
-        with self.assertRaisesRegex(ForegroundClickError, "用户正在使用输入"):
-            self.click(task, gui, held)
-        self.assertEqual(interaction.events, [])
-        self.assertEqual(task.clicks, [])
+            backend="cursor_sync", foreground=False)
+        held.side_effect = [
+            ("鼠标左键",), ("鼠标左键",), (), (), ()]
+        self.click(task, gui, held)
+        self.assertEqual(task.sleeps, [0.1])
+        self.assertEqual(interaction.events, [
+            ("move", 352, 716),
+            ("click", 352, 716, "left", CLICK_HOLD_SECONDS),
+        ])
+        self.assertEqual(task.clicks, [
+            (352, 716, CLICK_HOLD_SECONDS, CLICK_AFTER_SLEEP)])
 
         task, interaction, window, capture, gui, held = self.make_click(
             backend="cursor_sync", foreground=False, stopped=True)
@@ -2940,6 +3130,7 @@ class TestAutoTrainingIntegration(unittest.TestCase):
         task = AutoDailyTask(Mock(), None)
         task._enabled = True  # executor enables a task before run()
         task.config = dict(task.default_config)
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
         task.config.update({"Run Auto Training": True, "Read Only (No Claim)": False,
                             "Claim Daily Rewards": False, "Claim Monthly Card": False,
                             "Allow Task Spending": True})

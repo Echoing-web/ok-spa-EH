@@ -189,9 +189,12 @@ class HelpCue(QWidget):
 class HoverTipPopup(QWidget):
     """Frameless tooltip card with a heading, secondary copy, and overflow scroll.
 
-    It opens above its trigger and centers horizontally on it. The card
-    itself is the whole surface: there is no pointer or triangle to misalign
-    with the question mark.
+    It opens beside its trigger, vertically centered on the trigger's row so
+    the card never sits on top of another setting's control. It prefers the
+    left side so the option control on the right stays visible and clickable,
+    and flips to the right near the left edge. The card itself is the whole
+    surface: there is no pointer or triangle to misalign with the question
+    mark.
     """
 
     MAX_WIDTH = 384
@@ -221,6 +224,7 @@ class HoverTipPopup(QWidget):
         self._body = QRectF()
         self._bubble = QRectF()
         self._placed_above = False
+        self._placed_side = "right"
         self._scroll = 0.0
         self._max_scroll = 0.0
         self._drag_offset: float | None = None
@@ -250,9 +254,15 @@ class HoverTipPopup(QWidget):
         return font
 
     @classmethod
-    def _paragraphs(cls, text: str) -> list[str]:
+    def _paragraphs(cls, text: str) -> list[list[str]]:
         blocks = re.split(r"\n\s*\n", text.strip())
-        return [re.sub(r"\s*\n\s*", " ", block.strip()) for block in blocks if block.strip()]
+        paragraphs: list[list[str]] = []
+        for block in blocks:
+            lines = [line.strip() for line in block.strip().splitlines()]
+            lines = [line for line in lines if line]
+            if lines:
+                paragraphs.append(lines)
+        return paragraphs
 
     def _preferred_width(self, text: str) -> int:
         if QtGui.mightBeRichText(text):
@@ -263,10 +273,12 @@ class HoverTipPopup(QWidget):
             return math.ceil(max(0.0, document.idealWidth()))
         paragraphs = self._paragraphs(text)
         widest = 0.0
-        for index, paragraph in enumerate(paragraphs):
+        for index, lines in enumerate(paragraphs):
             heading = index == 0 and len(paragraphs) > 1
             font = self._font(self.TITLE_PX, bold=heading) if heading else self._font(self.BODY_PX)
-            widest = max(widest, QFontMetricsF(font).horizontalAdvance(paragraph))
+            metrics = QFontMetricsF(font)
+            for line in lines:
+                widest = max(widest, metrics.horizontalAdvance(line))
         return math.ceil(widest)
 
     def _build_document(self, text: str, width: int) -> QTextDocument:
@@ -285,16 +297,9 @@ class HoverTipPopup(QWidget):
         secondary = QColor(theme.color("text_secondary"))
         paragraphs = self._paragraphs(text)
         cursor = QTextCursor(document)
-        for index, paragraph in enumerate(paragraphs):
+        first_block = True
+        for index, lines in enumerate(paragraphs):
             heading = index == 0 and len(paragraphs) > 1
-            if index:
-                block_format = QTextBlockFormat()
-                block_format.setTopMargin(self.PARAGRAPH_GAP)
-                block_format.setLineHeight(
-                    160,
-                    QTextBlockFormat.LineHeightTypes.ProportionalHeight.value,
-                )
-                cursor.insertBlock(block_format)
             char_format = QTextCharFormat()
             if heading:
                 char_format.setFont(self._font(self.TITLE_PX, bold=True))
@@ -302,7 +307,21 @@ class HoverTipPopup(QWidget):
             else:
                 char_format.setFont(self._font(self.BODY_PX))
                 char_format.setForeground(secondary)
-            cursor.insertText(paragraph, char_format)
+            for line_index, line in enumerate(lines):
+                if not first_block:
+                    block_format = QTextBlockFormat()
+                    # Blank-line-separated paragraphs keep the larger gap;
+                    # single newlines inside a paragraph stay tight lines
+                    # (for example an option-by-option list in one card).
+                    if line_index == 0:
+                        block_format.setTopMargin(self.PARAGRAPH_GAP)
+                    block_format.setLineHeight(
+                        160,
+                        QTextBlockFormat.LineHeightTypes.ProportionalHeight.value,
+                    )
+                    cursor.insertBlock(block_format)
+                cursor.insertText(line, char_format)
+                first_block = False
         # Paragraph formats apply to existing blocks; configure them after the
         # text exists so the first block and inserted blocks share line metrics.
         block = document.begin()
@@ -457,49 +476,62 @@ class HoverTipPopup(QWidget):
         content_width = max(min_content, min(max_content, desired))
         document = self._build_document(text, content_width)
         doc_height = max(1.0, float(document.size().height()))
-        needed_bubble_h = doc_height + 2 * self.PAD_Y
+        bubble_w = content_width + 2 * self.PAD_X
+        screen_left = available.left() + self.SCREEN_MARGIN
+        screen_right = available.right() + 1.0 - self.SCREEN_MARGIN
+        screen_top = available.top() + self.SCREEN_MARGIN
+        screen_bottom = available.bottom() + 1.0 - self.SCREEN_MARGIN
 
-        above_capacity = (
-            anchor_rect.top()
-            - self.TIP_OFFSET
-            - (available.top() + self.SCREEN_MARGIN)
-        )
-        below_capacity = (
-            available.bottom() + 1.0
-            - self.SCREEN_MARGIN
-            - (anchor_rect.bottom() + self.TIP_OFFSET)
-        )
-        # Open above the question mark. Flip
-        # below only when there is not enough room above, then cap the card to
-        # whichever side has more space (its long copy scrolls inside).
-        if needed_bubble_h <= above_capacity:
-            place_above = True
-        elif needed_bubble_h <= below_capacity:
+        # Open beside the question mark, vertically centered on the same row,
+        # so the card never covers another option's control above or below.
+        # Prefer the left side: the row's label and sidebar sit there while
+        # the control (the option the card explains) stays visible and usable
+        # to the right. Flip right near the left edge; fall back to above or
+        # below only when neither side has room.
+        left_space = (anchor_rect.left() - self.TIP_OFFSET) - screen_left
+        right_space = screen_right - (anchor_rect.right() + self.TIP_OFFSET)
+        if left_space >= bubble_w:
+            side = "left"
+        elif right_space >= bubble_w:
+            side = "right"
+        else:
+            side = ""
+
+        if side:
+            max_bubble_h = max(40.0, min(float(self.MAX_HEIGHT), screen_bottom - screen_top))
+            body_height = min(doc_height, max(1.0, max_bubble_h - 2 * self.PAD_Y))
+            bubble_h = body_height + 2 * self.PAD_Y
+            if side == "right":
+                bubble_left = round(anchor_rect.right() + self.TIP_OFFSET)
+            else:
+                bubble_left = round(anchor_rect.left() - self.TIP_OFFSET - bubble_w)
+            ideal_top = anchor_rect.center().y() - bubble_h / 2.0
+            bubble_global_top = max(screen_top, min(screen_bottom - bubble_h, ideal_top))
             place_above = False
         else:
-            place_above = above_capacity >= below_capacity
-        capacity = above_capacity if place_above else below_capacity
-        max_bubble_h = max(40.0, min(float(self.MAX_HEIGHT), capacity))
-        body_height = min(doc_height, max(1.0, max_bubble_h - 2 * self.PAD_Y))
-        bubble_w = content_width + 2 * self.PAD_X
-        bubble_h = body_height + 2 * self.PAD_Y
+            needed_bubble_h = doc_height + 2 * self.PAD_Y
+            above_capacity = anchor_rect.top() - self.TIP_OFFSET - screen_top
+            below_capacity = screen_bottom - (anchor_rect.bottom() + self.TIP_OFFSET)
+            if needed_bubble_h <= above_capacity:
+                place_above = True
+            elif needed_bubble_h <= below_capacity:
+                place_above = False
+            else:
+                place_above = above_capacity >= below_capacity
+            capacity = above_capacity if place_above else below_capacity
+            max_bubble_h = max(40.0, min(float(self.MAX_HEIGHT), capacity))
+            body_height = min(doc_height, max(1.0, max_bubble_h - 2 * self.PAD_Y))
+            bubble_h = body_height + 2 * self.PAD_Y
+            if place_above:
+                bubble_global_top = anchor_rect.top() - self.TIP_OFFSET - bubble_h
+            else:
+                bubble_global_top = anchor_rect.bottom() + self.TIP_OFFSET
+            ideal_left = anchor_rect.center().x() - bubble_w / 2.0
+            bubble_left = round(max(screen_left, min(screen_right - bubble_w, ideal_left)))
         outer_w = bubble_w + 2 * self.SHADOW_PAD
         outer_h = bubble_h + 2 * self.SHADOW_PAD
-
-        if place_above:
-            bubble_global_top = anchor_rect.top() - self.TIP_OFFSET - bubble_h
-        else:
-            bubble_global_top = anchor_rect.bottom() + self.TIP_OFFSET
         bubble_top = self.SHADOW_PAD
         outer_top = round(bubble_global_top - self.SHADOW_PAD)
-
-        # Keep the question mark as the horizontal axis of the card while
-        # preserving the vertical placement above (or below) it. Clamp only
-        # near a screen edge so the whole card remains visible.
-        ideal_left = anchor_rect.center().x() - bubble_w / 2.0
-        min_left = available.left() + self.SCREEN_MARGIN
-        max_left = available.right() + 1.0 - self.SCREEN_MARGIN - bubble_w
-        bubble_left = round(max(min_left, min(max_left, ideal_left)))
         outer_left = bubble_left - self.SHADOW_PAD
 
         bubble = QRectF(self.SHADOW_PAD, bubble_top, bubble_w, bubble_h)
@@ -514,6 +546,7 @@ class HoverTipPopup(QWidget):
         self._bubble = bubble
         self._body = body
         self._placed_above = place_above
+        self._placed_side = side
         self._scroll = 0.0
         self._max_scroll = max(0.0, math.ceil(doc_height - body_height))
         self._drag_offset = None
@@ -523,8 +556,14 @@ class HoverTipPopup(QWidget):
 
         animated = QGuiApplication.platformName() != "offscreen"
         if animated:
+            if side == "right":
+                slide_offset = QPoint(-4, 0)
+            elif side == "left":
+                slide_offset = QPoint(4, 0)
+            else:
+                slide_offset = QPoint(0, 4 if place_above else -4)
             self.setWindowOpacity(0.0)
-            self.move(self._final_pos + QPoint(0, 4 if place_above else -4))
+            self.move(self._final_pos + slide_offset)
             self.show()
             self.raise_()
             group = QParallelAnimationGroup(self)
@@ -535,7 +574,7 @@ class HoverTipPopup(QWidget):
             opacity.setEasingCurve(QEasingCurve.Type.OutCubic)
             slide = QPropertyAnimation(self, b"pos")
             slide.setDuration(130)
-            slide.setStartValue(self._final_pos + QPoint(0, 4 if place_above else -4))
+            slide.setStartValue(self._final_pos + slide_offset)
             slide.setEndValue(self._final_pos)
             slide.setEasingCurve(QEasingCurve.Type.OutCubic)
             group.addAnimation(opacity)
@@ -615,10 +654,14 @@ class HoverHelpController(QObject):
     def _start_show(self, target: QWidget, text: str, *, keyboard: bool) -> None:
         self._stop_timers()
         self._show_timer.stop()
-        if self.popup.isVisible() and text == self._active_text and (
-            self._target is target or not keyboard
-        ):
+        if self.popup.isVisible() and text == self._active_text:
             self._keyboard_visible = keyboard or self._keyboard_visible
+            if target is not self._target:
+                # Two cues with identical help copy must still move the card
+                # to the cue the pointer is actually on.
+                self._target = target
+                anchor = QRect(target.mapToGlobal(QPoint(0, 0)), target.size())
+                self.popup.show_help(text, anchor, owner=target)
             return
         self.popup.hide_popup()
         self._active_text = ""

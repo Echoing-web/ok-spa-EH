@@ -585,3 +585,93 @@ test('admin publish, reject and withdraw flows', async () => {
   const adminWorks = await jsonResponse(await call(env, 'GET', '/api/v1/admin/reports?status=all', { admin: 'admin-secret' }));
   assert.equal(adminWorks.status, 200);
 });
+
+test('website, GitHub OAuth callback and desktop pairing login', async () => {
+  const { env } = createEnv(SCHEMA, {
+    GITHUB_CLIENT_ID: 'gh-client',
+    GITHUB_CLIENT_SECRET: 'gh-secret',
+  });
+  const home = await call(env, 'GET', '/');
+  assert.equal(home.status, 200);
+  assert.match(home.headers.get('Content-Type'), /text\/html/);
+  assert.match(await home.text(), /创意工坊/);
+  assert.equal((await call(env, 'GET', '/site.js')).status, 200);
+  assert.equal((await call(env, 'GET', '/style.css')).status, 200);
+  const meta = await jsonResponse(await call(env, 'GET', '/api/v1/meta'));
+  assert.equal(meta.body.capabilities.pairing, true);
+
+  const start = await call(env, 'GET', '/api/v1/auth/github');
+  assert.equal(start.status, 302);
+  const location = start.headers.get('Location');
+  assert.match(location, /^https:\/\/github\.com\/login\/oauth\/authorize\?/);
+  const state = new URL(location).searchParams.get('state');
+  assert.match(state, /^[0-9a-f]{64}$/);
+  assert.match(start.headers.get('Set-Cookie'), new RegExp(`oksp_oauth_state=${state}`));
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('github.com/login/oauth/access_token')) {
+      return new Response(JSON.stringify({ access_token: 'gh-token' }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (String(url).includes('api.github.com/user')) {
+      return new Response(JSON.stringify({ id: 4242, login: 'octocat', name: 'Octo Cat' }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  let callback;
+  try {
+    callback = await call(env, 'GET', `/api/v1/auth/github/callback?code=abc&state=${state}`, {
+      headers: { Cookie: `oksp_oauth_state=${state}` },
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(callback.status, 302);
+  const setCookies = callback.headers.getSetCookie
+    ? callback.headers.getSetCookie()
+    : [callback.headers.get('Set-Cookie')];
+  const sessionSet = setCookies.find((value) => value && value.startsWith('oksp_session='));
+  assert.ok(sessionSet, 'session cookie set');
+  const token = /oksp_session=([0-9a-f]{64})/.exec(sessionSet)[1];
+  const me = await jsonResponse(await call(env, 'GET', '/api/v1/me', {
+    headers: { Cookie: `oksp_session=${token}` },
+  }));
+  assert.equal(me.body.user.login, 'octocat');
+  assert.equal(me.body.user.display_name, 'Octo Cat');
+
+  const secret = 'a'.repeat(64);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
+  const challengeHex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const noHeader = await call(env, 'POST', '/api/v1/auth/pair', {
+    headers: { Cookie: `oksp_session=${token}` }, body: { challenge: challengeHex },
+  });
+  assert.equal(noHeader.status, 403);
+  const pair = await call(env, 'POST', '/api/v1/auth/pair', {
+    headers: { Cookie: `oksp_session=${token}`, 'X-Workshop': '1' }, body: { challenge: challengeHex },
+  });
+  assert.equal(pair.status, 200);
+  const pending = await jsonResponse(await call(env, 'POST', '/api/v1/auth/poll', {
+    body: { secret: 'b'.repeat(64) }, ip: 'poll-1',
+  }));
+  assert.deepEqual(pending.body, { pending: true });
+  const polled = await jsonResponse(await call(env, 'POST', '/api/v1/auth/poll', {
+    body: { secret }, ip: 'poll-2',
+  }));
+  assert.equal(polled.body.user.login, 'octocat');
+  assert.match(polled.body.token, /^[0-9a-f]{64}$/);
+  const again = await jsonResponse(await call(env, 'POST', '/api/v1/auth/poll', {
+    body: { secret }, ip: 'poll-3',
+  }));
+  assert.deepEqual(again.body, { pending: true });
+
+  const plain = createEnv(SCHEMA).env;
+  const plainMeta = await jsonResponse(await call(plain, 'GET', '/api/v1/meta'));
+  assert.equal(plainMeta.body.capabilities.pairing, false);
+  const unconfigured = await call(plain, 'GET', '/api/v1/auth/github');
+  assert.equal(unconfigured.status, 302);
+  assert.match(unconfigured.headers.get('Location'), /login=unconfigured/);
+});

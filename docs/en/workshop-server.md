@@ -1,6 +1,6 @@
 # Workshop Service (self-hosted)
 
-The repository ships a small standalone workshop service (`workshop_server`) for self-hosting plugin catalogs, battle-axis data works and community features. It depends only on the Python standard library and SQLite, speaks the compatible API v1 protocol, and is **never started automatically by the client; no public service address is built in**.
+The repository ships a small standalone workshop service (`workshop_server`) for self-hosting plugin catalogs, battle-axis data works and community features. It depends only on the Python standard library and SQLite, speaks the compatible API v1 protocol, and is **never started automatically by the client**. The client uses the built-in official Cloudflare Workers service by default; point `OK_SPA_WORKSHOP_URL` at the local service to use it instead.
 
 !!! warning "Offline and loopback tests only; not verified as a public deployment"
     The server, client and page have been verified only with local loopback services, temporary SQLite databases and Qt offscreen tests. No public deployment, HTTPS reverse proxy, real-network latency, stress concurrency or complete clicking flow in a real ok-spa window has been verified. Assess security and operations yourself before exposing it publicly.

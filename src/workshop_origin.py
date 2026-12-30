@@ -1,10 +1,17 @@
-"""Shared validation helpers for explicitly configured workshop origins."""
+"""Shared validation helpers for workshop origins.
+
+The official workshop service is built in so the page works out of the box.
+Set ``OK_SPA_WORKSHOP_URL`` to another HTTPS (or loopback HTTP) origin to use a
+self-hosted service, or to ``off`` to keep the client fully offline.
+"""
 
 from __future__ import annotations
 
 import re
 from urllib.parse import urlsplit
 
+DEFAULT_ORIGIN = "https://workshop.ok-spa.bond"
+_DISABLE_VALUES = frozenset({"off", "none", "disabled", "0", "false"})
 _HTTPS_ORIGIN = re.compile(r"https://[A-Za-z0-9.-]+(?::\d{1,5})?")
 _LOOPBACK_ORIGIN = re.compile(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?")
 
@@ -36,3 +43,7 @@ def normalize_origin(origin: str) -> str:
 def is_loopback_origin(origin: str) -> bool:
     host = urlsplit(origin).hostname
     return host in {"127.0.0.1", "localhost", "::1"}
+
+
+def is_disabled_value(value: str) -> bool:
+    return isinstance(value, str) and value.strip().casefold() in _DISABLE_VALUES

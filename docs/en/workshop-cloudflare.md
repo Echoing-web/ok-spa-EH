@@ -1,16 +1,16 @@
 # Workshop Service (Cloudflare Workers)
 
-The repository includes a self-hosted Cloudflare Workers workshop service under `workshop_worker/`. It shares the same `/api/v1` protocol as the local `workshop_server`, so the desktop client only needs `OK_SPA_WORKSHOP_URL` set to the deployed HTTPS origin.
+The repository includes a self-hosted Cloudflare Workers workshop service under `workshop_worker/`, sharing the same `/api/v1` protocol as the local `workshop_server`. The desktop connects to `https://workshop.ok-spa.bond` by default; for your own deployment, set `OK_SPA_WORKSHOP_URL` to its HTTPS origin without changing desktop code. The official [workshop website](https://workshop.ok-spa.bond/) offers public browsing and desktop pairing through GitHub browser sign-in; see Verifying and enabling browser GitHub sign-in below.
 
 !!! warning "Verification scope"
-    The Worker backend, D1/R2 adapters, plugin archive and battle-axis validation have been verified with Node.js unit tests using an in-memory D1/R2 emulation, a Wrangler bundle check, and a local HTTP run against the repository's Python client. **No real Cloudflare account deployment has been verified yet.** Check actual free-tier limits, mainland-China connectivity and custom-domain behavior after deploying.
+    The official deployment runs on Cloudflare (D1 + KV) at `https://workshop.ok-spa.bond`, avoiding the shared `*.workers.dev` domain that is unreachable on some networks. The code here supports self-hosting; never paste live credentials into documentation or deployment logs. See [Workshop](workshop.md) for the verification scope. Free-tier limits, connectivity, TLS and long-term custom-domain availability still depend on your own deployment tests.
 
 ## Architecture and free tier
 
 - **Worker**: `workshop_worker/src/index.js` and sibling modules implement HTTP routing, account sessions, submission review, community actions and input validation.
 - **D1**: stores accounts, work/version metadata, votes, comments and reports; the schema is in `workshop_worker/schema.sql`.
 - **R2 / KV**: stores plugin archives, battle-axis JSON and covers as original bytes (keys `content/<revision>` and `cover/<revision>`), keeping packages up to 8 MiB out of D1. When R2 is enabled on the account it is used first; if R2 is not enabled in the Dashboard yet (API error `10042`), the deploy script automatically uses the Workers KV namespace `ok-spa-workshop-blobs` (binding `BLOB_KV`, free tier about 100k reads/day, 1,000 writes/day and 1 GB storage). After enabling R2 in the Dashboard, rerun the deploy script to switch back to R2.
-- **Secret / variables**: `ADMIN_TOKEN` is the administrator API token (`X-Admin-Token`); set `ALLOW_REGISTER` to `false` in `wrangler.toml` `[vars]` to disable self-registration.
+- **Secret / variables**: `ADMIN_TOKEN` is the administrator API token (`X-Admin-Token`); set `ALLOW_REGISTER` to `false` in `wrangler.toml` `[vars]` to disable self-registration; `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are GitHub browser OAuth credentials stored as Worker Secrets, never committed.
 - Small communities typically fit in the Cloudflare free tier: about 100k Worker requests/day, 100k D1 rows written and 5M rows read/day, and about 10 GB of R2 storage with no egress charges. Consider Workers Paid (about `$5/month`) only when quota, concurrency or CPU limits are exceeded. The default `*.workers.dev` subdomain is free; a custom domain requires owning one. See Cloudflare's current pricing documentation for authoritative limits.
 
 ## Deployment
@@ -34,7 +34,7 @@ node workshop_worker/scripts/deploy.mjs
 5. Generate or read `configs/workshop-admin-token.txt` and upload it with `wrangler secret put ADMIN_TOKEN` (the Cloudflare account email must be verified);
 6. Run `wrangler deploy` and print `https://ok-spa-workshop.<subdomain>.workers.dev`.
 
-Then point the client at the HTTPS origin:
+Then point the client at your own HTTPS origin (the built-in official origin needs no variable):
 
 ```powershell
 $env:OK_SPA_WORKSHOP_URL = "https://ok-spa-workshop.<subdomain>.workers.dev"
@@ -55,7 +55,33 @@ node workshop_worker/scripts/create-admin.mjs admin --remote --display-name Admi
 Remove-Item Env:ADMIN_PASSWORD
 ```
 
-The script hashes the password with the same PBKDF2-HMAC-SHA256 (210,000 iterations) settings as the Worker and runs `wrangler d1 execute --remote`. An existing account with that name is promoted to administrator and its password reset.
+The script hashes the password with the same PBKDF2-HMAC-SHA256 (100,000 iterations, the Workers Web Crypto cap) settings as the Worker and runs `wrangler d1 execute --remote`. An existing account with that name is promoted to administrator and its password reset.
+
+### Enabling browser GitHub sign-in
+
+The Worker serves the workshop website at `/` and supports the desktop **Sign in with GitHub** browser pairing flow: the desktop creates a random secret and opens `<origin>/#pair=<challenge>`, the website signs in with GitHub and approves the pairing, and the desktop polls `/api/v1/auth/poll` for a session token.
+
+1. Create an OAuth App under GitHub → Settings → Developer settings → OAuth Apps: set Homepage URL to `https://<workshop-domain>` and Authorization callback URL to `https://<workshop-domain>/api/v1/auth/github/callback`.
+2. Store the Worker secrets (`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`):
+
+```powershell
+npx wrangler secret put GITHUB_CLIENT_ID
+npx wrangler secret put GITHUB_CLIENT_SECRET
+```
+
+3. Existing databases need the new column and pairing table:
+
+```sql
+ALTER TABLE users ADD COLUMN github_id INTEGER;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_github ON users(github_id) WHERE github_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS pairings (
+    challenge TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires INTEGER NOT NULL
+);
+```
+
+Once configured, `/api/v1/meta` advertises `github_login: true` and `pairing: true`, and the desktop login button becomes **Sign in with GitHub**; administrators and local accounts can still use **⋯ → Sign in with password…**.
 
 New submissions enter `pending` and only become public after review:
 

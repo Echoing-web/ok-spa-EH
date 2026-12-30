@@ -232,6 +232,11 @@ class DailyRewardsRunner:
     }
     #: Bounded receipt observation for one 侦探行令 click (tests may shorten it).
     PASS_SETTLEMENT_TIMEOUT = 5.0
+    #: How long a user-held input may block synthetic input before the task
+    #: gives up.  The guard denies input only while the user is holding a
+    #: mouse button or modifier; releasing the input resumes the task.
+    USER_BUSY_TIMEOUT = 20.0
+    USER_BUSY_POLL = 0.1
 
     def __init__(self, session, reader=None, stability_timeout=7.0, poll=0.13, sections=None,
                  report_unselected=True, clock=None, ledger=None):
@@ -279,7 +284,12 @@ class DailyRewardsRunner:
             raise RewardsError("The game window is not in the foreground; stopped without input.",
                                code="foreground")
         ready = getattr(self.session, "input_ready", None)
-        if ready is not None:
+        if ready is None:
+            return
+        deadline = None
+        polls = 0
+        max_polls = max(1, int(self.USER_BUSY_TIMEOUT / self.USER_BUSY_POLL) + 1)
+        while True:
             try:
                 if owned_controls:
                     ok, code, detail = ready(owned_controls=owned_controls)
@@ -291,9 +301,33 @@ class DailyRewardsRunner:
                 raise RewardsError(
                     f"The input guard check failed ({type(exc).__name__}); no input was sent.",
                     code="input_guard")
-            if not ok:
+            if ok:
+                if polls:
+                    self._note("用户已松开输入，继续任务")
+                return
+            if code != "user_busy":
                 raise RewardsError(detail or "The input guard refused input.",
                                    code=code or "input_guard")
+            # The guard only refuses synthetic input while the user holds a
+            # mouse button or modifier.  Do not turn that transient collision
+            # into a failed task: wait for the input to be released, while
+            # still honouring stop and foreground changes.
+            now = self._clock()
+            if deadline is None:
+                deadline = now + self.USER_BUSY_TIMEOUT
+                self._note(
+                    f"用户正在操作输入，暂停发送输入并等待松手（最多 {self.USER_BUSY_TIMEOUT:g} 秒）"
+                )
+            if now >= deadline or polls >= max_polls:
+                raise RewardsError(detail or "The user is holding input; no synthetic input was sent.",
+                                   code="user_busy")
+            polls += 1
+            self.session.sleep(self.USER_BUSY_POLL)
+            if self.session.stopped():
+                raise RewardsError(STOPPED_MESSAGE, code="stopped")
+            if not self.session.foreground():
+                raise RewardsError("The game window is not in the foreground; stopped without input.",
+                                   code="foreground")
 
     def _capture(self):
         image = normalize_frame(self.session.capture())

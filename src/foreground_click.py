@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import time
 
+from ok import Logger
+
 import src.compat.ok_script.window_probe as window_probe
 from src.compat.ok_script.gesture_gate import (
     GestureTicketDenied,
@@ -47,8 +49,39 @@ from src.frame_geometry import (
 from src.input_guard import held_user_controls
 
 
+logger = Logger.get_logger(__name__)
+USER_BUSY_POLL = 0.1
+
+
 class ForegroundClickError(RuntimeError):
     """The foreground click was not sent because its safety checks failed."""
+
+
+class _UserBusy(ForegroundClickError):
+    """The user started using input before this click was dispatched."""
+
+
+def _wait_for_user_release(task, action):
+    """Wait until the user lets go, honouring task pause/stop through sleep."""
+    reported = False
+    while True:
+        if task.exit_is_set():
+            raise ForegroundClickError(f"任务已停止，未向历练界面发送{action}")
+        held = held_user_controls()
+        if not held:
+            if reported:
+                logger.info("用户已松开输入，继续历练点击")
+            return
+        if "unknown" in held:
+            raise ForegroundClickError(f"无法确认用户输入状态，未向历练界面发送{action}")
+        if not reported:
+            logger.info(f"用户正在使用输入（{', '.join(held)}），等待松手后再发送{action}")
+            reported = True
+        sleep = getattr(task, "sleep", None)
+        if callable(sleep):
+            sleep(USER_BUSY_POLL)
+        else:
+            time.sleep(USER_BUSY_POLL)
 
 
 def normalized_to_raw_point(point, raw_shape, geometry=None):
@@ -126,32 +159,50 @@ def _prepare(task, point, raw_shape, geometry=None):
 def _click_background(task, interaction, hwnd, raw_x, raw_y):
     """Cursor-sync background click: no raise, no focus/occlusion requirement."""
 
-    def refuse_if_unsafe():
-        if task.exit_is_set():
-            raise ForegroundClickError("任务已停止，未向历练界面发送后台点击")
-        held = held_user_controls()
-        if held:
-            raise ForegroundClickError(
-                "用户正在使用输入（" + ", ".join(held) + "），未向历练界面发送后台点击")
+    action = "后台点击"
+
+    def refuse_if_unsafe(wait=False):
+        while True:
+            if task.exit_is_set():
+                raise ForegroundClickError("任务已停止，未向历练界面发送后台点击")
+            held = held_user_controls()
+            if not held:
+                break
+            if "unknown" in held:
+                raise ForegroundClickError("无法确认用户输入状态，未向历练界面发送后台点击")
+            if not wait:
+                raise _UserBusy("用户正在使用输入（" + ", ".join(held) + "），未向历练界面发送后台点击")
+            _wait_for_user_release(task, action)
         if not window_probe.is_window_shown(hwnd):
             raise ForegroundClickError("游戏窗口已隐藏或最小化，未向历练界面发送后台点击")
 
     try:
-        refuse_if_unsafe()
-        # The cursor-sync backend needs the posted WM_MOUSEMOVE hover before
-        # the click; the same hover/hold/post-click waits as the foreground path.
-        task.move(raw_x, raw_y)
-        time.sleep(CLICK_HOVER_SECONDS)
-        refuse_if_unsafe()
-        task.click(
-            raw_x,
-            raw_y,
-            down_time=CLICK_HOLD_SECONDS,
-            after_sleep=CLICK_AFTER_SLEEP,
-        )
-        if getattr(interaction, "last_click_succeeded", None) is False:
-            raise ForegroundClickError(
-                "光标同步点击被放弃（用户正在操作输入或光标被移走），未确认历练界面点击")
+        for attempt in range(2):
+            try:
+                refuse_if_unsafe(wait=True)
+                # The cursor-sync backend needs the posted WM_MOUSEMOVE hover before
+                # the click; the same hover/hold/post-click waits as the foreground path.
+                task.move(raw_x, raw_y)
+                time.sleep(CLICK_HOVER_SECONDS)
+                refuse_if_unsafe(wait=True)
+                task.click(
+                    raw_x,
+                    raw_y,
+                    down_time=CLICK_HOLD_SECONDS,
+                    after_sleep=CLICK_AFTER_SLEEP,
+                )
+                if getattr(interaction, "last_click_succeeded", None) is False:
+                    if attempt == 0 and held_user_controls():
+                        _wait_for_user_release(task, action)
+                        continue
+                    raise ForegroundClickError(
+                        "光标同步点击被放弃（用户正在操作输入或光标被移走），未确认历练界面点击")
+                return
+            except _UserBusy as error:
+                if attempt == 0:
+                    _wait_for_user_release(task, action)
+                    continue
+                raise ForegroundClickError(str(error)) from error
     except ForegroundClickError:
         raise
     except Exception as error:
@@ -180,14 +231,20 @@ def click_training_point(task, point, raw_shape, geometry=None):
         _click_background(task, interaction, hwnd, raw_x, raw_y)
         return
     root = window_probe.window_root(hwnd)
+    action = "真实点击"
 
-    def refuse_if_unsafe():
-        if task.exit_is_set():
-            raise ForegroundClickError("任务已停止，未向历练界面发送前台点击")
-        held = held_user_controls()
-        if held:
-            raise ForegroundClickError(
-                "用户正在使用输入（" + ", ".join(held) + "），未向历练界面发送真实点击")
+    def refuse_if_unsafe(wait=False):
+        while True:
+            if task.exit_is_set():
+                raise ForegroundClickError("任务已停止，未向历练界面发送前台点击")
+            held = held_user_controls()
+            if not held:
+                break
+            if "unknown" in held:
+                raise ForegroundClickError("无法确认用户输入状态，未向历练界面发送真实点击")
+            if not wait:
+                raise _UserBusy("用户正在使用输入（" + ", ".join(held) + "），未向历练界面发送真实点击")
+            _wait_for_user_release(task, action)
         if not window_probe.is_window_shown(hwnd):
             raise ForegroundClickError("游戏窗口已隐藏或最小化，未向历练界面发送前台点击")
         if not window.is_foreground():
@@ -196,64 +253,83 @@ def click_training_point(task, point, raw_shape, geometry=None):
             raise ForegroundClickError("历练界面目标被其他窗口遮挡，未发送真实点击")
 
     try:
-        if task.exit_is_set():
-            raise ForegroundClickError("任务已停止，未向历练界面发送前台点击")
-        held = held_user_controls()
-        if held:
-            raise ForegroundClickError(
-                "用户正在使用输入（" + ", ".join(held) + "），未向历练界面发送真实点击")
-        if not window_probe.is_window_shown(hwnd):
-            raise ForegroundClickError("游戏窗口已隐藏或最小化，未向历练界面发送前台点击")
-        if not window.is_foreground():
-            # Public framework API: restores a minimised window and raises it.
-            if not window.bring_to_front() or not window.is_foreground():
-                raise ForegroundClickError("无法将游戏切到前台，未向历练界面发送真实点击")
-        refuse_if_unsafe()
-        # Same hover / hold / post-click waits as the reward claimer
-        # (src.click_timing) so heavy training pages do not lose the click
-        # between render frames.
-        task.move(raw_x, raw_y)
-        time.sleep(CLICK_HOVER_SECONDS)
-        refuse_if_unsafe()
-        if not mouse_suppression_enabled(task):
-            task.click(
-                raw_x,
-                raw_y,
-                down_time=CLICK_HOLD_SECONDS,
-                after_sleep=CLICK_AFTER_SLEEP,
-            )
-            return
-        guard = None
-        ticket = None
-        try:
-            # P0-1's release notification must cancel before the controller can
-            # send a press, and again before handing over its armed lease.
-            guard = ReleaseCancellation(task)
-            try:
-                ticket = issue_foreground_ticket(task, hwnd=window, point=screen)
-            except GestureTicketDenied as error:
-                raise ForegroundClickError(
-                    f"目标状态在发送前发生变化（{error.code}），未向历练界面发送真实点击"
-                ) from error
-            if not ticket.claim():
-                raise ForegroundClickError(
-                    "目标状态在发送前发生变化（ticket_not_claimed），未向历练界面发送真实点击"
+        for attempt in range(2):
+            if task.exit_is_set():
+                raise ForegroundClickError("任务已停止，未向历练界面发送前台点击")
+            _wait_for_user_release(task, action)
+            if not window_probe.is_window_shown(hwnd):
+                raise ForegroundClickError("游戏窗口已隐藏或最小化，未向历练界面发送前台点击")
+            if not window.is_foreground():
+                # Public framework API: restores a minimised window and raises it.
+                if not window.bring_to_front() or not window.is_foreground():
+                    raise ForegroundClickError("无法将游戏切到前台，未向历练界面发送真实点击")
+            refuse_if_unsafe(wait=True)
+            # Same hover / hold / post-click waits as the reward claimer
+            # (src.click_timing) so heavy training pages do not lose the click
+            # between render frames.
+            task.move(raw_x, raw_y)
+            time.sleep(CLICK_HOVER_SECONDS)
+            refuse_if_unsafe(wait=True)
+            if not mouse_suppression_enabled(task):
+                task.click(
+                    raw_x,
+                    raw_y,
+                    down_time=CLICK_HOLD_SECONDS,
+                    after_sleep=CLICK_AFTER_SLEEP,
                 )
-            click_with_mouse_suppression(
-                task,
-                ticket,
-                raw_x,
-                raw_y,
-                guard=guard,
-                before_dispatch=refuse_if_unsafe,
-                after_sleep=CLICK_AFTER_SLEEP,
-                foreground_check=lambda: window.is_foreground() is True,
-            )
-        finally:
-            if ticket is not None:
-                ticket.finish("not_attempted")
-            if guard is not None:
-                guard.close()
+                return
+            guard = None
+            ticket = None
+            retry = False
+            try:
+                # P0-1's release notification must cancel before the controller can
+                # send a press, and again before handing over its armed lease.
+                guard = ReleaseCancellation(task)
+                try:
+                    ticket = issue_foreground_ticket(task, hwnd=window, point=screen)
+                except GestureTicketDenied as error:
+                    if error.code == "user_busy" and attempt == 0:
+                        retry = True
+                    else:
+                        raise ForegroundClickError(
+                            f"目标状态在发送前发生变化（{error.code}），未向历练界面发送真实点击"
+                        ) from error
+                if not retry and not ticket.claim():
+                    if attempt == 0 and held_user_controls():
+                        retry = True
+                    else:
+                        raise ForegroundClickError(
+                            "目标状态在发送前发生变化（ticket_not_claimed），未向历练界面发送真实点击"
+                        )
+                if not retry:
+                    try:
+                        click_with_mouse_suppression(
+                            task,
+                            ticket,
+                            raw_x,
+                            raw_y,
+                            guard=guard,
+                            before_dispatch=refuse_if_unsafe,
+                            after_sleep=CLICK_AFTER_SLEEP,
+                            foreground_check=lambda: window.is_foreground() is True,
+                        )
+                    except _UserBusy:
+                        if attempt == 0:
+                            retry = True
+                        else:
+                            raise
+                    else:
+                        return
+            finally:
+                if ticket is not None:
+                    ticket.finish("not_attempted")
+                if guard is not None:
+                    guard.close()
+            if retry:
+                _wait_for_user_release(task, action)
+                continue
+    except _UserBusy as error:
+        raise ForegroundClickError(str(error)) from error
     except ForegroundClickError:
         raise
     except Exception as error:

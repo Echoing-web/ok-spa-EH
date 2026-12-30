@@ -749,6 +749,7 @@ class TestQueueJournalIntegration(unittest.TestCase):
         task = AutoDailyTask(Mock(), None)
         task._enabled = True
         task.config = dict(task.default_config)
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
         task.config.update({
             daily_queue.QUEUE_VERSION_KEY: daily_queue.QUEUE_VERSION,
             daily_queue.QUEUE_KEY: rows,
