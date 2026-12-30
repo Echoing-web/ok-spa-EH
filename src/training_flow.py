@@ -1832,12 +1832,37 @@ class TrainingFlow:
             panel_pages |= {"goal", "goal_tab"}
         self._entry_popup_clicks = 0
         self._next_entry_popup_check = 0.0
+        entry_pages = {
+            "world", "menu", "roam", "travel", "open_prompt",
+            "difficulty", "enter", "battle", "result",
+        } | panel_pages
         view = self.wait(
-            {"world", "menu", "roam", "travel", "gate_walk", "open_prompt",
-             "difficulty", "enter", "battle"} | panel_pages, 8,
+            entry_pages | {"gate_walk"}, 8,
             reason="未确认历练入口或下一页", recover_entry=True)
         for _ in range(8):
-            if view.page == "world":
+            if view.page == "result":
+                # A previous run may have finished on the result page before
+                # goto_list was entered.  Exit it through the same checked flow
+                # as the normal run loop before continuing navigation.
+                self._report_navigation("识别到历练结算页，退出后继续前往列表")
+                view = self.exit_result(view)
+            elif view.page == "gate_walk":
+                # Walking toward the training gate is a transient frame.  Do
+                # not end the task or send input; wait read-only for the scene
+                # to settle on an actionable page.
+                self._report_navigation("识别到历练门前走路过渡画面，等待页面稳定")
+                view = self.wait(entry_pages, 8,
+                                 reason="历练入口过渡动画结束后未确认可操作页面")
+            elif view.page == "open_prompt":
+                # Starting at a gate showing 「F 开启历练」 used to fall through
+                # to TrainingSkip.  Open the prompt once, then let the normal
+                # detail-page back step return to the list flow.
+                self._report_navigation("识别到历练入口交互提示，先按交互键继续")
+                self.send(view)
+                view = self.wait(
+                    {"world", "roam", "difficulty", "enter", "list", "prep"}, 5,
+                    reason="开启历练提示后未确认历练入口")
+            elif view.page == "world":
                 # F2 opens the to-do panel directly.  In the current client a
                 # training selection is already visible there, so do not go
                 # through Esc -> main menu -> to-do entry first.

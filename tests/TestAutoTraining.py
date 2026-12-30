@@ -2738,12 +2738,66 @@ class TestTrainingFlowExit(unittest.TestCase):
         self.assertEqual(caught.exception.code, "stopped")
         self.assertEqual(session.clicks, [])
 
-    def test_goto_list_never_presses_escape_at_a_training_entrance(self):
+    def test_goto_list_waits_through_gate_walk_instead_of_skipping(self):
         flow, session, _ = self.make_flow([Scene("gate_walk")])
-        with self.assertRaises(TrainingSkip):
+        with self.assertRaisesRegex(RuntimeError, "历练入口过渡动画结束后未确认可操作页面"):
             flow.goto_list()
         self.assertEqual(session.clicks, [])
         self.assertEqual(session.keys, [])
+
+    def test_goto_list_continues_after_the_gate_walk_transition_settles(self):
+        prep = Scene("prep", (352, 424), energy=90)
+        target = Scene("list", (1240, 145), energy=90)
+        flow, session, _ = self.make_flow([
+            Scene("gate_walk"), Scene("gate_walk"),
+            Scene("world"), Scene("world"),
+            prep, prep,
+            prep,
+            target, target,
+        ])
+
+        self.assertEqual(flow.goto_list(), target)
+        self.assertEqual(session.keys, ["f2"])
+        self.assertEqual(len(session.clicks), 1)
+
+    def test_goto_list_exits_an_existing_result_page_before_navigating(self):
+        result = Scene("result", (700, 980))
+        prep = Scene("prep", (352, 424), energy=90)
+        target = Scene("list", (1240, 145), energy=90)
+        flow, session, _ = self.make_flow([
+            result, result, result,
+            Scene("world"), Scene("world"),
+            prep, prep,
+            prep,
+            target, target,
+        ])
+
+        self.assertEqual(flow.goto_list(), target)
+        self.assertEqual(session.keys, ["f2"])
+        self.assertEqual(len(session.clicks), 2)
+        self.assertAlmostEqual(session.clicks[0][0], 700 * 1280 / 1920)
+        self.assertAlmostEqual(session.clicks[0][1], 980 * 720 / 1080)
+        self.assertAlmostEqual(session.clicks[1][0], 352 * 1280 / 1920)
+
+    def test_goto_list_opens_the_entry_prompt_then_backs_out_of_the_detail_page(self):
+        prompt = Scene("open_prompt")
+        difficulty = Scene("difficulty", (210, 257))
+        prep = Scene("prep", (352, 424), energy=90)
+        target = Scene("list", (1240, 145), energy=90)
+        flow, session, _ = self.make_flow([
+            prompt, prompt, prompt,
+            difficulty, difficulty,
+            Scene("world"), Scene("world"),
+            prep, prep,
+            prep,
+            target, target,
+        ])
+
+        self.assertEqual(flow.goto_list(), target)
+        self.assertEqual(session.keys,
+                         [keybindings.key_for("interact"), "esc", "f2"])
+        self.assertEqual(len(session.clicks), 1)
+        self.assertAlmostEqual(session.clicks[0][0], 352 * 1280 / 1920)
 
     def test_goto_list_opens_training_from_world_with_f2(self):
         prep = Scene("prep", (352, 424), energy=90)
