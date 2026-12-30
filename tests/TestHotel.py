@@ -1428,6 +1428,41 @@ class TestHotelVision(unittest.TestCase):
         )
         self.assertEqual(vision.door_target(view), battle.center)
 
+    def test_quick_supply_scan_skips_narrow_and_tiled_ocr(self):
+        class RecordingView(StubView):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                self.boxes = []
+
+            def locate(self, box, *, scale=None, threshold=None):
+                self.boxes.append(tuple(box))
+                return super().locate(
+                    box, scale=scale, threshold=threshold,
+                )
+
+        shop = OcrWord("补给商店", x=840, y=300, width=120, height=30)
+        view = RecordingView(locs={vision.DOOR_SEARCH: (shop,)})
+        self.assertEqual(
+            vision.door_choice_details(view, quick=True),
+            (None, shop.center, False),
+        )
+        self.assertEqual(view.boxes, [vision.DOOR_SEARCH])
+
+        # Already committed to the shop: even a frame without a readable sign
+        # must not fall back to the narrow or tiled battle-door scans.
+        empty = RecordingView()
+        self.assertEqual(
+            vision.door_choice_details(empty, supply_only=True),
+            (None, None, False),
+        )
+        self.assertEqual(empty.boxes, [vision.DOOR_SEARCH])
+        self.assertIsNone(vision.supply_walk_target(empty))
+
+        battle = OcrWord("战斗", x=900, y=300, width=80, height=30)
+        mixed = RecordingView(locs={vision.DOOR_SEARCH: (shop, battle)})
+        self.assertEqual(vision.supply_walk_target(mixed), shop.center)
+        self.assertEqual(mixed.boxes, [vision.DOOR_SEARCH])
+
     def test_supply_shop_fallback_can_be_disabled_while_approaching(self):
         shop = OcrWord("补给商店", x=840, y=300, width=120, height=30)
         battle = OcrWord("战斗", x=880, y=300, width=80, height=30)
@@ -2649,6 +2684,67 @@ class TestHotelEngine(unittest.TestCase):
             session.time - before, hotel_engine.TURN_POLL_SECONDS,
         )
 
+    def test_known_gain_blind_sweep_covers_target_pixels_in_bounded_chunks(self):
+        _session, engine = self._room_engine(lambda frame: None)
+        action = hotel_engine.HotelAction(
+            "turn", "寻找战斗门", key=hotel_engine.SEEK_TURN,
+        )
+        self.assertEqual(engine._blind_sweep_steps(action), (None,))
+
+        engine._door_gain = 0.1
+        steps = engine._blind_sweep_steps(action)
+        counts = [1800 if step is None else step for step in steps]
+        self.assertEqual(counts, [1800, 1800, 1800, 1800, 1800, 1000])
+        self.assertEqual(sum(counts), 10000)
+        self.assertTrue(all(0 < abs(count) <= 1800 for count in counts))
+
+        left = engine._blind_sweep_steps(
+            hotel_engine.HotelAction("turn", "盲扫", key="left"),
+        )
+        self.assertIsNone(left[0])
+        self.assertEqual(left[1:], (-1800, -1800, -1800, -1800, -1000))
+
+        engine._door_gain = 0.8
+        self.assertEqual(engine._blind_sweep_steps(action), (1250,))
+        self.assertEqual(
+            engine._blind_sweep_steps(
+                hotel_engine.HotelAction(
+                    "turn", "对准", key="right", step=420,
+                ),
+            ),
+            (420,),
+        )
+        engine._door_gain = 0.01
+        capped = engine._blind_sweep_steps(action)
+        self.assertEqual(
+            sum(1800 if step is None else step for step in capped),
+            hotel_engine.BLIND_SWEEP_MAX_COUNTS,
+        )
+        engine._door_gain = None
+        self.assertEqual(engine._blind_sweep_steps(action), (None,))
+
+        # A low-sensitivity camera still covers a wide sweep in a single
+        # action: each chunk stays a valid turn_view step, while the total
+        # equals BLIND_SWEEP_TARGET_PIXELS / gain.
+        session, engine = self._room_engine(lambda frame: None)
+        engine._door_gain = 0.1
+        turns = []
+
+        def fake_turn(task, session, guard, direction, feature="旅馆", step=None):
+            guard()
+            turns.append((direction, step))
+            session.actions.append(("turn", direction))
+
+        with patch.object(hotel_engine, "turn_view", side_effect=fake_turn):
+            self.assertIsNone(engine._execute(action))
+        self.assertEqual(
+            turns,
+            [
+                ("right", None), ("right", 1800), ("right", 1800),
+                ("right", 1800), ("right", 1800), ("right", 1000),
+            ],
+        )
+
     def test_known_gain_refines_from_small_count_turn(self):
         _session, engine = self._room_engine(lambda frame: None)
         engine._door_gain = 0.6
@@ -3186,6 +3282,138 @@ class TestHotelEngine(unittest.TestCase):
             hotel_engine.SHOP_APPROACH_WALK_SECONDS,
             hotel_engine.ROOM_WALK_SECONDS,
         )
+
+    def test_supply_approach_skips_tiled_ocr_when_sign_is_missing(self):
+        session, engine = self._shop_scan_engine()
+        engine._approach_supply = True
+        engine._approach_room = (1, 3)
+        engine._approach_started_at = session.time
+        engine._supply_since = session.time
+        view = room_view(1, 3, "I", prompt=True, doors=())
+        boxes = []
+        original_locate = view.locate
+
+        def locate(box, *, scale=None, threshold=None):
+            boxes.append(tuple(box))
+            return original_locate(box, scale=scale, threshold=threshold)
+
+        view.locate = locate
+        action = engine._next_action(view, view.frame)
+        self.assertEqual((action.kind, action.key), ("walk", "w"))
+        self.assertEqual(action.label, "继续靠近补给商店")
+        self.assertEqual(boxes, [vision.DOOR_SEARCH])
+
+    def test_supply_door_walk_uses_longer_step_while_sign_is_visible(self):
+        session, engine = self._shop_scan_engine()
+        view = self._supply_room()
+        action = engine._next_action(view, view.frame)
+        self.assertEqual((action.kind, action.key), ("walk", "w"))
+        self.assertIsNotNone(engine._door_seen_at)
+
+        engine.reader = lambda frame: view
+        self.assertIsNone(engine._perform_walk())
+        self.assertEqual(session.actions, [("down", "w"), ("up", "w")])
+        self.assertAlmostEqual(
+            session.time - engine._approach_started_at,
+            (
+                hotel_engine.SHOP_DOOR_WALK_SECONDS
+                + hotel_engine.ACTION_POLL_SECONDS
+            ),
+            places=2,
+        )
+        self.assertGreater(
+            hotel_engine.SHOP_DOOR_WALK_SECONDS,
+            hotel_engine.SHOP_APPROACH_WALK_SECONDS,
+        )
+
+    def test_supply_approach_timeout_resets_while_sign_is_visible(self):
+        session, engine = self._shop_scan_engine()
+        view = self._supply_room()
+        action = engine._next_action(view, view.frame)
+        self.assertEqual((action.kind, action.key), ("walk", "w"))
+        self.assertEqual(engine._supply_since, 0.0)
+
+        session.time = hotel_engine.APPROACH_TIMEOUT_SECONDS - 5.0
+        action = engine._next_action(view, view.frame)
+        self.assertEqual((action.kind, action.key), ("walk", "w"))
+        self.assertEqual(engine._approach_started_at, session.time)
+
+        session.time += hotel_engine.APPROACH_TIMEOUT_SECONDS - 5.0
+        action = engine._next_action(view, view.frame)
+        self.assertEqual((action.kind, action.key), ("walk", "w"))
+        # Past the long window the timeout no longer resets, so the remaining
+        # approach timeout from the last reset still bounds it.
+        self.assertGreaterEqual(
+            session.time - engine._supply_since,
+            hotel_engine.SUPPLY_APPROACH_MAX_SECONDS,
+        )
+        self.assertEqual(
+            engine._approach_started_at,
+            session.time - (hotel_engine.APPROACH_TIMEOUT_SECONDS - 5.0),
+        )
+
+        session.time += hotel_engine.APPROACH_TIMEOUT_SECONDS
+        action = engine._next_action(view, view.frame)
+        self.assertEqual(action.kind, "stop")
+        self.assertIn("接近补给商店后仍未打开商店页面", action.label)
+
+    def test_supply_walk_polls_prompt_without_full_door_scan(self):
+        session, engine = self._shop_scan_engine()
+        view = self._supply_room()
+        view.locs.pop(vision.SHOP_INTERACT_PROMPT, None)
+        engine.reader = lambda frame: view
+        engine._approach_supply = True
+        engine._approach_room = (1, 3)
+        engine._approach_started_at = session.time
+        with patch.object(
+            vision, "door_choices",
+            side_effect=AssertionError("nearby shop walk ran full door scan"),
+        ), patch.object(
+            vision, "door_choice_details",
+            side_effect=AssertionError("nearby shop walk ran door choice scan"),
+        ), patch.object(
+            vision, "reshape_page",
+            side_effect=AssertionError("nearby shop walk ran reshape scan"),
+        ):
+            result = engine._perform_walk()
+        self.assertIsNone(result)
+        self.assertEqual(session.actions, [("down", "w"), ("up", "w")])
+        self.assertAlmostEqual(
+            session.time - engine._approach_started_at,
+            (
+                hotel_engine.SHOP_APPROACH_WALK_SECONDS
+                + hotel_engine.ACTION_POLL_SECONDS
+            ),
+            places=2,
+        )
+
+    def test_supply_approach_turns_again_after_blind_walk_limit(self):
+        session, engine = self._shop_scan_engine()
+        off_center = self._supply_room(shop_x=vision.DOOR_AIM_X - 198)
+        first = engine._next_action(off_center, off_center.frame)
+        self.assertEqual(first.kind, "turn")
+        self.assertTrue(engine._supply_turned)
+
+        empty = room_view(1, 3, "I", doors=())
+        for _ in range(hotel_engine.SHOP_BLIND_WALK_LIMIT):
+            session.time += 0.5
+            action = engine._next_action(empty, empty.frame)
+            self.assertEqual((action.kind, action.key), ("walk", "w"))
+            self.assertEqual(action.label, "继续靠近补给商店")
+
+        session.time += 0.5
+        action = engine._next_action(empty, empty.frame)
+        self.assertEqual(
+            (action.kind, action.label, action.key),
+            ("turn", "重新寻找补给商店门牌", hotel_engine.SEEK_TURN),
+        )
+        self.assertTrue(engine._approach_supply)
+
+        centered = self._supply_room(shop_x=vision.DOOR_AIM_X)
+        action = engine._next_action(centered, centered.frame)
+        self.assertEqual((action.kind, action.key), ("walk", "w"))
+        self.assertEqual(engine._supply_blind_walks, 0)
+        self.assertFalse(engine._supply_turned)
 
     def test_supply_walk_ignores_a_battle_door_and_reaches_its_prompt(self):
         session, engine = self._shop_scan_engine()
@@ -4695,7 +4923,9 @@ class TestHotelEngine(unittest.TestCase):
         self.assertIsNone(engine._prompt_missing_since)
         self.assertEqual(engine._settlement_search_since, 1.0)
 
-        session.time = 1.0 + hotel_engine.ROOM_PROMPT_SEARCH_TIMEOUT_SECONDS + 1.0
+        session.time = (
+            1.0 + hotel_engine.FINAL_TARGET_SEARCH_TIMEOUT_SECONDS - 1.0
+        )
         action = engine._next_action(no_hint, no_hint.frame)
         self.assertEqual(action.kind, "turn")
         self.assertFalse(engine._recovery_active)
@@ -5931,6 +6161,82 @@ class TestHotelRecovery(unittest.TestCase):
         )
         self.assertEqual(
             [c[1:] for c in _clicks(session)], [vision.RUN_SETTLE_CLICK],
+        )
+
+    def _recovery_engine(self):
+        session = FakeSession()
+        engine = HotelEngine(
+            session, mode="lowest", reader=lambda frame: StubView(),
+            hit_factory=lambda f: None,
+        )
+        engine.register_sent = True
+        engine.expected_tier = "I"
+        engine.last_progress = (1, 3)
+        return session, engine
+
+    def test_recovery_timeout_restarts_after_each_stage_click(self):
+        session, engine = self._recovery_engine()
+        action = engine._begin_recovery(0.0, "测试超时")
+        self.assertEqual((action.kind, action.key), ("press", "esc"))
+        self.assertIsNone(engine._execute(action))
+
+        # The pause menu is slow to appear; clicking Keep Progress restarts
+        # the timeout window from this click.
+        session.time = 0.5
+        pause = pause_menu_view()
+        action = engine._next_action(pause, pause.frame)
+        self.assertEqual(action.label, "暂停菜单：保留进度")
+        self.assertIsNone(engine._execute(action))
+        keep_at = engine._keep_progress_at
+        self.assertEqual(keep_at, 0.5)
+        self.assertEqual(engine._recovery_started_at, keep_at)
+
+        # The difficulty page takes ~24s to load, already past the old 30s
+        # total window measured from Esc.  Clicking Rebook starts a fresh one.
+        session.time = 24.0
+        menu = run_menu_view()
+        action = engine._next_action(menu, menu.frame)
+        self.assertEqual(action.label, "续订客房")
+        self.assertIsNone(engine._execute(action))
+        self.assertEqual(engine._rebook_at, 24.0)
+        self.assertEqual(engine._recovery_started_at, 24.0)
+
+        # The hotel loading screen then takes another 8s (32s since Esc), but
+        # only 8s since Rebook, so recovery must continue waiting.
+        loading = StubView()
+        session.time = 32.0
+        self.assertIsNone(engine._next_action(loading, loading.frame))
+        self.assertTrue(engine._recovery_active)
+
+        # Right before the Rebook stage deadline it still waits.
+        session.time = 24.0 + hotel_engine.RECOVERY_TIMEOUT_SECONDS - 0.5
+        self.assertIsNone(engine._next_action(loading, loading.frame))
+
+        room = room_view(1, 3, "I", prompt=False, start=True)
+        action = engine._next_action(room, room.frame)
+        self.assertTrue(action is None or action.kind != "stop")
+        self.assertFalse(engine._recovery_active)
+        self.assertEqual(engine._search_recoveries, 1)
+
+    def test_recovery_stage_timeout_still_stops_when_loading_hangs(self):
+        session, engine = self._recovery_engine()
+        action = engine._begin_recovery(0.0, "测试超时")
+        self.assertIsNone(engine._execute(action))
+        session.time = 0.5
+        pause = pause_menu_view()
+        action = engine._next_action(pause, pause.frame)
+        self.assertIsNone(engine._execute(action))
+        session.time = 24.0
+        menu = run_menu_view()
+        action = engine._next_action(menu, menu.frame)
+        self.assertIsNone(engine._execute(action))
+
+        loading = StubView()
+        session.time = 24.0 + hotel_engine.RECOVERY_TIMEOUT_SECONDS + 0.1
+        action = engine._next_action(loading, loading.frame)
+        self.assertEqual(action.kind, "stop")
+        self.assertIn(
+            "按 Esc 保留进度并续订客房后未能重新进入房间", action.label,
         )
 
     def test_long_blind_search_keeps_progress_rebooks_and_resumes_the_same_room(self):

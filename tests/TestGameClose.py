@@ -12,6 +12,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from src.compat.ok_script.screen_click import ScreenClickError
 from src.game_close import (
     CLOSE_AFTER_DAILY_KEY, FORCE_CLOSE_AFTER_TIMEOUT_KEY, MAX_CONFIRM_CLICKS,
@@ -813,6 +815,7 @@ class TestDailyIntegration(unittest.TestCase):
         task = AutoDailyTask(Mock(), None)
         task._enabled = True
         task.config = dict(task.default_config)
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
         task.info_set = Mock()
         task.log_info = Mock()
         task.log_warning = Mock()

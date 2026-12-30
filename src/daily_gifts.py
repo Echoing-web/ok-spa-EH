@@ -35,6 +35,10 @@ def _received_today(counts):
 
 
 class GiftRunner(DailyRewardsRunner):
+    #: First-page grace: a run often starts right as a dialogue/cutscene or
+    #: transition is finishing, so the world HUD can take longer than the 10 s
+    #: used for in-flow page waits (a real capture missed it by under a second).
+    START_TIMEOUT = 30
     PROFILE_TIMEOUT = 20
     SEEK_DELAY = .15
     SEEK_LOCKED_LIMIT = 12
@@ -90,8 +94,13 @@ class GiftRunner(DailyRewardsRunner):
     def _back(self):
         self._press(keybindings.key_for("back"))
 
-    def _menu_from_world(self):
-        self._see("world")
+    def _menu_from_world(self, timeout=None):
+        wait = 10 if timeout is None else timeout
+        # A run may also start with the Esc menu already open: use it directly
+        # instead of sending a back key that would close it again.
+        page = self._see("world", "menu", timeout=wait)
+        if page.kind == "menu":
+            return
         self._back()
         self._see("menu")
 
@@ -267,7 +276,7 @@ class GiftRunner(DailyRewardsRunner):
     # ------------------------------------------------------------------
     def _roster(self):
         """Read partner names in roster order without assuming a starting slot."""
-        self._menu_from_world()
+        self._menu_from_world(timeout=self.START_TIMEOUT)
         self._click(757, 382)
         page = self._see("profile", "locked", timeout=self.PROFILE_TIMEOUT)
         forward, forward_names, wrapped = [], set(), False

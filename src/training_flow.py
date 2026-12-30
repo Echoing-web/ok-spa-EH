@@ -2016,15 +2016,14 @@ class TrainingFlow:
                     return view
             elif reward and view.page in _TURNS:
                 side = view.page.split("_", 1)[1].split("_", 1)[0]
-                if (state.last_action == "scan"
-                        and bool(getattr(view, "reward_side", False))
-                        and side == "left"):
-                    # A side-only crest on the left keeps flipping between
-                    # "has a readout" and "behind form" as the camera turns.
-                    # Steering left here would undo the previous rightward
-                    # search turn and bounce between the same two frames
-                    # forever; keep sweeping right until a forward crest is
-                    # confirmed.
+                if state.last_action == "scan" and side == "left":
+                    # While sweeping right, any left-side crest (including a
+                    # forward-looking HUD crest) can flip to the behind form
+                    # on the next camera step.  Steering left would undo the
+                    # previous rightward search turn and bounce between the
+                    # same two frames forever; keep sweeping right until the
+                    # reward marker is confirmed on the right or in the
+                    # centre band.
                     view, finished = self._approach_scan(
                         view, state, prompt, side_only=True)
                     self._check_reward_time()
@@ -2490,8 +2489,12 @@ class TrainingFlow:
                          reason="选择副本后未确认快速移动或详情")
         if view.page == "travel":
             self.send(view)
-            view = self.wait({"gate_walk", "open_prompt", "difficulty", "enter"}, 32,
+            view = self.wait({"gate_walk", "open_prompt", "difficulty", "enter", "world"}, 32,
                              reason="快速移动后未确认历练入口")
+            if view.page == "world":
+                # 快速移动常把角色放在入口视野之外：世界 HUD 已确认时向前走，
+                # 直到入口模板/交互提示出现，再交回 _approach 继续靠近。
+                view = self._advance_to_entrance(view)
         view = self._approach(view, "gate_walk", "open_prompt")
         if view.page == "open_prompt":
             self.send(view)
@@ -2524,6 +2527,29 @@ class TrainingFlow:
         if view.page != "battle":
             raise RuntimeError("未确认限时战斗")
         return self._reach_claim_after_battle(baseline)
+
+    def _advance_to_entrance(self, view):
+        """从快速移动落点的世界画面向前走，直到确认历练入口或提示。"""
+        if view.page != "world":
+            return view
+        routes = {"world", "gate_walk", "open_prompt", "difficulty", "enter"}
+        state = _ApproachState(routes=routes, reward=False)
+        while state.steps < _APPROACH_STEPS:
+            state.steps += 1
+            self.guard()
+            fresh = self.sample()
+            if fresh.page not in routes:
+                raise RuntimeError("快速移动后画面变化，停止移动")
+            if fresh.page != "world":
+                return fresh
+            self._approach_walk(state)
+            self._report_navigation(
+                f"快速移动后未见历练入口，向前移动（第 {state.moves}/{_APPROACH_STEPS} 步）")
+            self._sleep(.06)
+            view = self.wait(routes, 3, reason="快速移动后未确认历练入口")
+            if view.page != "world":
+                return view
+        raise RuntimeError("快速移动后未见历练入口，向前移动后仍未确认，停止操作")
 
     def _reach_claim_after_battle(self, baseline):
         """Finish this fight and return the verified reward page or result."""

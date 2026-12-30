@@ -796,3 +796,48 @@ class TestGiftCleanup(TestCase):
         self.assertEqual([p["shared"] for p in world.people], [6, 6])
         self.assertEqual([p["received"] for p in world.people], [3, 3])
         self.assertFalse(world.ledger.snapshot().blocked)
+
+
+class TestGiftStartup(TestCase):
+    """The first world check waits longer than in-flow page transitions."""
+
+    def test_world_returning_after_ten_seconds_is_still_accepted(self):
+        class SlowStartGiftWorld(FakeGiftWorld):
+            def __init__(self, people, *, ready_at=12.0, **kwargs):
+                super().__init__(people, **kwargs)
+                self.place = "loading"
+                self.ready_at = ready_at
+
+            def sleep(self, seconds):
+                super().sleep(seconds)
+                if self.place == "loading" and self.time >= self.ready_at:
+                    self.place = "world"
+
+        world = SlowStartGiftWorld([person(A_FU, [tile(73, A, liked=True, owned=1)], shared=12)])
+        result = world.runner.run(config())
+        self.assertTrue(result.success, result.report)
+        self.assertEqual(world.sent, [(A_FU, A, 1)])
+        self.assertGreaterEqual(world.time, 12.0)
+
+    def test_startup_timeout_remains_bounded_and_sends_no_input(self):
+        class StuckLoadingGiftWorld(FakeGiftWorld):
+            def __init__(self, people, **kwargs):
+                super().__init__(people, **kwargs)
+                self.place = "loading"
+
+        world = StuckLoadingGiftWorld([person(A_FU, [tile(73, A, liked=True, owned=1)], shared=12)])
+        result = world.runner.run(config())
+        self.assertEqual(result.status, "blocked")
+        self.assertFalse(result.success)
+        self.assertEqual(result.reasons["gifts"], "未能核实页面或结果（world / menu），已停止。")
+        self.assertEqual(world.actions, [])
+        self.assertEqual(world.sent, [])
+        self.assertFalse(world.ledger.snapshot().blocked)
+
+    def test_already_open_menu_is_used_without_closing_it_first(self):
+        world = FakeGiftWorld([person(A_FU, [tile(73, A, liked=True, owned=1)], shared=12)])
+        world.place = "menu"
+        result = world.runner.run(config())
+        self.assertTrue(result.success, result.report)
+        self.assertEqual(world.sent, [(A_FU, A, 1)])
+        self.assertEqual(world.actions[0], SW)

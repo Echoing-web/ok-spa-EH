@@ -9,6 +9,8 @@ import textwrap
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from src.daily_plan import (
     DAILY_GROUPS, DAILY_STEPS, DEFAULT_PLAN_ORDER, GROUP_BY_ID, LEGACY_MASTER_KEY, ORDER_KEY,
     STEP_BY_ID, STEP_CONFIG_KEYS, VERSION_KEY, PLAN_VERSION, DailyStep, enabled_steps,
@@ -322,6 +324,7 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
         task = AutoDailyTask(Mock(), None)
         task._enabled = True  # executor enables a task before run()
         task.config = dict(task.default_config)
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
         task.info_set = Mock()
         task.log_info = Mock()
         task.log_warning = Mock()

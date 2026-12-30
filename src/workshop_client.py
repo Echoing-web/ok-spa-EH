@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import re
+import secrets
 import time
 import zipfile
 from dataclasses import dataclass, field
@@ -177,10 +178,16 @@ class Work:
 
     def is_compatible(self, app_version: str) -> bool:
         try:
-            current = version_tuple(str(app_version).split("-", 1)[0])
             needed = version_tuple(self.minimum)
         except ValueError:
             return False
+        try:
+            current = version_tuple(str(app_version).split("-", 1)[0])
+        except ValueError:
+            # Source and development builds report "dev"/"packaged"; treat them
+            # as newer than any published minimum instead of hiding every work.
+            marker = str(app_version).split("-", 1)[0].strip().lower()
+            return marker in {"dev", "packaged"}
         return current >= needed
 
     def matches(self, query: str = "", category: str = "") -> bool:
@@ -315,6 +322,14 @@ def parse_work(row) -> Work:
         follow=row.get("follow", 0) == 1,
         license=license_value,
         my_rating=_integer(row, "my_rating", 0, 5, default=0),
+    )
+
+
+def _is_cover_bytes(data: bytes) -> bool:
+    return (
+        data.startswith(b"\x89PNG\r\n\x1a\n")
+        or data.startswith(b"\xff\xd8\xff")
+        or (len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP")
     )
 
 
@@ -832,6 +847,33 @@ class Client:
         self._apply_session(token, remember)
         return user
 
+    def pairing(self) -> tuple[str, str, str]:
+        """Create a browser pairing login request: (secret, code, url)."""
+        secret = secrets.token_hex(32)
+        challenge = hashlib.sha256(secret.encode("ascii")).hexdigest()
+        return secret, challenge[:8].upper(), f"{self.origin}/#pair={challenge}"
+
+    def poll_pairing(self, secret: str):
+        """Poll a pending browser pairing; return {'login', 'token'} once confirmed."""
+        if not isinstance(secret, str) or not re.fullmatch(r"[0-9a-f]{64}", secret):
+            raise ValidationError("登录请求无效")
+        body = self._request("auth/poll", method="POST", json_body={"secret": secret}, public=True)
+        document = _loads_strict(body)
+        if not isinstance(document, dict):
+            raise ProtocolError("无效的配对响应")
+        if document.get("pending") is True:
+            return None
+        token = document.get("token")
+        user = document.get("user")
+        if (not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token)
+                or not isinstance(user, dict)):
+            raise ProtocolError("无效的配对响应")
+        login = user.get("login", "")
+        if not isinstance(login, str) or not login or len(login) > 64:
+            raise ProtocolError("无效的配对响应")
+        self._apply_session(token, True)
+        return {"login": login, "token": token}
+
     def logout(self) -> dict:
         """Invalidate the remote session when possible and always clear local state."""
         remote = False
@@ -1058,6 +1100,24 @@ class Client:
             isinstance(work, Work) and not work.is_plugin
             and (work.kind, work.schema) in self.previews
         )
+
+    def cover(self, work: Work) -> bytes:
+        """Download a published work's cover image (PNG, JPEG or WebP, <= 256 KiB)."""
+        if not isinstance(work, Work) or not work.cover:
+            raise UnavailableError("该作品没有封面")
+        if work.status != "published":
+            raise UnavailableError("封面不可用")
+        try:
+            data = self._request(f"cover/{work.revision}", limit=MAX_COVER_BYTES)
+        except ResponseTooLarge:
+            raise IntegrityError("封面超过大小限制") from None
+        except NotFoundError as error:
+            raise UnavailableError("封面不可用") from error
+        if not data or len(data) > MAX_COVER_BYTES:
+            raise IntegrityError("封面超过大小限制")
+        if not _is_cover_bytes(data):
+            raise IntegrityError("封面格式无效")
+        return data
 
     def data(self, work: Work) -> dict:
         """Download and verify one data work, returning its ``data`` object.

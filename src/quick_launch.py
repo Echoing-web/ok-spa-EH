@@ -140,7 +140,10 @@ LAUNCHER_SIGNER_COMMON_NAMES = frozenset({
     '上海乐元素世界科技有限公司',
     'ELEMENTA GAMES PTE. LTD.',
 })
-LAUNCHER_PRODUCT_NAMES = frozenset({'silverpalace launcher'})
+LAUNCHER_PRODUCT_NAMES = frozenset({
+    'silverpalace launcher',       # CN / Bilibili / legacy product name
+    'silverpalaceglobal launcher',  # Global launcher
+})
 
 _LAUNCHER_TRUST_SCRIPT = (
     "$ErrorActionPreference='Stop';"

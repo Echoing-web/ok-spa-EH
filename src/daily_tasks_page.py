@@ -19,6 +19,7 @@ from ok.ui.qt.Communicate import communicate
 from ok.ui.qt.kit import Button, Label
 from ok.ui.qt.kit.cards import Card
 from ok.ui.qt.kit.theme import set_style_property, theme
+from src.ui_page_parts import EmptyState
 from ok.ui.qt.tasks.tasks_page import start_pending, start_task, stop_task
 from ok.ui.qt.widget.CustomTab import CustomTab
 from src import daily_queue, training_options, training_queue
@@ -829,6 +830,25 @@ class DailyTasksPage(CustomTab):
         self.gift_panel = DailyGiftOptions(self.detail_card)
         self.gift_panel.hide()
         detail.addWidget(self.gift_panel)
+        self.overview_host = QWidget(self.detail_card)
+        self.overview_host.setObjectName("dailyOverviewHost")
+        overview_layout = QVBoxLayout(self.overview_host)
+        overview_layout.setContentsMargins(0, 0, 0, 0)
+        overview_layout.setSpacing(0)
+        overview_layout.addStretch(1)
+        self.overview_hint = EmptyState(
+            "tasks",
+            _tr("选择一个日常任务", "Select a daily task"),
+            _tr(
+                "点击左侧任意一行查看它的说明与设置；全局选项在下方，点「＋」添加任务。",
+                "Click a row on the left for its description and settings; global options are below.",
+            ),
+            self.overview_host,
+        )
+        self.overview_hint.setObjectName("dailyOverviewHint")
+        overview_layout.addWidget(self.overview_hint)
+        overview_layout.addStretch(1)
+        detail.addWidget(self.overview_host, 4)
         detail.addStretch(1)
 
         # Run-wide switches sit in a quiet inset card at the foot of the pane.
@@ -1876,6 +1896,8 @@ class DailyTasksPage(CustomTab):
             self.overview_row.set_selected(overview_selected)
         if bool(self.overview_button.property("selected")) != overview_selected:
             set_style_property(self.overview_button, "selected", overview_selected)
+        if hasattr(self, "overview_host"):
+            self.overview_host.setVisible(overview_selected)
         self.right_stack.setCurrentWidget(
             self.add_panel if self._add_panel_open else self.detail_card
         )

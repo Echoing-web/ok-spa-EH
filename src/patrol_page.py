@@ -12,11 +12,11 @@ from pathlib import Path
 from ok import og
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit,
-    QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
+    QLineEdit, QSizePolicy, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ok.ui.qt.kit import Button, Card, Label
+from ok.ui.qt.kit import Button, Card, Label, Table
 from ok.ui.qt.tasks.tasks_page import start_task, stop_task
 from ok.ui.qt.widget.CustomTab import CustomTab
 
@@ -42,6 +42,7 @@ from src.patrol.settings import (
 )
 from src.task_icons import task_icon
 from src.ui_dialogs import confirm_dialog as _confirm_dialog
+from src.ui_page_parts import EmptyState, NoteCallout, PageHeader, SectionHeader
 from src.ui_text import tr as _tr
 
 _COLUMNS = (
@@ -90,10 +91,17 @@ class PatrolRoutesPage(CustomTab):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
 
-        root.addWidget(Label(
-            _tr("采集路线（实验）", "Gather Routes (Experimental)"), "title", self.content,
+        root.addWidget(PageHeader(
+            _tr("采集路线", "Gather Routes"),
+            _tr(
+                "录制、查看并回放按方向与时长记录的采集路线。",
+                "Record, review and replay routes saved as direction and duration steps.",
+            ),
+            self.content,
+            badge=_tr("实验", "Experimental"),
         ))
-        intro = Label(
+
+        intro = NoteCallout(
             _tr(
                 "路线只记录方向与时长，不做小地图定位、镜头朝向或地标纠正（本地没有经过真机复验的 16:9 小地图标定），"
                 "属于实验性的按时长回放：每条路线请从录制起点开始。录制为被动只读，只观察你的 W/A/S/D 按键，"
@@ -114,10 +122,9 @@ class PatrolRoutesPage(CustomTab):
                 "durations, segments and the optional start note, never position images, screenshots, "
                 "paths, credentials or local completion timestamps.",
             ),
-            "secondary", self.content, word_wrap=True,
+            self.content,
         )
         intro.setObjectName("patrolIntro")
-        intro.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         root.addWidget(intro)
 
         # Route list card
@@ -126,44 +133,52 @@ class PatrolRoutesPage(CustomTab):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding,
         )
         card_layout = QVBoxLayout(self.list_card)
-        card_layout.setContentsMargins(16, 12, 16, 12)
-        card_layout.setSpacing(8)
-        route_bar = QHBoxLayout()
-        route_bar.setSpacing(8)
+        card_layout.setContentsMargins(16, 12, 16, 14)
+        card_layout.setSpacing(10)
+        self.list_header = SectionHeader(
+            _tr("已保存路线", "Saved routes"), self.list_card,
+        )
+        card_layout.addWidget(self.list_header)
         self.refresh_button = Button(
-            _tr("刷新", "Refresh"), variant="subtle", size="small", parent=self.list_card,
+            _tr("刷新", "Refresh"), icon="refresh", variant="subtle", size="small",
+            parent=self.list_card,
         )
         self.refresh_button.setObjectName("patrolRefresh")
         self.refresh_button.clicked.connect(self._on_refresh)
-        self.delete_button = Button(
-            _tr("删除所选", "Delete selected"), variant="subtle", size="small",
-            parent=self.list_card,
-        )
-        self.delete_button.setObjectName("patrolDelete")
-        self.delete_button.clicked.connect(self._on_delete)
-        self.export_button = Button(
-            _tr("导出所选路线", "Export selected"), variant="subtle", size="small",
-            parent=self.list_card,
-        )
-        self.export_button.setObjectName("patrolExport")
-        self.export_button.clicked.connect(self._on_export)
         self.import_button = Button(
-            _tr("导入路线", "Import route"), variant="subtle", size="small",
+            _tr("导入", "Import"), icon="folder", variant="subtle", size="small",
             parent=self.list_card,
         )
         self.import_button.setObjectName("patrolImport")
         self.import_button.clicked.connect(self._on_import)
+        self.export_button = Button(
+            _tr("导出所选", "Export selected"), icon="export", variant="subtle", size="small",
+            parent=self.list_card,
+        )
+        self.export_button.setObjectName("patrolExport")
+        self.export_button.clicked.connect(self._on_export)
+        self.delete_button = Button(
+            _tr("删除所选", "Delete selected"), icon="trash", variant="subtle", size="small",
+            parent=self.list_card,
+        )
+        self.delete_button.setObjectName("patrolDelete")
+        self.delete_button.clicked.connect(self._on_delete)
         for button in (
-            self.refresh_button, self.delete_button, self.export_button, self.import_button,
+            self.refresh_button, self.import_button, self.export_button, self.delete_button,
         ):
-            route_bar.addWidget(button)
-        route_bar.addStretch(1)
-        card_layout.addLayout(route_bar)
+            self.list_header.add_action(button)
 
-        self.route_table = QTableWidget(0, len(_COLUMNS), self.list_card)
+        self.route_table = Table(0, len(_COLUMNS), self.list_card)
         self.route_table.setObjectName("patrolRoutes")
         self.route_table.setHorizontalHeaderLabels([_tr(zh, en) for _, zh, en in _COLUMNS])
+        for column in (2, 3):
+            header_item = self.route_table.horizontalHeaderItem(column)
+            if header_item is not None:
+                header_item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
         self.route_table.verticalHeader().setVisible(False)
+        self.route_table.verticalHeader().setDefaultSectionSize(36)
         self.route_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
@@ -176,58 +191,103 @@ class PatrolRoutesPage(CustomTab):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.route_table.itemChanged.connect(self._on_route_item_changed)
         card_layout.addWidget(self.route_table, 1)
+        self.empty_label = EmptyState(
+            "folder",
+            _tr("还没有采集路线", "No routes yet"),
+            _tr(
+                "在下方填写路线名称与起点备注，再点击「开始录制」；"
+                "录制只观察方向键，从本页或任务停止按钮结束。",
+                "Enter a route name and optional start note below, then Start recording; "
+                "recording only observes movement keys and ends from this page or the "
+                "task stop button.",
+            ),
+            self.list_card,
+        )
+        self.empty_label.setObjectName("patrolEmpty")
+        card_layout.addWidget(self.empty_label, 1)
         self.routes_error_label = Label("", "secondary", self.list_card, word_wrap=True)
         self.routes_error_label.setObjectName("patrolRouteErrors")
         self.routes_error_label.setVisible(False)
         card_layout.addWidget(self.routes_error_label)
         root.addWidget(self.list_card, 1)
 
-        # Recording/playback card
-        self.action_card = Card(self.content)
-        actions = QVBoxLayout(self.action_card)
-        actions.setContentsMargins(16, 12, 16, 12)
-        actions.setSpacing(8)
+        # Recording and playback sit side by side as two focused cards.
+        action_row = QHBoxLayout()
+        action_row.setSpacing(12)
+        root.addLayout(action_row)
 
-        record_row = QHBoxLayout()
-        record_row.setSpacing(8)
-        record_row.addWidget(Label(_tr("录制", "Record"), "body", self.action_card))
+        self.action_card = Card(self.content)
+        self.record_card = self.action_card
+        record_layout = QVBoxLayout(self.action_card)
+        record_layout.setContentsMargins(16, 12, 16, 12)
+        record_layout.setSpacing(4)
+        record_layout.addWidget(Label(
+            _tr("录制新路线", "Record a route"), "subtitle", self.action_card,
+        ))
+        record_layout.addWidget(Label(
+            _tr(
+                "只观察 W/A/S/D，不移动角色或发送按键。",
+                "Only observes W/A/S/D; never moves the player or sends keys.",
+            ),
+            "secondary", self.action_card, word_wrap=True,
+        ))
+        record_layout.addSpacing(4)
+        record_form = QFormLayout()
+        record_form.setHorizontalSpacing(12)
+        record_form.setVerticalSpacing(6)
         self.record_name_edit = QLineEdit(self.action_card)
         self.record_name_edit.setObjectName("patrolRecordName")
         self.record_name_edit.setPlaceholderText(
-            _tr("路线名称（留空自动按时间命名）", "Route name (empty = timestamp)")
+            _tr("留空自动按时间命名", "Empty = timestamp")
         )
         self.record_name_edit.setMaxLength(32)
-        record_row.addWidget(self.record_name_edit, 1)
+        record_form.addRow(_tr("路线名称", "Route name"), self.record_name_edit)
         self.start_note_edit = QLineEdit(self.action_card)
         self.start_note_edit.setObjectName("patrolStartNote")
         self.start_note_edit.setPlaceholderText(
-            _tr("可选起点备注，如站位与朝向", "Optional start note (position/facing)")
+            _tr("可选，如站位与朝向", "Optional, e.g. position/facing")
         )
         self.start_note_edit.setMaxLength(120)
-        record_row.addWidget(self.start_note_edit, 1)
+        record_form.addRow(_tr("起点备注", "Start note"), self.start_note_edit)
+        record_layout.addLayout(record_form)
+        record_buttons = QHBoxLayout()
+        record_buttons.setContentsMargins(0, 0, 0, 0)
+        record_buttons.addStretch(1)
         self.record_button = Button(
             _tr("开始录制", "Start recording"), variant="primary",
             parent=self.action_card,
         )
         self.record_button.setObjectName("patrolRecord")
         self.record_button.clicked.connect(self._on_start_recording)
-        record_row.addWidget(self.record_button)
-        actions.addLayout(record_row)
+        record_buttons.addWidget(self.record_button)
+        record_layout.addLayout(record_buttons)
+        record_layout.addStretch(1)
+        action_row.addWidget(self.action_card, 1)
 
-        play_row = QHBoxLayout()
-        play_row.setSpacing(8)
-        play_row.addWidget(Label(_tr("回放", "Playback"), "body", self.action_card))
-        play_row.addWidget(Label(_tr("轮数", "Rounds"), "secondary", self.action_card))
-        self.rounds_spin = QSpinBox(self.action_card)
+        self.playback_card = Card(self.content)
+        playback_layout = QVBoxLayout(self.playback_card)
+        playback_layout.setContentsMargins(16, 12, 16, 12)
+        playback_layout.setSpacing(4)
+        playback_layout.addWidget(Label(
+            _tr("回放路线", "Play back a route"), "subtitle", self.playback_card,
+        ))
+        playback_layout.addWidget(Label(
+            _tr(
+                "按勾选顺序和轮数回放已保存的路线。",
+                "Replays the checked routes in order for the chosen rounds.",
+            ),
+            "secondary", self.playback_card, word_wrap=True,
+        ))
+        playback_layout.addSpacing(4)
+        play_form = QFormLayout()
+        play_form.setHorizontalSpacing(12)
+        play_form.setVerticalSpacing(6)
+        self.rounds_spin = QSpinBox(self.playback_card)
         self.rounds_spin.setObjectName("patrolRounds")
         self.rounds_spin.setRange(MIN_ROUNDS, MAX_ROUNDS)
         self.rounds_spin.setValue(1)
-        play_row.addWidget(self.rounds_spin)
-        play_row.addWidget(Label(
-            _tr("起始分段（仅首条路线）", "Start segment (first route)"),
-            "secondary", self.action_card,
-        ))
-        self.start_segment_spin = QSpinBox(self.action_card)
+        play_form.addRow(_tr("轮数", "Rounds"), self.rounds_spin)
+        self.start_segment_spin = QSpinBox(self.playback_card)
         self.start_segment_spin.setObjectName("patrolStartSegment")
         self.start_segment_spin.setRange(0, MAX_START_SEGMENT)
         self.start_segment_spin.setValue(0)
@@ -236,35 +296,52 @@ class PatrolRoutesPage(CustomTab):
             "0 starts at the beginning; N starts the first route of the first round at "
             "segment N; later routes and rounds start from the beginning.",
         ))
-        play_row.addWidget(self.start_segment_spin)
-        play_row.addStretch(1)
-        self.play_button = Button(
-            _tr("开始巡游", "Start patrol"), variant="primary", parent=self.action_card,
+        play_form.addRow(
+            _tr("起始分段（仅首条路线）", "Start segment (first route)"),
+            self.start_segment_spin,
         )
-        self.play_button.setObjectName("patrolPlay")
-        self.play_button.clicked.connect(self._on_start_playback)
+        playback_layout.addLayout(play_form)
+        play_buttons = QHBoxLayout()
+        play_buttons.setContentsMargins(0, 0, 0, 0)
+        play_buttons.setSpacing(8)
+        play_buttons.addStretch(1)
         self.stop_button = Button(
-            _tr("停止任务", "Stop task"), variant="secondary", parent=self.action_card,
+            _tr("停止任务", "Stop task"), icon="stop", variant="secondary",
+            parent=self.playback_card,
         )
         self.stop_button.setObjectName("patrolStop")
         self.stop_button.clicked.connect(self._on_stop)
-        play_row.addWidget(self.play_button)
-        play_row.addWidget(self.stop_button)
-        actions.addLayout(play_row)
+        play_buttons.addWidget(self.stop_button)
+        self.play_button = Button(
+            _tr("开始巡游", "Start patrol"), icon="play", variant="primary",
+            parent=self.playback_card,
+        )
+        self.play_button.setObjectName("patrolPlay")
+        self.play_button.clicked.connect(self._on_start_playback)
+        play_buttons.addWidget(self.play_button)
+        playback_layout.addLayout(play_buttons)
+        playback_layout.addStretch(1)
+        action_row.addWidget(self.playback_card, 1)
 
-        self.status_label = Label("", "secondary", self.action_card, word_wrap=True)
+        self.status_card = Card(self.content, look="inset")
+        self.status_card.setObjectName("patrolStatusCard")
+        status_layout = QVBoxLayout(self.status_card)
+        status_layout.setContentsMargins(14, 10, 14, 10)
+        status_layout.setSpacing(4)
+        self.status_label = Label("", "secondary", self.status_card, word_wrap=True)
         self.status_label.setObjectName("patrolStatus")
         self.status_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        actions.addWidget(self.status_label)
-        self.info_label = Label("", "secondary", self.action_card, word_wrap=True)
+        status_layout.addWidget(self.status_label)
+        self.info_label = Label("", "secondary", self.status_card, word_wrap=True)
         self.info_label.setObjectName("patrolInfo")
         self.info_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        actions.addWidget(self.info_label)
-        root.addWidget(self.action_card)
+        status_layout.addWidget(self.info_label)
+        self.status_card.setVisible(False)
+        root.addWidget(self.status_card)
 
     # -- task/folder helpers -------------------------------------------------
     def _folder(self):
@@ -307,6 +384,12 @@ class PatrolRoutesPage(CustomTab):
 
     def _set_status(self, text):
         self.status_label.setText(str(text or ""))
+        self._sync_status_visibility()
+
+    def _sync_status_visibility(self):
+        self.status_card.setVisible(bool(
+            self.status_label.text().strip() or self.info_label.text().strip()
+        ))
 
     def _task_config(self, task):
         config = getattr(task, "config", None)
@@ -406,12 +489,23 @@ class PatrolRoutesPage(CustomTab):
                 for column, value in enumerate(values, start=1):
                     cell = QTableWidgetItem(value)
                     cell.setData(Qt.ItemDataRole.UserRole, item["name"])
+                    if column in (2, 3):
+                        cell.setTextAlignment(
+                            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                        )
                     if column == 4 and item.get("start"):
                         cell.setToolTip(item["start"])
                     self.route_table.setItem(row, column, cell)
             self.route_table.resizeColumnsToContents()
         finally:
             self._syncing = False
+        has_routes = bool(ordered)
+        self.route_table.setVisible(has_routes)
+        self.empty_label.setVisible(not has_routes)
+        self.list_header.set_count(
+            _tr(f"{len(ordered)} 条路线", f"{len(ordered)} route(s)")
+            if has_routes else ""
+        )
         if errors:
             self.routes_error_label.setText(
                 _tr("有无法读取的路线文件（未修改）：", "Unreadable route files (left untouched): ")
@@ -423,6 +517,7 @@ class PatrolRoutesPage(CustomTab):
         info = getattr(task, "info", None) if task is not None else None
         result = info.get("Task Result", "") if isinstance(info, dict) else ""
         self.info_label.setText(str(result or ""))
+        self._sync_status_visibility()
         configured_missing = [name for name in configured if name not in by_name]
         if configured_missing and not self.status_label.text():
             self._set_status(_tr(

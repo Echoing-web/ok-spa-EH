@@ -133,7 +133,7 @@ def paint_link(painter, left, right, faint=1., color='#F2F5FA'):
 
 
 def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0., waiting=False, wrong=False,
-               missed=False, done=False, dull=False, solid=False):
+               missed=False, done=False, dull=False, solid=False, caption=None):
     """画一格：上面是按键或头像，下面是一两个字说明。rect 为 QRectF。
 
     wrong 刚按错；missed 漏掉了，打叉；done 合轴里已经按过的，打勾；dull 整条不准时的灰色。"""
@@ -227,8 +227,8 @@ def paint_tile(painter, rect, step, slot, team, *, now=False, faint=1., share=0.
             painter.setBrush(QColor(242, 245, 250, 235))
             painter.drawRoundedRect(cap, 9 * u, 9 * u)
             text(cap, info.label, 24 if len(info.label) > 1 else 32, '#10141F', True)
-        words = {'hold_skill': '长按', 'charge': '长按', 'gauge': '打到充满'}.get(step.kind, info.name)
-        if step.seconds and step.kind != 'gauge':
+        words = caption if caption is not None else {'hold_skill': '长按', 'charge': '长按', 'gauge': '打到充满'}.get(step.kind, info.name)
+        if caption is None and step.seconds and step.kind != 'gauge':
             words += f'{number(step.seconds)}秒'
         text(foot, words, 19 if len(words) < 6 else 17)
         if step.optional and not done:  # 没亮就跳过

@@ -328,7 +328,8 @@ class SoundPageQtTests(unittest.TestCase):
             import threading
             import time
             from pathlib import Path
-            from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QWidget
+            from PySide6.QtWidgets import QApplication, QLabel, QWidget
+            from ok.ui.qt.kit import Switch
 
             from ok.ui.qt.common.config import Language, cfg
             cfg.language = Language.CHINESE_SIMPLIFIED
@@ -364,8 +365,8 @@ class SoundPageQtTests(unittest.TestCase):
                     timer_interval_ms=100000,
                 )
                 page._timer.stop()
-                mute_box = page.findChild(QCheckBox, "soundBackgroundMute")
-                observe_box = page.findChild(QCheckBox, "soundObservePrompts")
+                mute_box = page.findChild(Switch, "soundBackgroundMute")
+                observe_box = page.findChild(Switch, "soundObservePrompts")
                 clear_button = page.findChild(QWidget, "soundClearSamples")
                 status = page.findChild(QLabel, "soundStatus")
                 assert mute_box and observe_box and clear_button and status
