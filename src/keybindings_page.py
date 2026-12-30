@@ -18,6 +18,7 @@ from ok.ui.qt.kit import Button, Card, Label
 from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src import keybindings
+from src.ui_page_parts import Divider, NoteCallout, PageHeader, SectionHeader
 from src.ui_text import tr as _tr
 
 _KEY_LABELS = {
@@ -83,28 +84,41 @@ class KeybindingsPage(CustomTab):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
 
-        root.addWidget(Label(_tr("按键设置", "Key Bindings"), "title", self.content))
-        intro = Label(
+        root.addWidget(PageHeader(
+            _tr("按键设置", "Key Bindings"),
             _tr(
-                "修改内置自动化发送的键位。保存后，下一次按键就会使用新键位，无需重启。"
+                "修改内置自动化发送的键位；保存后下一次按键立即使用新键位，无需重启。",
+                "Change the keys built-in automation sends; a saved change applies from the "
+                "next key press without restarting.",
+            ),
+            self.content,
+        ))
+
+        intro = NoteCallout(
+            _tr(
                 "自动战斗任务中的 Dodge Key、Lock Button 和兑换码输入仍由各自设置管理；"
                 "F9 是 ok-script 的启动/停止热键，不能绑定。",
-                "Change the keys sent by built-in automation. A saved change applies to the next "
-                "key press without restarting. Auto Battle's dodge key, Lock Button and "
-                "redemption-code typing keep their own settings. F9 is reserved "
-                "for ok-script's Start/Stop hotkey and cannot be bound.",
+                "Auto Battle's dodge key, Lock Button and redemption-code typing keep their "
+                "own settings. F9 is reserved for ok-script's Start/Stop hotkey and cannot "
+                "be bound.",
             ),
-            "secondary", self.content, word_wrap=True,
+            self.content,
         )
-        intro.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         root.addWidget(intro)
 
         self.card = Card(self.content)
         self.card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         rows = QVBoxLayout(self.card)
-        rows.setContentsMargins(20, 16, 20, 16)
-        rows.setSpacing(14)
-        for action in keybindings.ACTIONS:
+        rows.setContentsMargins(16, 12, 16, 14)
+        rows.setSpacing(10)
+        self.list_header = SectionHeader(
+            _tr("动作键位", "Action keys"), self.card,
+            count=_tr(f"{len(keybindings.ACTIONS)} 项", f"{len(keybindings.ACTIONS)} actions"),
+        )
+        rows.addWidget(self.list_header)
+        for index, action in enumerate(keybindings.ACTIONS):
+            if index:
+                rows.addWidget(Divider(self.card))
             row = QWidget(self.card)
             line = QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
@@ -112,7 +126,7 @@ class KeybindingsPage(CustomTab):
             text = QVBoxLayout()
             text.setSpacing(2)
             text.addWidget(Label(
-                _tr(action.zh, action.en), "body", row,
+                _tr(action.zh, action.en), "strong", row,
             ))
             description = Label(
                 _tr(action.description_zh, action.description_en),
@@ -126,7 +140,7 @@ class KeybindingsPage(CustomTab):
 
             combo = QComboBox(row)
             combo.setObjectName(f"keybinding_{action.id}")
-            combo.setMinimumWidth(150)
+            combo.setFixedWidth(176)
             for choice in keybindings.KEY_CHOICES:
                 combo.addItem(key_label(choice), choice)
             combo.setToolTip(_tr(

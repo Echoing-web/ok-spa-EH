@@ -774,9 +774,18 @@ def _battle_door_key(key: str) -> bool:
 
 
 def _door_groups(
-    view: FrameView,
+    view: FrameView, *, quick: bool = False, supply_only: bool = False,
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]], bool]:
-    """Return the battle-door and supply-shop targets seen in this frame."""
+    """Return the battle-door and supply-shop targets seen in this frame.
+
+    ``quick`` stops after the first full-width search once a supply sign is
+    read, because the engine always prefers the shop when it has not been
+    visited in this room.  ``supply_only`` never searches for battle doors or
+    tiny distant labels: the caller is already committed to the shop, so the
+    narrow pass and the 16 tiled OCR passes only waste seconds per frame.
+    """
+    if supply_only:
+        quick = True
     battle: list[tuple[int, int]] = []
     supply: list[tuple[int, int]] = []
     search_words: list = []
@@ -814,9 +823,9 @@ def _door_groups(
         if not search_words:
             search_words = list(words)
         collect(words)
-        if battle:
+        if battle or supply_only or (quick and supply):
             break
-    if not battle:
+    if not battle and not supply_only and not (quick and supply):
         # Template 61: 在两个门的远景下整块搜索区读不到门牌，只有切成小块后
         # OCR 才能认出约 18x12 的「战斗」。仅当整块扫描没有战斗门时逐块重试，
         # 一旦找到就停，避免对已经可识别的画面增加开销。
@@ -842,7 +851,7 @@ def _door_groups(
     # badge in a template match.  Once a shop sign is readable, do not let a
     # template-only icon become a battle door: a real battle door will either
     # show its own label or be re-checked after the shop leaves the view.
-    if not battle and not supply:
+    if not battle and not supply and not supply_only:
         for x, y in _door_icon_targets(view):
             # The label OCR finds the door first when it is readable; the icon
             # fills the gap after the floating label has faded near the doorway.
@@ -862,7 +871,7 @@ def _door_groups(
 
 
 def door_choices(
-    view: FrameView,
+    view: FrameView, *, quick: bool = False, supply_only: bool = False,
 ) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
     """Return the leftmost battle and nearest supply targets separately.
 
@@ -870,7 +879,9 @@ def door_choices(
     a room.  Its walk loop uses only the supply target after that commitment,
     so a battle label appearing at the same time cannot divert the approach.
     """
-    battle, supply, _labeled = _door_groups(view)
+    battle, supply, _labeled = _door_groups(
+        view, quick=quick, supply_only=supply_only,
+    )
     return (
         battle[0] if battle else None,
         supply[0] if supply else None,
@@ -878,7 +889,7 @@ def door_choices(
 
 
 def door_choice_details(
-    view: FrameView,
+    view: FrameView, *, quick: bool = False, supply_only: bool = False,
 ) -> tuple[tuple[int, int] | None, tuple[int, int] | None, bool]:
     """Return battle and supply targets plus whether a label found the door.
 
@@ -886,12 +897,25 @@ def door_choice_details(
     template match.  Callers can then ignore a template-only icon while a
     recently seen shop label is merely flickering out for a frame.
     """
-    battle, supply, labeled = _door_groups(view)
+    battle, supply, labeled = _door_groups(
+        view, quick=quick, supply_only=supply_only,
+    )
     return (
         battle[0] if battle else None,
         supply[0] if supply else None,
         labeled,
     )
+
+
+def supply_walk_target(view: FrameView) -> tuple[int, int] | None:
+    """Return the supply sign centre to keep steering onto while walking.
+
+    Only the single full-width search runs: scanning every tile for tiny
+    battle labels took seconds per frame while W was held, and a battle door
+    must not divert a committed supply approach.
+    """
+    _battle, supply, _labeled = _door_groups(view, supply_only=True)
+    return supply[0] if supply else None
 
 
 def _door_targets(

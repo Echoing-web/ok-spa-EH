@@ -548,7 +548,10 @@ class AxisAutoTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             return GuardDecision.deny('training_owns_combat', OWNED_MSG)
         owned_controls = tuple(name for key, name in _MOUSE_CONTROLS.items() if key in owned_probe)
         try:
-            verdict = self._input_guard_check(owned_controls=owned_controls)
+            # This task may already hold synthetic controls from the previous
+            # frame; do not wait inside the guard while keeping them down.
+            # The run loop releases first and retries after its yield window.
+            verdict = self._input_guard_check(owned_controls=owned_controls, wait=False)
         except Exception as exc:
             return GuardDecision.deny(
                 'guard_error', f'输入保护检查失败（{type(exc).__name__}），已停止自动打轴并松开按键')

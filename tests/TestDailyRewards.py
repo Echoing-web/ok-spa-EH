@@ -819,6 +819,113 @@ class TestRewardsRunner(unittest.TestCase):
         self.assertIn("note", text)
 
 
+class UserBusyGuardTests(unittest.TestCase):
+    """A user holding a mouse button or modifier must not fail the task."""
+
+    BUSY = (False, "user_busy",
+            "The user is holding Alt; no synthetic input was sent.")
+    OK = (True, "", "")
+
+    class Session:
+        def __init__(self, decisions):
+            self.decisions = list(decisions)
+            self.events = []
+            self.notes = []
+            self.now = 0.0
+            self.stopped_flag = False
+            self.foreground_flag = True
+
+        def __call__(self):
+            return self.now
+
+        def stopped(self):
+            self.events.append("stopped")
+            return self.stopped_flag
+
+        def foreground(self):
+            self.events.append("foreground")
+            return self.foreground_flag
+
+        def input_ready(self, *, owned_controls=()):
+            self.events.append(("input_ready", tuple(owned_controls)))
+            value = (self.decisions.pop(0) if len(self.decisions) > 1
+                     else self.decisions[0])
+            return value(self) if callable(value) else value
+
+        def sleep(self, seconds):
+            self.events.append("sleep")
+            self.now += seconds
+
+        def log(self, text):
+            self.notes.append(text)
+
+    def make(self, decisions, timeout=20.0, poll=0.1):
+        session = self.Session(decisions)
+        runner = DailyRewardsRunner(session, reader=Mock(), sections=[], clock=session)
+        runner.USER_BUSY_TIMEOUT = timeout
+        runner.USER_BUSY_POLL = poll
+        return runner, session
+
+    def test_user_busy_waits_for_release_then_resumes(self):
+        runner, session = self.make([self.BUSY, self.BUSY, self.OK])
+        runner._check()
+        self.assertEqual(session.events.count("sleep"), 2)
+        self.assertAlmostEqual(session.now, 0.2)
+        self.assertTrue(any("等待松手" in note for note in session.notes))
+        self.assertIn("用户已松开输入，继续任务", session.notes)
+
+    def test_user_busy_times_out_with_the_original_guard_reason(self):
+        runner, session = self.make([self.BUSY], timeout=0.25, poll=0.1)
+        with self.assertRaises(RewardsError) as caught:
+            runner._check()
+        self.assertEqual(caught.exception.code, "user_busy")
+        self.assertIn("holding Alt", str(caught.exception))
+        self.assertEqual(session.events.count("sleep"), 3)
+
+    def test_stop_during_user_busy_wait_ends_as_stopped_without_input(self):
+        def stop(session):
+            session.stopped_flag = True
+            return self.BUSY
+
+        runner, session = self.make([stop, self.OK])
+        with self.assertRaises(RewardsError) as caught:
+            runner._check()
+        self.assertEqual(caught.exception.code, "stopped")
+        self.assertEqual(session.events.count("sleep"), 1)
+        self.assertEqual(
+            [event for event in session.events if isinstance(event, tuple)],
+            [("input_ready", ())],
+        )
+
+    def test_foreground_loss_during_user_busy_wait_ends_as_foreground(self):
+        def blur(session):
+            session.foreground_flag = False
+            return self.BUSY
+
+        runner, session = self.make([blur, self.OK])
+        with self.assertRaises(RewardsError) as caught:
+            runner._check()
+        self.assertEqual(caught.exception.code, "foreground")
+        self.assertEqual(session.events.count("sleep"), 1)
+
+    def test_non_user_busy_refusal_still_fails_without_waiting(self):
+        runner, session = self.make(
+            [(False, "keys_held", "按键被占用"), self.OK])
+        with self.assertRaises(RewardsError) as caught:
+            runner._check()
+        self.assertEqual(caught.exception.code, "keys_held")
+        self.assertEqual(caught.exception.__str__(), "按键被占用")
+        self.assertNotIn("sleep", session.events)
+
+    def test_owned_controls_are_forwarded_to_the_guard(self):
+        runner, session = self.make([self.OK])
+        runner._check(owned_controls=("Left mouse button",))
+        self.assertEqual(
+            [event for event in session.events if isinstance(event, tuple)],
+            [("input_ready", ("Left mouse button",))],
+        )
+
+
 class TestTaskRewardsSession(unittest.TestCase):
     def test_adapter_hovers_and_holds_clicks_and_lowercases_keys(self):
         task = Mock()

@@ -24,30 +24,43 @@ from typing import Any, Mapping
 from src.hover_help import move_description_to_hover
 from src.ui_patch_guard import UI_POLISH_REQUIREMENTS, guard_ui_patch
 
-# Artwork key -> (light theme ink, dark theme ink).  The tile background and
-# border are derived from the same ink so every pair stays visually related.
+# Artwork key -> (light theme fill, dark theme fill).  Every tile is a solid
+# colour block carrying a white glyph, so task identity reads at a glance even
+# in a long list.
 _TASK_TONES = {
-    "daily": ("#5A45D6", "#B4A7FF"),
-    "estate": ("#A56A10", "#F0BE67"),
-    "cardgame": ("#B83A66", "#FF8FB3"),
-    "coffee": ("#9A5A2B", "#E2A878"),
-    "login": ("#2468C9", "#7CB2FF"),
-    "story": ("#0D7C8E", "#67D4E2"),
-    "clues": ("#7450B8", "#C6ABFF"),
-    "battle": ("#B93E38", "#FF9388"),
-    "training": ("#3D7A2E", "#8FD47A"),
-    "assist": ("#C2601C", "#FFAE75"),
-    "profile": ("#7A4BB5", "#C9A6FF"),
-    "bounty": ("#8A6A00", "#F2D36B"),
-    "travel": ("#0F766E", "#5FD6C8"),
-    "qte": ("#4F46C8", "#A8A2FF"),
-    "resolve": ("#16765F", "#6ADBB8"),
-    "dodge": ("#2D6FA8", "#8BC8FF"),
-    "_default": ("#5F5A70", "#C9C4DD"),
+    "daily": ("#4B45D6", "#5A54F0"),
+    "estate": ("#B06A00", "#C57A08"),
+    "cardgame": ("#C02B63", "#DA3C7A"),
+    "coffee": ("#8E4E24", "#A96134"),
+    "coffee_idle": ("#6F5A46", "#857058"),
+    "hotel": ("#2C6E9E", "#3B82B8"),
+    "login": ("#2563EB", "#3B82F6"),
+    "story": ("#0C7E8C", "#12A0B0"),
+    "clues": ("#6D3FC0", "#8055D8"),
+    "battle": ("#C0392B", "#DC4A3A"),
+    "redeem": ("#0E8A5A", "#12A56C"),
+    "training": ("#3F8A2E", "#4FA83A"),
+    "assist": ("#C65D0E", "#E0741F"),
+    "profile": ("#7B3FB8", "#9155CF"),
+    "bounty": ("#947000", "#B5890A"),
+    "travel": ("#0B8070", "#10998A"),
+    "qte": ("#4B45C6", "#5E57E0"),
+    "resolve": ("#0F7A62", "#14947A"),
+    "dodge": ("#2A6EA6", "#3A83BE"),
+    "quest": ("#B45309", "#CD6618"),
+    "prologue": ("#A0522D", "#B96A42"),
+    "inspect": ("#3B6FA8", "#4A83C2"),
+    "newspaper": ("#5C5142", "#746856"),
+    "tradeport": ("#0E6685", "#1380A4"),
+    "gacha": ("#C0247A", "#DC3A94"),
+    "gather_route": ("#4C7A1F", "#5F962E"),
+    "sound": ("#55605F", "#647170"),
+    "keybindings": ("#5B5F72", "#6C7188"),
+    "_default": ("#5A6070", "#6B7387"),
 }
-TASK_ROW_HEIGHT = 68
-TASK_TILE_SIZE = 40
-TASK_HEADER_TILE_SIZE = 50
+TASK_ROW_HEIGHT = 72
+TASK_TILE_SIZE = 44
+TASK_HEADER_TILE_SIZE = 56
 # Below this page width the list and the detail card cannot both stay useful.
 TASK_SINGLE_PANE_WIDTH = 760
 # The shell can afford the expanded sidebar only when there is room left for
@@ -284,6 +297,51 @@ def _tone_key(task) -> str:
     return key if key in _TASK_TONES else "_default"
 
 
+def _qss_color(color, alpha: int | None = None) -> str:
+    """Format a QColor for a generated QSS declaration."""
+    if alpha is None:
+        alpha = color.alpha()
+    if alpha >= 255:
+        return color.name()
+    return f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
+
+
+def _apply_task_row_style(row) -> None:
+    """Give a task row a clear selected state without changing kit QSS."""
+    from ok.ui.qt.kit.theme import theme
+
+    accent = theme.accent()
+    hover = _qss_color(theme.color("control_hover"))
+    selected_fill = _qss_color(accent, 34 if theme.is_dark() else 24)
+    selected_line = _qss_color(accent, 165 if theme.is_dark() else 140)
+    accent_name = accent.name()
+    row.setStyleSheet(
+        "TaskRow { background: transparent; border: 1px solid transparent; "
+        "border-left: 4px solid transparent; border-radius: 12px; }"
+        f"TaskRow:hover {{ background: {hover}; }}"
+        f'TaskRow[selected="true"] {{ background: {selected_fill}; '
+        f"border-color: {selected_line}; border-left-color: {accent_name}; }}"
+    )
+
+
+def _apply_task_section_style(section, tint: str = "accent") -> None:
+    """Style the collapsible task section header with a small category tile."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor
+    from ok.ui.qt.kit.theme import theme
+
+    color = theme.accent() if tint == "accent" else QColor(tint)
+    fill = _qss_color(color, 30 if theme.is_dark() else 22)
+    section.header.setFixedHeight(54)
+    section.rows_layout.setContentsMargins(8, 8, 8, 8)
+    section.rows_layout.setSpacing(6)
+    section.icon_label.setFixedSize(30, 30)
+    section.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    section.icon_label.setStyleSheet(
+        f"QLabel {{ background: {fill}; border-radius: 9px; }}"
+    )
+
+
 @lru_cache(maxsize=1)
 def _task_icon_tile_class():
     from PySide6.QtCore import QPointF, QRectF, QSize, Qt
@@ -348,14 +406,11 @@ def _task_icon_tile_class():
 
             The palette depends only on the task's artwork and the active
             theme. Enabled, waiting, running, and paused tasks all keep the
-            same full-strength identity color; state lives in the row's text
+            same full-strength identity colour; state lives in the row's text
             and controls, not in a muted tile or an overlaid mark.
             """
-            dark = theme.is_dark()
             ink = self._ink()
-            top, bottom = (62, 28) if dark else (42, 18)
-            border = 96 if dark else 74
-            return ink, top, bottom, border, 1.0, 1.0
+            return ink, 255, 255, 150, 1.0, 1.0
 
         def _ink(self) -> QColor:
             light, dark = _TASK_TONES.get(self._tone, _TASK_TONES["_default"])
@@ -371,20 +426,20 @@ def _task_icon_tile_class():
             ink, top_alpha, bottom_alpha, border_alpha, border_width, glyph_opacity = self._paint_style()
             inset = 1.0
             tile = QRectF(inset, inset, size - 2 * inset, size - 2 * inset)
-            radius = size * 0.29
+            radius = size * 0.30
             shape = QPainterPath()
             shape.addRoundedRect(tile, radius, radius)
 
             fill = QLinearGradient(tile.topLeft(), tile.bottomLeft())
-            top = QColor(ink)
+            top = ink.lighter(114)
             top.setAlpha(top_alpha)
-            bottom = QColor(ink)
+            bottom = ink.darker(109)
             bottom.setAlpha(bottom_alpha)
             fill.setColorAt(0.0, top)
             fill.setColorAt(1.0, bottom)
             painter.fillPath(shape, fill)
 
-            edge = QColor(ink)
+            edge = ink.darker(140)
             edge.setAlpha(border_alpha)
             painter.setPen(QPen(edge, border_width))
             painter.drawPath(shape)
@@ -398,7 +453,7 @@ def _task_icon_tile_class():
                     from ok.ui.qt.kit.icons import icon as kit_icon
 
                     source = kit_icon(source, "text")
-                qicon = tinted_icon(source, ink) if self._tone != "_default" else source
+                qicon = tinted_icon(source, QColor("#FFFFFF"))
                 pixmap = qicon.pixmap(QSize(glyph, glyph), self.devicePixelRatioF())
                 width = pixmap.width() / pixmap.devicePixelRatio()
                 height = pixmap.height() / pixmap.devicePixelRatio()
@@ -411,7 +466,7 @@ def _task_icon_tile_class():
                 font.setPixelSize(max(11, round(size * 0.34)))
                 font.setWeight(QFont.Weight.DemiBold)
                 painter.setFont(font)
-                painter.setPen(ink)
+                painter.setPen(QColor("#FFFFFF"))
                 painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._symbol)
             painter.restore()
             painter.end()
@@ -429,10 +484,35 @@ def _task_row_class():
         TaskRow.__init__(self, task, is_trigger, parent)
         self.setFixedHeight(TASK_ROW_HEIGHT)
         layout = self.layout()
-        layout.setContentsMargins(12, 0, 12, 0)
+        layout.setContentsMargins(14, 0, 12, 0)
         layout.setSpacing(12)
         self.tile.setFixedSize(TASK_TILE_SIZE, TASK_TILE_SIZE)
+        for label, role in (
+            (self.name_label, "subtitle"),
+            (self.description_label, "secondary"),
+        ):
+            label.setProperty("role", role)
+            label.style().unpolish(label)
+            label.style().polish(label)
+        if self.action_button is not None:
+            self.action_button.setFixedSize(36, 36)
+        self._apply_row_style()
+        from ok.ui.qt.kit.theme import theme
+
+        theme.changed.connect(self._apply_row_style)
         self._sync_manual_tooltips()
+
+    def _apply_row_style(self):
+        _apply_task_row_style(self)
+
+    def _apply_action_style(self):
+        button = getattr(self, "action_button", None)
+        if button is None:
+            return
+        from ok.ui.qt.tasks.tasks_page import task_active
+
+        button.setFixedSize(36, 36)
+        button.set_variant("danger" if task_active(self.task) else "tonal")
 
     def _sync_manual_tooltips(self):
         # Manual rows show their identity and description inline. Do not
@@ -449,6 +529,7 @@ def _task_row_class():
     def refresh(self):
         TaskRow.refresh(self)
         self.tile.refresh()
+        self._apply_action_style()
         self._sync_manual_tooltips()
         if self.is_trigger:
             from ok import og
@@ -471,6 +552,8 @@ def _task_row_class():
         {
             "__module__": TaskRow.__module__,
             "__init__": __init__,
+            "_apply_row_style": _apply_row_style,
+            "_apply_action_style": _apply_action_style,
             "_sync_manual_tooltips": _sync_manual_tooltips,
             "_elide_description": _elide_description,
             "refresh": refresh,
@@ -482,8 +565,10 @@ def _task_row_class():
 @lru_cache(maxsize=1)
 def _tasks_page_class():
     from PySide6.QtCore import Qt, QTimer
-    from PySide6.QtWidgets import QSizePolicy
+    from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
     from ok.ui.qt.kit.buttons import Button
+    from ok.ui.qt.kit.labels import Label
+    from ok.ui.qt.kit.theme import theme
     from ok.ui.qt.tasks.tasks_page import LIST_WIDTH, TasksPage
 
     class PolishedTasksPage(TasksPage):
@@ -499,6 +584,25 @@ def _tasks_page_class():
             super().__init__(parent, title)
             self._wide_list_policy = self.list_holder.sizePolicy()
             self._showing_task_detail = False
+            self._configure_sections()
+            theme.changed.connect(self._configure_sections)
+
+            root = self.layout()
+            root.setSpacing(12)
+            top = root.itemAt(0).layout()
+            while top.count():
+                top.takeAt(0)
+            top.setSpacing(10)
+            title_box = QVBoxLayout()
+            title_box.setContentsMargins(0, 0, 0, 0)
+            title_box.setSpacing(4)
+            title_box.addWidget(self.title_label)
+            self.subtitle_label = Label("", "secondary", self)
+            self.subtitle_label.setObjectName("taskSummary")
+            title_box.addWidget(self.subtitle_label)
+            top.addLayout(title_box)
+            top.addStretch(1)
+
             self.task_back_button = Button(
                 _tr("返回任务列表", "All tasks"),
                 "chevron-left",
@@ -513,16 +617,63 @@ def _tasks_page_class():
                 _tr("返回任务列表", "Back to the task list")
             )
             self.task_back_button.clicked.connect(self._show_task_list)
-            top = self.layout().itemAt(0).layout()
-            top.insertWidget(0, self.task_back_button, 0, Qt.AlignmentFlag.AlignVCenter)
+            top.addWidget(self.task_back_button, 0, Qt.AlignmentFlag.AlignVCenter)
             self.task_back_button.hide()
             from src.pending_entry import PendingReviewButton
 
             self.global_pending_button = PendingReviewButton(self)
             top.addWidget(self.global_pending_button)
+
+            self.filter_bar = QWidget(self)
+            filter_layout = QHBoxLayout(self.filter_bar)
+            filter_layout.setContentsMargins(0, 0, 0, 0)
+            filter_layout.setSpacing(0)
+            filter_layout.addWidget(self.filter_tabs)
+            filter_layout.addStretch(1)
+            root.insertWidget(1, self.filter_bar)
+
+            self._update_summary()
             self._responsive_ready = True
             self._sync_task_responsive_layout()
             QTimer.singleShot(0, self, self._sync_task_responsive_layout)
+
+        def _configure_sections(self, *_args) -> None:
+            _apply_task_section_style(self.onetime_section, "accent")
+            _apply_task_section_style(self.trigger_section, "#C65D0E")
+
+        def refresh_tasks(self) -> None:
+            super().refresh_tasks()
+            if hasattr(self, "subtitle_label"):
+                self._update_summary()
+            if hasattr(self, "filter_bar"):
+                self._sync_filter_bar()
+
+        def _sync_filter_bar(self) -> None:
+            show = len(self.filter_tabs.keys()) > 1 and not (
+                self._compact_tasks and self._showing_task_detail
+            )
+            self.filter_tabs.setVisible(show)
+            self.filter_bar.setVisible(show)
+
+        def _on_task_event(self, task=None) -> None:
+            super()._on_task_event(task)
+            if hasattr(self, "subtitle_label"):
+                self._update_summary()
+
+        def _update_summary(self) -> None:
+            tasks = list(self.onetime_tasks) + list(self.trigger_tasks)
+            total = len(tasks)
+            if not total:
+                self.subtitle_label.setText(
+                    _tr("还没有可运行的任务", "No tasks available yet")
+                )
+            else:
+                enabled = sum(1 for task in tasks if bool(getattr(task, "enabled", False)))
+                self.subtitle_label.setText(_tr(
+                    f"{total} 个任务 · {enabled} 个已启用",
+                    f"{total} tasks · {enabled} enabled",
+                ))
+            self.subtitle_label.setVisible(True)
 
         def _make_row(self, task, is_trigger: bool):
             row = super()._make_row(task, is_trigger)
@@ -600,9 +751,12 @@ def _tasks_page_class():
                 self.list_holder.setVisible(not self._showing_task_detail)
                 self.detail.setVisible(self._showing_task_detail)
                 self.task_back_button.setVisible(self._showing_task_detail)
-                self.filter_tabs.setVisible(
-                    not self._showing_task_detail and len(self.filter_tabs.keys()) > 1
+                show_filters = (
+                    not self._showing_task_detail
+                    and len(self.filter_tabs.keys()) > 1
                 )
+                self.filter_tabs.setVisible(show_filters)
+                self.filter_bar.setVisible(show_filters)
             else:
                 self._showing_task_detail = False
                 self.list_holder.setSizePolicy(self._wide_list_policy)
@@ -611,7 +765,9 @@ def _tasks_page_class():
                 self.list_holder.show()
                 self.detail.show()
                 self.task_back_button.hide()
-                self.filter_tabs.setVisible(len(self.filter_tabs.keys()) > 1)
+                show_filters = len(self.filter_tabs.keys()) > 1
+                self.filter_tabs.setVisible(show_filters)
+                self.filter_bar.setVisible(show_filters)
             self.layout().activate()
 
     PolishedTasksPage.__name__ = "TasksPage"
@@ -636,7 +792,16 @@ def _task_detail_class():
             # The header is the first item of the card's vertical layout:
             # [title/description column, action buttons].
             header = self.card.layout().itemAt(0).layout()
+            header.setSpacing(16)
             header.insertWidget(0, self.task_icon_tile, 0, Qt.AlignmentFlag.AlignTop)
+            layout = self.card.layout()
+            layout.setContentsMargins(24, 22, 24, 22)
+            layout.setSpacing(16)
+            self.instructions_button.set_variant("subtle")
+            self.edit_button.set_variant("subtle")
+            self.more_button.set_variant("subtle")
+            self.pause_button.set_variant("secondary")
+            self.stop_button.set_variant("danger")
 
         def _set_has_task(self, has_task: bool) -> None:
             super()._set_has_task(has_task)
@@ -823,6 +988,7 @@ def _settings_page_class():
     )
     from ok.ui.qt.kit.icons import icon as kit_icon
     from ok.ui.qt.kit.labels import Label
+    from ok.ui.qt.kit.theme import theme
     from ok.ui.qt.settings.settings_page import SettingsPage
 
     class PolishedSettingsPage(SettingsPage):
@@ -845,6 +1011,18 @@ def _settings_page_class():
             heading = anchor_holder.layout().itemAt(0).widget()
             heading.setObjectName("settingsHeading")
             heading.setContentsMargins(12, 0, 0, 0)
+            subtitle = Label(
+                _tr(
+                    "外观、自动化与通知偏好",
+                    "Appearance, automation and notification preferences",
+                ),
+                "secondary",
+                anchor_holder,
+                word_wrap=True,
+            )
+            subtitle.setObjectName("settingsSubtitle")
+            subtitle.setMaximumWidth(184)
+            anchor_holder.layout().insertWidget(1, subtitle)
             legacy_host = QWidget()
             legacy_host.setLayout(old_layout)
             self._legacy_settings_layout = legacy_host
@@ -905,7 +1083,27 @@ def _settings_page_class():
                 for anchor in self.anchors
             ]
             self.search_box.textChanged.connect(self._apply_settings_search)
+            self._style_anchor_items()
+            theme.changed.connect(self._style_anchor_items)
             self._settings_search_ready = True
+
+        def _style_anchor_items(self, *_args) -> None:
+            from ok.ui.qt.kit.theme import theme
+
+            accent = theme.accent()
+            style = (
+                "AnchorItem { background: transparent; border: 1px solid transparent; "
+                "border-left: 3px solid transparent; border-radius: 8px; "
+                f"padding: 0 10px; text-align: left; color: {theme.color('text_secondary').name()}; }}"
+                f"AnchorItem:hover {{ background: {_qss_color(theme.color('control_hover'))}; "
+                f"color: {theme.color('text').name()}; }}"
+                'AnchorItem[current="true"] { '
+                f"background: {_qss_color(accent, 30 if theme.is_dark() else 22)}; "
+                f"border-color: transparent; border-left-color: {accent.name()}; "
+                f"color: {theme.color('text').name()}; font-weight: 600; }}"
+            )
+            for anchor in self.anchors:
+                anchor.setStyleSheet(style)
 
         @staticmethod
         def _searchable_widget_text(widget):

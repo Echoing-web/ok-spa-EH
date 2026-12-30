@@ -3,10 +3,11 @@ import {
   Unauthorized, ValidationFailed, MAX_REQUEST_BYTES, loginField, passwordField,
   parseJsonStrictBytes, textField,
 } from './validation.js';
-import { RateLimiter, constantTimeEqual, validTokenShape } from './security.js';
+import { RateLimiter, constantTimeEqual, newToken, validTokenShape } from './security.js';
 import {
   API_VERSION, SERVICE_VERSION, WorkshopStore,
 } from './store.js';
+import { SITE_CSS, SITE_HTML, SITE_JS } from './site.js';
 
 const DEFAULT_LIMITS = {
   auth: [20, 60],
@@ -15,7 +16,14 @@ const DEFAULT_LIMITS = {
   comment: [20, 60],
   vote: [120, 60],
   report: [20, 3600],
+  pair_poll: [60, 60],
 };
+
+const SESSION_COOKIE = 'oksp_session';
+const OAUTH_STATE_COOKIE = 'oksp_oauth_state';
+const SESSION_COOKIE_AGE = 30 * 24 * 3600;
+const SITE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+  + "img-src 'self' data:; base-uri 'none'; form-action 'self'";
 
 const globalRateLimiter = new RateLimiter();
 
@@ -95,24 +103,77 @@ async function jsonBody(request, limit = 64 * 1024) {
   return document;
 }
 
+function parseCookies(request) {
+  const header = request.headers.get('Cookie') || '';
+  const result = Object.create(null);
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+    const name = part.slice(0, index).trim();
+    if (!name || name in result) continue;
+    result[name] = part.slice(index + 1).trim();
+  }
+  return result;
+}
+
+function cookieHeader(name, value, maxAge) {
+  return `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+}
+
+function clearCookieHeader(name) {
+  return `${name}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+
+function githubConfig(env) {
+  const id = env.GITHUB_CLIENT_ID || '';
+  const secret = env.GITHUB_CLIENT_SECRET || '';
+  return id && secret ? { id, secret } : null;
+}
+
+function redirectResponse(location, cookies = []) {
+  const headers = new Headers({
+    Location: location,
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  for (const value of cookies) headers.append('Set-Cookie', value);
+  return new Response(null, { status: 302, headers });
+}
+
+function siteResponse(method, text, contentType) {
+  return send(method, 200, new TextEncoder().encode(text), contentType, {
+    'Content-Security-Policy': SITE_CSP,
+    'Vary': 'Accept-Encoding',
+  });
+}
+
 async function authToken(request) {
   const value = request.headers.get('Authorization') || '';
-  if (!value) return '';
-  if (!value.startsWith('Bearer ')) throw new Unauthorized('认证信息格式无效');
-  const token = value.slice(7).trim();
-  if (!validTokenShape(token)) throw new Unauthorized('登录状态无效或已过期');
-  return token;
+  if (value) {
+    if (!value.startsWith('Bearer ')) throw new Unauthorized('认证信息格式无效');
+    const token = value.slice(7).trim();
+    if (!validTokenShape(token)) throw new Unauthorized('登录状态无效或已过期');
+    return { token, cookie: false };
+  }
+  const cookieToken = parseCookies(request)[SESSION_COOKIE] || '';
+  if (!cookieToken) return { token: '', cookie: false };
+  return { token: validTokenShape(cookieToken) ? cookieToken : '', cookie: true };
 }
 
 async function optionalUser(request, store) {
-  const token = await authToken(request);
+  const { token } = await authToken(request);
   if (!token) return null;
   return await store.authenticate(token);
 }
 
 async function requireUser(request, store) {
-  const token = await authToken(request);
+  const { token, cookie } = await authToken(request);
   if (!token) throw new Unauthorized('请先登录工坊账号');
+  if (cookie && request.method !== 'GET' && request.method !== 'HEAD'
+      && request.headers.get('X-Workshop') !== '1') {
+    throw new Forbidden('请求来源无效');
+  }
   const user = await store.authenticate(token);
   if (!user) throw new Unauthorized('登录状态无效或已过期');
   return [user, token];
@@ -152,6 +213,84 @@ function checkLimit(env, bucket, identity) {
 
 async function handleGet(request, env, store, path, query) {
   const method = request.method;
+  if (path === '/' || path === '/index.html') {
+    return siteResponse(method, SITE_HTML, 'text/html; charset=utf-8');
+  }
+  if (path === '/site.js') return siteResponse(method, SITE_JS, 'text/javascript; charset=utf-8');
+  if (path === '/style.css') return siteResponse(method, SITE_CSS, 'text/css; charset=utf-8');
+  if (path === '/api/v1/auth/github') {
+    const config = githubConfig(env);
+    const origin = new URL(request.url).origin;
+    if (!config) return redirectResponse(`${origin}/?login=unconfigured`);
+    const state = newToken();
+    const params = new URLSearchParams({
+      client_id: config.id,
+      redirect_uri: `${origin}/api/v1/auth/github/callback`,
+      scope: 'read:user',
+      state,
+      allow_signup: 'true',
+    });
+    return redirectResponse(`https://github.com/login/oauth/authorize?${params.toString()}`, [
+      cookieHeader(OAUTH_STATE_COOKIE, state, 600),
+    ]);
+  }
+  if (path === '/api/v1/auth/github/callback') {
+    const origin = new URL(request.url).origin;
+    const config = githubConfig(env);
+    const url = new URL(request.url);
+    const code = url.searchParams.get('code') || '';
+    const state = url.searchParams.get('state') || '';
+    const cookies = parseCookies(request);
+    if (!config || !code || !state || !cookies[OAUTH_STATE_COOKIE]
+        || !constantTimeEqual(state, cookies[OAUTH_STATE_COOKIE])) {
+      return redirectResponse(`${origin}/?login=state`, [clearCookieHeader(OAUTH_STATE_COOKIE)]);
+    }
+    try {
+      const tokenResponse = await fetch('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'ok-spa-workshop',
+        },
+        body: JSON.stringify({
+          client_id: config.id,
+          client_secret: config.secret,
+          code,
+          redirect_uri: `${origin}/api/v1/auth/github/callback`,
+        }),
+      });
+      const tokenDocument = await tokenResponse.json();
+      if (!tokenResponse.ok || !tokenDocument || typeof tokenDocument.access_token !== 'string') {
+        return redirectResponse(`${origin}/?login=denied`, [clearCookieHeader(OAUTH_STATE_COOKIE)]);
+      }
+      const profileResponse = await fetch('https://api.github.com/user', {
+        headers: {
+          Authorization: `Bearer ${tokenDocument.access_token}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'ok-spa-workshop',
+        },
+      });
+      const profile = await profileResponse.json();
+      if (!profileResponse.ok || !profile || typeof profile.id !== 'number') {
+        return redirectResponse(`${origin}/?login=denied`, [clearCookieHeader(OAUTH_STATE_COOKIE)]);
+      }
+      const user = await store.loginGithub({
+        id: profile.id,
+        login: typeof profile.login === 'string' ? profile.login : '',
+        name: typeof profile.name === 'string' ? profile.name : '',
+      });
+      const token = await store.createSession(user);
+      return redirectResponse(`${origin}/`, [
+        cookieHeader(SESSION_COOKIE, token, SESSION_COOKIE_AGE),
+        clearCookieHeader(OAUTH_STATE_COOKIE),
+      ]);
+    } catch (error) {
+      if (error instanceof ServiceError) throw error;
+      console.error('github oauth failed', error && error.message ? error.message : error);
+      return redirectResponse(`${origin}/?login=error`, [clearCookieHeader(OAUTH_STATE_COOKIE)]);
+    }
+  }
   if (path === '/api/v1/meta') return sendJson(method, 200, store.meta());
   if (path === '/api/v1/health') {
     return sendJson(method, 200, {
@@ -260,9 +399,24 @@ async function handlePost(request, env, store, path) {
     return sendJson('POST', 200, { token, user });
   }
   if (path === '/api/v1/auth/logout') {
-    const token = await authToken(request);
+    const { token } = await authToken(request);
     if (token) await store.logout(token);
+    const response = sendJson('POST', 200, { ok: true });
+    response.headers.append('Set-Cookie', clearCookieHeader(SESSION_COOKIE));
+    return response;
+  }
+  if (path === '/api/v1/auth/pair') {
+    const [user] = await requireUser(request, store);
+    const body = await jsonBody(request);
+    await store.createPairing(user, body.challenge);
     return sendJson('POST', 200, { ok: true });
+  }
+  if (path === '/api/v1/auth/poll') {
+    checkLimit(env, 'pair_poll', clientIp(request));
+    const body = await jsonBody(request);
+    const result = await store.consumePairing(body.secret);
+    if (!result) return sendJson('POST', 200, { pending: true });
+    return sendJson('POST', 200, { token: result.token, user: result.user });
   }
   if (path === '/api/v1/works') {
     const [user] = await requireUser(request, store);

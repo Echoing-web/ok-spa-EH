@@ -120,6 +120,7 @@ export class WorkshopStore {
     else throw new Error('workshop service has no blob storage binding');
     this.clock = clock;
     this.version = version;
+    this.githubLogin = Boolean(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET);
   }
 
   async _userByLogin(login) {
@@ -153,6 +154,18 @@ export class WorkshopStore {
     return publicUser(await this._userByLogin(login));
   }
 
+  async createSession(user, { now = null } = {}) {
+    const stamp = now === null ? nowSeconds(this.clock) : Math.trunc(now);
+    const token = newToken();
+    const digest = await tokenHash(token);
+    await this.db.batch([
+      ['DELETE FROM sessions WHERE expires <= ?', [stamp]],
+      ['INSERT INTO sessions(token_hash, user_id, created, expires) VALUES(?,?,?,?)',
+        [digest, user.id, stamp, stamp + SESSION_TTL]],
+    ]);
+    return token;
+  }
+
   async login(login, password, { now = null } = {}) {
     if (typeof login !== 'string' || typeof password !== 'string') {
       throw new Unauthorized('用户名或密码错误');
@@ -166,14 +179,72 @@ export class WorkshopStore {
     if (!await verifyPassword(password, row.password_hash, row.password_salt, PBKDF2_ITERATIONS)) {
       throw new Unauthorized('用户名或密码错误');
     }
-    const token = newToken();
-    const digest = await tokenHash(token);
-    await this.db.batch([
-      ['DELETE FROM sessions WHERE expires <= ?', [stamp]],
-      ['INSERT INTO sessions(token_hash, user_id, created, expires) VALUES(?,?,?,?)',
-        [digest, row.id, stamp, stamp + SESSION_TTL]],
-    ]);
+    const token = await this.createSession(row, { now: stamp });
     return [token, publicUser(row)];
+  }
+
+  async loginGithub(profile, { now = null } = {}) {
+    const githubId = profile && profile.id;
+    if (typeof githubId !== 'number' || !Number.isInteger(githubId) || githubId <= 0) {
+      throw new ValidationFailed('GitHub 账号信息无效');
+    }
+    const existing = await this.db.first('SELECT * FROM users WHERE github_id = ?', [githubId]);
+    if (existing) {
+      if (existing.disabled) throw new Forbidden('该账号已被停用');
+      return publicUser(existing);
+    }
+    const stamp = now === null ? nowSeconds(this.clock) : Math.trunc(now);
+    const rawLogin = typeof profile.login === 'string' ? profile.login.trim() : '';
+    let login = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,23}$/.test(rawLogin) ? rawLogin : `gh-${githubId}`;
+    if (login.length > 24 || await this._userByLogin(login)) login = `gh-${githubId}`;
+    if (login.length > 24) login = `gh-${githubId}`.slice(0, 24);
+    if (await this._userByLogin(login)) throw new Conflict('GitHub 账号对应的工坊用户名已被占用');
+    const displaySource = String(profile.name || profile.login || login).trim().slice(0, 32) || login;
+    const displayName = textField(displaySource, '显示名称', 32, {
+      required: false, defaultValue: login,
+    });
+    await this.db.run(
+      'INSERT INTO users(login, display_name, bio, password_hash, password_salt, role, disabled, created, github_id) '
+      + 'VALUES(?,?,?,?,?,?,?,?,?)',
+      [login, displayName, '', '', '', 'user', 0, stamp, githubId],
+    );
+    const row = await this._userByLogin(login);
+    if (!row) throw new Error('GitHub 登录失败');
+    return publicUser(row);
+  }
+
+  async createPairing(user, challenge, { now = null, ttl = 300 } = {}) {
+    if (typeof challenge !== 'string' || !/^[a-f0-9]{64}$/.test(challenge)) {
+      throw new ValidationFailed('配对码无效');
+    }
+    if (!user || typeof user.id !== 'number' || user.id <= 0) {
+      throw new Unauthorized('请先登录工坊账号');
+    }
+    const stamp = now === null ? nowSeconds(this.clock) : Math.trunc(now);
+    await this.db.batch([
+      ['DELETE FROM pairings WHERE expires <= ?', [stamp]],
+      ['INSERT INTO pairings(challenge, user_id, expires) VALUES(?,?,?) '
+        + 'ON CONFLICT(challenge) DO UPDATE SET user_id = excluded.user_id, expires = excluded.expires',
+        [challenge, user.id, stamp + ttl]],
+    ]);
+    return true;
+  }
+
+  async consumePairing(secret, { now = null } = {}) {
+    if (typeof secret !== 'string' || !/^[a-f0-9]{64}$/.test(secret)) {
+      throw new ValidationFailed('登录请求无效');
+    }
+    const stamp = now === null ? nowSeconds(this.clock) : Math.trunc(now);
+    const challenge = await sha256Hex(new TextEncoder().encode(secret));
+    const pairing = await this.db.first(
+      'SELECT * FROM pairings WHERE challenge = ? AND expires > ?', [challenge, stamp],
+    );
+    if (!pairing) return null;
+    await this.db.run('DELETE FROM pairings WHERE challenge = ?', [challenge]);
+    const row = await this.db.first('SELECT * FROM users WHERE id = ? AND disabled = 0', [pairing.user_id]);
+    if (!row) return null;
+    const token = await this.createSession(row, { now: stamp });
+    return { token, user: publicUser(row) };
   }
 
   async authenticate(token, { now = null } = {}) {
@@ -824,6 +895,8 @@ export class WorkshopStore {
         search: true,
         cover: true,
         my_works: true,
+        github_login: this.githubLogin,
+        pairing: this.githubLogin,
         kinds: WORK_KINDS.map(([kind, schema]) => ({ kind, schema })),
       },
       limits: {

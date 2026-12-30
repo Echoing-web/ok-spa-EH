@@ -225,6 +225,38 @@ class TestCoffeeRewardReading(unittest.TestCase):
         self.assertIsNone(read_reward(None, paid_reader))
         self.assertIsNone(read_reward(np.zeros((10, 10, 3), dtype=np.uint8), paid_reader))
 
+    def test_ready_reward_page_with_obtained_item_title(self):
+        # The claim page also uses the "获得道具" heading for the idle-stamina
+        # item; its receipt-sized amount region reads "1/1 耗费空闲行程".
+        both = {
+            "cost_words": ("消耗：20",),
+            "count_words": ("1/1", "耗费空闲行程"),
+            "amount_words": ("20000",),
+            "button_words": ("领取奖励",),
+        }
+        self.assertEqual(
+            parse_reward(
+                balance_words=("54/350",),
+                title_words=("获得道具",),
+                **both,
+            ),
+            ready(54, 350, 20),
+        )
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        regions = {
+            (1735, 29, 1843, 91): ("54/350",),
+            (864, 372, 1054, 450): ("获得道具",),
+            (1190, 900, 1384, 953): ("消耗：", "20"),
+            (895, 574, 1026, 657): ("1/1", "耗费空闲行程"),
+            (895, 705, 1034, 768): ("20000",),
+            (1228, 958, 1346, 1012): ("领取奖励",),
+            (899, 534, 1026, 648): ("1/1", "耗费空闲行程"),
+        }
+        self.assertEqual(
+            read_reward(frame, lambda region: regions.get(tuple(region), ()), expected_cost=20),
+            ready(54, 350, 20),
+        )
+
     def test_adapter_reads_reward_through_public_task_ocr(self):
         task = make_session_task()
         boxes = {

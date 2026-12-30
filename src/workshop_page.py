@@ -1,29 +1,35 @@
 """Workshop page and UI-independent catalog/community controller.
 
-The page browses an explicitly configured workshop service, validates
-downloads, and delegates install/update/uninstall to the public ok-script
-3.0.31 plugin entry points (through :mod:`src.workshop_install`).  Optional
-workshop accounts provide likes, favorites, subscriptions, ratings, comments
-and submissions; all write actions are confirmed and failures keep existing
-state.  There is no built-in service address.
+The page browses the built-in official workshop service (or the service chosen
+via ``OK_SPA_WORKSHOP_URL``), validates downloads, and delegates
+install/update/uninstall to the public ok-script 3.0.31 plugin entry points
+(through :mod:`src.workshop_install`).  Browsing and installing need no
+account; optional workshop accounts provide likes, favorites, subscriptions,
+ratings, comments and submissions; all write actions are confirmed and
+failures keep existing state.
 """
 
 from __future__ import annotations
 
 import gettext
+import json
 import logging
 import os
+import time
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRunnable, QSize, QThreadPool, QTimer, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog,
-    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QSizePolicy, QTextBrowser, QTextEdit,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+    QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox,
+    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from ok.ui.qt.kit import Button, Card, Label
+from ok.ui.qt.kit import Button, ComboBox, Label
+from ok.ui.qt.kit.icons import icon as kit_icon
+from ok.ui.qt.kit.theme import rgba, theme
 from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src.ui_text import uses_simplified_chinese_ui
@@ -34,7 +40,11 @@ from src.workshop_client import (
 from src.workshop_install import (
     WorkshopInstaller, github_import_assets, github_import_plugin, import_local_plugin,
 )
-from src.workshop_axis import KIND as AXIS_KIND, SCHEMA as AXIS_SCHEMA, save as save_axis_payload
+from src.workshop_axis import (
+    KIND as AXIS_KIND, SCHEMA as AXIS_SCHEMA, read as read_axis_payload, save as save_axis_payload,
+)
+from src.workshop_origin import DEFAULT_ORIGIN, is_disabled_value
+from src.workshop_ui import CARD_COVER_HEIGHT, CardHoverTip, CoverLoader, WorkCard
 
 logger = logging.getLogger(__name__)
 
@@ -71,12 +81,16 @@ def _tr(zh: str, en: str) -> str:
 
 
 def configured_origin() -> str:
-    """Return the explicitly configured workshop origin, or '' if unset.
+    """Return the workshop origin to use, or '' when networking is disabled.
 
-    There is deliberately no built-in default endpoint.  Users who self-host
-    a workshop service set ``OK_SPA_WORKSHOP_URL`` (HTTPS or loopback HTTP).
+    The built-in official service is used unless ``OK_SPA_WORKSHOP_URL``
+    overrides it with another HTTPS (or loopback HTTP) origin.  Setting the
+    variable to ``off`` keeps the client offline and leaves only local import.
     """
-    return os.environ.get(ENV_ORIGIN, "").strip()
+    value = os.environ.get(ENV_ORIGIN, "").strip()
+    if is_disabled_value(value):
+        return ""
+    return value or DEFAULT_ORIGIN
 
 
 def _status_label(status: str) -> str:
@@ -167,15 +181,23 @@ class WorkshopController:
     def _require_client(self) -> Client:
         if self.client is None:
             raise WorkshopError(_tr(
-                "未配置工坊服务地址。请把环境变量 OK_SPA_WORKSHOP_URL 设置为你信任的 HTTPS 服务或本机回环地址。",
-                "No workshop service is configured. Set OK_SPA_WORKSHOP_URL to a trusted HTTPS service or a loopback address.",
+                "工坊服务不可用。请检查环境变量 OK_SPA_WORKSHOP_URL（设为 off 会关闭联网）。",
+                "The workshop service is unavailable. Check OK_SPA_WORKSHOP_URL (setting it to off disables networking).",
             ))
         return self.client
 
-    def refresh(self, tab: str = "all") -> tuple[tuple[Work, ...], str]:
+    def refresh(self, view: str = "all") -> tuple[tuple[Work, ...], str]:
         client = self._require_client()
         try:
-            items, login = client.listing(tab)
+            if view == "all":
+                items, login = client.listing("all")
+            elif view == "mine":
+                items, login = client.my_works(), self.login
+            elif view in ("favorites", "subscriptions"):
+                key = "save" if view == "favorites" else "follow"
+                items, login = client.collections(key), self.login
+            else:
+                raise WorkshopError(_tr("未知的工坊视图。", "Unknown workshop view."))
         except WorkshopError as error:
             self.stale = bool(self.items)
             self.error = str(error)
@@ -220,6 +242,9 @@ class WorkshopController:
         payload = client.data(work)
         return save_axis_payload(payload, store=self.axis_store)
 
+    def cover(self, work: Work) -> bytes:
+        return self._require_client().cover(work)
+
     # -- account and community actions ------------------------------------
     def sign_in(self, username: str, password: str, *, register: bool = False,
                 remember: bool = True) -> dict:
@@ -235,6 +260,30 @@ class WorkshopController:
         client = self._require_client()
         result = client.logout()
         self.login = ""
+        return result
+
+    def supports_pairing(self) -> bool:
+        meta = self.meta_info if isinstance(self.meta_info, dict) else {}
+        caps = meta.get("capabilities")
+        return isinstance(caps, dict) and bool(caps.get("pairing") or caps.get("github_login"))
+
+    def discover_capabilities(self) -> dict:
+        """Refresh service capabilities without delaying the public catalog."""
+        if self.client is None:
+            return {}
+        try:
+            self.meta_info = self.client.meta()
+        except WorkshopError as error:
+            logger.info("Workshop capability discovery unavailable: %s", error)
+        return self.meta_info
+
+    def pairing(self):
+        return self._require_client().pairing()
+
+    def poll_pairing(self, secret: str):
+        result = self._require_client().poll_pairing(secret)
+        if result:
+            self.login = str(result.get("login") or "")
         return result
 
     def vote(self, work: Work, key: str, value: int) -> Work:
@@ -423,14 +472,21 @@ class _LoginDialog(QDialog):
 class _SubmitDialog(QDialog):
     """Metadata form for an uploaded plugin archive or axis JSON file."""
 
-    def __init__(self, parent=None, path: str = ""):
+    def __init__(self, parent=None, path: str = "", *, axis_text: str | None = None,
+                 title: str = ""):
         super().__init__(parent)
         self.setWindowTitle(_tr("投稿到工坊", "Submit to workshop"))
         self.path = path
-        suffix = Path(path).suffix.lower() if path else ""
-        self.kind = "plugin" if suffix in (".zip", ".okscript") else "axis"
+        self._axis_text = axis_text
+        if axis_text is not None:
+            self.kind = "axis"
+            display_name = (title or _tr("当前轴", "Current axis")) + ".json"
+        else:
+            suffix = Path(path).suffix.lower() if path else ""
+            self.kind = "plugin" if suffix in (".zip", ".okscript") else "axis"
+            display_name = Path(path).name if path else "-"
         layout = QFormLayout(self)
-        layout.addRow(_tr("文件", "File"), Label(Path(path).name if path else "-", "body", self))
+        layout.addRow(_tr("文件", "File"), Label(display_name, "body", self))
         layout.addRow(_tr("类型", "Kind"),
                       Label(_tr("插件", "Plugin") if self.kind == "plugin" else _tr("战斗轴数据", "Axis data"),
                             "secondary", self))
@@ -438,7 +494,7 @@ class _SubmitDialog(QDialog):
         self.slug_edit.setObjectName("workshopSubmitSlug")
         self.slug_edit.setPlaceholderText(_tr("插件可用清单 file_name；留空自动生成",
                                              "Plugin manifest file_name; blank to auto-generate"))
-        self.title_edit = QLineEdit(self)
+        self.title_edit = QLineEdit(title if axis_text is not None else "", self)
         self.title_edit.setObjectName("workshopSubmitTitle")
         self.title_edit.setMaxLength(48)
         self.version_edit = QLineEdit("1.0.0", self)
@@ -447,10 +503,10 @@ class _SubmitDialog(QDialog):
         self.minimum_edit = QLineEdit("1.0.0", self)
         self.minimum_edit.setObjectName("workshopSubmitMinimum")
         self.minimum_edit.setMaxLength(22)
-        self.category_edit = QLineEdit("utility", self)
+        self.category_edit = QLineEdit("战斗轴" if axis_text is not None else "utility", self)
         self.category_edit.setObjectName("workshopSubmitCategory")
         self.category_edit.setMaxLength(12)
-        self.tags_edit = QLineEdit(self)
+        self.tags_edit = QLineEdit("战斗轴" if axis_text is not None else "", self)
         self.tags_edit.setObjectName("workshopSubmitTags")
         self.tags_edit.setPlaceholderText(_tr("用逗号分隔，最多 8 个", "Comma separated, up to 8"))
         self.license_box = QComboBox(self)
@@ -505,6 +561,13 @@ class _SubmitDialog(QDialog):
             "license": self.license_box.currentData() or "AGPL-3.0-or-later",
         }
 
+    def content(self) -> bytes | None:
+        """Axis payload for an in-memory axis share; file flows read the path instead."""
+        if self._axis_text is None:
+            return None
+        document = {"kind": "axis", "schema": 1, "data": {"text": self._axis_text}}
+        return json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
 
 class WorkshopPage(CustomTab):
     """Workshop browser, installer, optional account and submission UI."""
@@ -523,6 +586,20 @@ class WorkshopPage(CustomTab):
         self._github_repository = ""
         self._github_assets: list[dict] = []
         self._auto_timer: QTimer | None = None
+        self._page = 0
+        self._page_size = 12
+        self._active_category = ""
+        self._cards: dict = {}
+        self._view_tabs: dict = {}
+        self._category_chips: dict = {}
+        self._layout_pending = False
+        self._cover_loader = CoverLoader(self)
+        self._cover_loader.loaded.connect(self._on_cover_loaded)
+        self._pending_axis_share: dict | None = None
+        self._after_login = None
+        self._pair_timer: QTimer | None = None
+        self._pair_secret: str | None = None
+        self._pair_deadline = 0.0
         if client is None and origin is None:
             origin = configured_origin()
         if client is None and origin:
@@ -545,6 +622,7 @@ class WorkshopPage(CustomTab):
         )
         self._signals = _JobSignals(self)
         self._signals.done.connect(self._on_job_done)
+        self._capabilities_checked = False
         self.controller.refresh_installed()
         self._build_ui()
         self._refresh_installed_view()
@@ -576,60 +654,117 @@ class WorkshopPage(CustomTab):
         self.vBoxLayout.addWidget(self.content, 1)
         root = QVBoxLayout(self.content)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(10)
+        root.setSpacing(12)
 
-        intro = Label(
-            _tr(
-                "这里只浏览工坊服务公开的插件目录：下载后校验大小、SHA-256、插件 ID、版本与入口，"
-                "再经 ok-script 公共插件入口安装、更新或删除，重启后生效。"
-                "自动更新只在安装时明确勾选同意后，适用于同一工坊安装、同一分享码的已发布兼容更高版本；"
-                "手动导入（本地 ZIP 或 GitHub）的插件不会被自动更新接管。"
-                "战斗轴数据（kind=axis）只做只读预览，确认后另存到「打轴」为新条目："
-                "不会执行、不会覆盖同名轴、不会改动正在使用的轴，也不会发送键鼠；数据作品不会作为插件安装。"
-                "本页不登录、不收藏、不上传，也不内置任何服务地址。",
-                "Browse only the public plugin catalog of a configured workshop service: downloads are "
-                "checked for size, SHA-256, plugin id, version and entries, then installed, updated or "
-                "removed through ok-script's public plugin entry points; changes take effect after a "
-                "restart. Automatic updates run only after explicit consent at install time and apply "
-                "only to published compatible higher versions of the same share code installed from the "
-                "same workshop; manually imported plugins (local ZIP or GitHub) are never taken over. "
-                "Battle axis data (kind=axis) is only shown in a read-only preview and, after "
-                "confirmation, saved as a new Axis entry: nothing is executed, existing axes are never "
-                "overwritten, the active axis is not changed and no input is sent; data works are never "
-                "installed as plugins. "
-                "Optional workshop accounts enable likes, favorites, subscriptions, ratings and comments; "
-                "signed-in authors can upload plugins or axis JSON files (submissions enter review first). "
-                "Service addresses are never built in; account tokens are kept in memory or protected "
-                "local storage and are never shown in the UI.",
-            ),
-            "secondary", self.content, word_wrap=True,
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        titles = QVBoxLayout()
+        titles.setContentsMargins(0, 0, 0, 0)
+        titles.setSpacing(2)
+        self.title_label = Label(_tr("创意工坊", "Workshop"), "title", self.content)
+        self.title_label.setObjectName("workshopTitle")
+        self.subtitle_label = Label(
+            _tr("插件可运行代码，请核对来源。", "Plugins can run code; verify the source before installing."),
+            "secondary", self.content,
         )
-        intro.setObjectName("workshopIntro")
-        root.addWidget(intro)
+        self.subtitle_label.setObjectName("workshopSubtitle")
+        titles.addWidget(self.title_label)
+        titles.addWidget(self.subtitle_label)
+        header.addLayout(titles)
+        header.addStretch(1)
+        self.login_button = Button(_tr("登录", "Sign in"), variant="secondary", size="small",
+                                   parent=self.content)
+        self.login_button.setObjectName("workshopLogin")
+        self.login_button.setToolTip(_tr("登录后可以点赞、收藏、评分、评论和投稿。",
+                                         "Sign in to like, favorite, rate, comment and submit."))
+        self.login_button.clicked.connect(self._on_login_clicked)
+        self.logout_button = Button(_tr("退出登录", "Sign out"), variant="subtle", size="small",
+                                    parent=self.content)
+        self.logout_button.setObjectName("workshopLogout")
+        self.logout_button.clicked.connect(self._on_logout_clicked)
+        self.logout_button.setVisible(False)
+        self.more_button = Button("⋯", variant="secondary", size="small", parent=self.content)
+        self.more_button.setObjectName("workshopMore")
+        self.more_button.setToolTip(_tr("导入、退出登录与工坊服务信息", "Import, sign out and service info"))
+        self.more_button.clicked.connect(self._on_more_clicked)
+        self.submit_button = Button(_tr("分享作品", "Share work"), icon="plus", variant="primary",
+                                    size="small", parent=self.content)
+        self.submit_button.setObjectName("workshopSubmit")
+        self.submit_button.clicked.connect(self._on_submit_clicked)
+        header.addWidget(self.login_button)
+        header.addWidget(self.logout_button)
+        header.addWidget(self.more_button)
+        header.addWidget(self.submit_button)
+        root.addLayout(header)
 
-        origin_text = self._origin_text()
-        self.origin_label = Label(origin_text, "secondary", self.content, word_wrap=True)
-        self.origin_label.setObjectName("workshopOrigin")
-        root.addWidget(self.origin_label)
+        # Hidden view selector kept for programmatic switching and older callers.
+        self.view_box = QComboBox(self.content)
+        self.view_box.setObjectName("workshopView")
+        for value, zh, en in (
+            ("all", "浏览作品", "Browse works"),
+            ("mine", "我的投稿", "My submissions"),
+            ("favorites", "我的收藏", "My favorites"),
+            ("subscriptions", "我的订阅", "My subscriptions"),
+        ):
+            self.view_box.addItem(_tr(zh, en), value)
+        self.view_box.currentIndexChanged.connect(self._on_view_changed)
+        self.view_box.setVisible(False)
 
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
-        self.refresh_button = Button(_tr("刷新目录", "Refresh"), variant="secondary", size="small", parent=self.content)
-        self.refresh_button.setObjectName("workshopRefresh")
-        self.refresh_button.clicked.connect(self.refresh_catalog)
+        tab_row = QHBoxLayout()
+        tab_row.setSpacing(8)
+        self._tab_group = QButtonGroup(self)
+        self._tab_group.setExclusive(True)
+        for value, zh, en in (
+            ("all", "浏览作品", "Browse works"),
+            ("mine", "我的投稿", "My submissions"),
+            ("favorites", "我的收藏", "My favorites"),
+            ("subscriptions", "我的订阅", "My subscriptions"),
+            ("installed", "已安装", "Installed"),
+        ):
+            tab = QPushButton(_tr(zh, en), self.content)
+            tab.setObjectName("workshopTab")
+            tab.setCheckable(True)
+            tab.setCursor(Qt.CursorShape.PointingHandCursor)
+            tab.clicked.connect(lambda _checked=False, v=value: self._on_tab_clicked(v))
+            self._tab_group.addButton(tab)
+            self._view_tabs[value] = tab
+            tab_row.addWidget(tab)
+        self._view_tabs["all"].setChecked(True)
+        tab_row.addStretch(1)
+
         self.search_edit = QLineEdit(self.content)
         self.search_edit.setObjectName("workshopSearch")
-        self.search_edit.setPlaceholderText(_tr("搜索名称、作者、标签或分享码", "Search name, author, tag or share code"))
+        self.search_edit.setPlaceholderText(_tr("作品名、作者、标签或分享码 SP-123",
+                                                "Work name, author, tag or share code SP-123"))
         self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.returnPressed.connect(self._on_find_clicked)
+        self.search_edit.addAction(
+            kit_icon("search", theme.color("text_tertiary")), QLineEdit.ActionPosition.LeadingPosition,
+        )
+        self.search_edit.setMinimumWidth(220)
+        self.search_edit.setMaximumWidth(460)
+        self.search_edit.returnPressed.connect(self._on_search_return)
         self.search_edit.textChanged.connect(self._on_filter_changed)
-        self.find_button = Button(_tr("查找分享码", "Find code"), variant="secondary", size="small", parent=self.content)
+        tab_row.addWidget(self.search_edit, 1)
+        root.addLayout(tab_row)
+
+        self.find_button = Button(_tr("查找分享码", "Find code"), variant="secondary", size="small",
+                                  parent=self.content)
         self.find_button.setObjectName("workshopFind")
         self.find_button.clicked.connect(self._on_find_clicked)
-        self.category_box = QComboBox(self.content)
-        self.category_box.setObjectName("workshopCategory")
-        self.category_box.currentIndexChanged.connect(self._on_filter_changed)
-        self.sort_box = QComboBox(self.content)
+        self.find_button.setVisible(False)
+
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(8)
+        self.category_host = QWidget(self.content)
+        self.category_host.setObjectName("workshopCategoryHost")
+        self.category_layout = QHBoxLayout(self.category_host)
+        self.category_layout.setContentsMargins(0, 0, 0, 0)
+        self.category_layout.setSpacing(8)
+        self._category_group = QButtonGroup(self)
+        self._category_group.setExclusive(True)
+        filter_row.addWidget(self.category_host)
+        filter_row.addStretch(1)
+        self.sort_box = ComboBox(parent=self.content)
         self.sort_box.setObjectName("workshopSort")
         for value, zh, en in (
             ("updated", "最近更新", "Recently updated"),
@@ -639,32 +774,14 @@ class WorkshopPage(CustomTab):
             ("name", "按名称", "By name"),
         ):
             self.sort_box.addItem(_tr(zh, en), value)
-        self.sort_box.currentIndexChanged.connect(self._on_filter_changed)
-        for widget in (self.refresh_button, self.search_edit, self.find_button, self.category_box, self.sort_box):
-            toolbar.addWidget(widget, 1 if widget is self.search_edit else 0)
-        root.addLayout(toolbar)
-
-        account_row = QHBoxLayout()
-        account_row.setSpacing(8)
-        self.account_label = Label("", "secondary", self.content, word_wrap=True)
-        self.account_label.setObjectName("workshopAccount")
-        self.login_button = Button(_tr("登录 / 注册…", "Sign in / register…"), variant="secondary",
-                                   size="small", parent=self.content)
-        self.login_button.setObjectName("workshopLogin")
-        self.login_button.clicked.connect(self._on_login_clicked)
-        self.logout_button = Button(_tr("退出登录", "Sign out"), variant="subtle", size="small",
-                                    parent=self.content)
-        self.logout_button.setObjectName("workshopLogout")
-        self.logout_button.clicked.connect(self._on_logout_clicked)
-        self.submit_button = Button(_tr("投稿 / 上传…", "Submit / upload…"), variant="secondary",
-                                    size="small", parent=self.content)
-        self.submit_button.setObjectName("workshopSubmit")
-        self.submit_button.clicked.connect(self._on_submit_clicked)
-        account_row.addWidget(self.account_label, 1)
-        account_row.addWidget(self.login_button)
-        account_row.addWidget(self.logout_button)
-        account_row.addWidget(self.submit_button)
-        root.addLayout(account_row)
+        self.sort_box.currentIndexChanged.connect(self._on_sort_changed)
+        filter_row.addWidget(self.sort_box)
+        self.refresh_button = Button(_tr("刷新", "Refresh"), icon="refresh", variant="secondary",
+                                     size="small", parent=self.content)
+        self.refresh_button.setObjectName("workshopRefresh")
+        self.refresh_button.clicked.connect(self.refresh_catalog)
+        filter_row.addWidget(self.refresh_button)
+        root.addLayout(filter_row)
 
         self.status_label = Label("", "secondary", self.content, word_wrap=True)
         self.status_label.setObjectName("workshopStatus")
@@ -676,137 +793,103 @@ class WorkshopPage(CustomTab):
         self.restart_label.setVisible(False)
         root.addWidget(self.restart_label)
 
-        columns = QHBoxLayout()
-        columns.setSpacing(10)
-        left = Card(self.content)
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(12, 10, 12, 10)
-        left_layout.setSpacing(8)
-        catalog_title = Label(_tr("公开目录", "Public catalog"), "body", left)
-        catalog_title.setObjectName("workshopCatalogTitle")
-        left_layout.addWidget(catalog_title)
-        self.list_widget = QListWidget(left)
+        self.stack = QStackedWidget(self.content)
+        self.stack.setObjectName("workshopStack")
+
+        browse_page = QWidget(self.stack)
+        browse_layout = QVBoxLayout(browse_page)
+        browse_layout.setContentsMargins(0, 0, 0, 0)
+        browse_layout.setSpacing(10)
+        self.catalog_scroll = QScrollArea(browse_page)
+        self.catalog_scroll.setObjectName("workshopCatalogScroll")
+        self.catalog_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.catalog_scroll.setWidgetResizable(True)
+        self.catalog_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.catalog_scroll.viewport().setMouseTracking(True)
+        self.catalog_scroll.viewport().installEventFilter(self)
+        self.catalog_tip = CardHoverTip(self.catalog_scroll.viewport())
+        self.catalog_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        # IconMode can retain a zero range on the list's own scroll bar even
+        # after its virtual canvas grows. One visible scrollbar drives that
+        # standard scroll position, keeping offscreen rows paintable.
+        # The outer scroll area directly owns the icon view, so one scrollbar
+        # drives the single range and the last row stays reachable.
+        self.list_widget = QListWidget(self.catalog_scroll)
+        self.catalog_scroll.setWidget(self.list_widget)
+        self.catalog_scroll.verticalScrollBar().valueChanged.connect(self.list_widget.verticalScrollBar().setValue)
+        # Never put a local stylesheet on either viewport: Qt style-sheet
+        # inheritance from a viewport drops the primary Button background fill
+        # for every card control below it, leaving only the border and text.
+        # The list's #workshopList rule and palette keep the viewport transparent.
+        for viewport in (self.catalog_scroll.viewport(), self.list_widget.viewport()):
+            viewport.setAutoFillBackground(False)
         self.list_widget.setObjectName("workshopList")
-        self.list_widget.setMinimumHeight(220)
+        self.list_widget.setViewMode(QListView.ViewMode.IconMode)
+        self.list_widget.setFlow(QListView.Flow.LeftToRight)
+        self.list_widget.setWrapping(True)
+        self.list_widget.setResizeMode(QListView.ResizeMode.Adjust)
+        self.list_widget.setMovement(QListView.Movement.Static)
+        self.list_widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_widget.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_widget.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.list_widget.setMinimumHeight(1)
+        self.list_widget.setSpacing(0)
+        self.list_widget.setUniformItemSizes(False)
+        self.list_widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.list_widget.viewport().setMouseTracking(True)
+        self.list_widget.viewport().installEventFilter(self)
         self.list_widget.currentRowChanged.connect(self._on_selection_changed)
-        left_layout.addWidget(self.list_widget, 1)
-        columns.addWidget(left, 2)
+        browse_layout.addWidget(self.catalog_scroll, 1)
+        pager = QHBoxLayout()
+        pager.setSpacing(8)
+        self.page_label = Label("", "secondary", browse_page)
+        self.page_label.setObjectName("workshopPageLabel")
+        pager.addWidget(self.page_label)
+        pager.addStretch(1)
+        self.prev_button = Button(_tr("上一页", "Previous"), variant="secondary", size="small",
+                                  parent=browse_page)
+        self.prev_button.setObjectName("workshopPrevPage")
+        self.prev_button.clicked.connect(self._on_prev_page)
+        self.next_button = Button(_tr("下一页", "Next"), variant="secondary", size="small",
+                                  parent=browse_page)
+        self.next_button.setObjectName("workshopNextPage")
+        self.next_button.clicked.connect(self._on_next_page)
+        pager.addWidget(self.prev_button)
+        pager.addWidget(self.next_button)
+        browse_layout.addLayout(pager)
+        self.stack.addWidget(browse_page)
 
-        right = Card(self.content)
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(12, 10, 12, 10)
-        right_layout.setSpacing(8)
-        detail_title = Label(_tr("作品详情", "Work details"), "body", right)
-        detail_title.setObjectName("workshopDetailTitle")
-        right_layout.addWidget(detail_title)
-        self.detail_view = QTextBrowser(right)
-        self.detail_view.setObjectName("workshopDetail")
-        self.detail_view.setReadOnly(True)
-        self.detail_view.setOpenLinks(False)
-        self.detail_view.setOpenExternalLinks(False)
-        self.detail_view.setMinimumHeight(200)
-        self.detail_view.setPlainText(_tr("选择一件作品查看详情。", "Select a work to view details."))
-        right_layout.addWidget(self.detail_view, 1)
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
-        self.detail_button = Button(_tr("查看全部版本", "All versions"), variant="secondary", size="small", parent=right)
-        self.detail_button.setObjectName("workshopDetailButton")
-        self.detail_button.clicked.connect(self._on_detail_clicked)
-        self.install_button = Button(_tr("安装", "Install"), variant="primary", size="small", parent=right)
-        self.install_button.setObjectName("workshopInstall")
-        self.install_button.clicked.connect(self._on_install_clicked)
-        self.preview_button = Button(_tr("只读预览", "Preview (read-only)"), variant="secondary", size="small",
-                                     parent=right)
-        self.preview_button.setObjectName("workshopPreview")
-        self.preview_button.setToolTip(_tr(
-            "仅对支持的数据作品（战斗轴 kind=axis）可用：先下载校验，再显示只读预览；不执行、不发送键鼠。",
-            "Available for supported data works (battle axis kind=axis): downloads and verifies, then shows a "
-            "read-only preview; nothing runs and no input is sent.",
-        ))
-        self.preview_button.clicked.connect(self._on_preview_clicked)
-        actions.addWidget(self.preview_button)
-        actions.addWidget(self.detail_button)
-        actions.addWidget(self.install_button)
-        right_layout.addLayout(actions)
-
-        social = QHBoxLayout()
-        social.setSpacing(6)
-        self.author_button = Button(_tr("作者信息", "Author"), variant="subtle", size="small", parent=right)
-        self.author_button.setObjectName("workshopAuthor")
-        self.author_button.clicked.connect(self._on_author_clicked)
-        self.like_button = Button(_tr("点赞", "Like"), variant="secondary", size="small", parent=right)
-        self.like_button.setObjectName("workshopLike")
-        self.like_button.clicked.connect(self._on_like_clicked)
-        self.save_button = Button(_tr("收藏", "Favorite"), variant="secondary", size="small", parent=right)
-        self.save_button.setObjectName("workshopSave")
-        self.save_button.clicked.connect(self._on_save_clicked)
-        self.follow_button = Button(_tr("订阅", "Subscribe"), variant="secondary", size="small", parent=right)
-        self.follow_button.setObjectName("workshopFollow")
-        self.follow_button.clicked.connect(self._on_follow_clicked)
-        self.rate_button = Button(_tr("评分", "Rate"), variant="secondary", size="small", parent=right)
-        self.rate_button.setObjectName("workshopRate")
-        self.rate_button.clicked.connect(self._on_rate_clicked)
-        for widget in (self.author_button, self.like_button, self.save_button,
-                       self.follow_button, self.rate_button):
-            social.addWidget(widget)
-        right_layout.addLayout(social)
-
-        self.comments_list = QListWidget(right)
-        self.comments_list.setObjectName("workshopComments")
-        self.comments_list.setMaximumHeight(90)
-        self.comments_list.currentRowChanged.connect(lambda _row: self._update_buttons())
-        right_layout.addWidget(self.comments_list)
-        comment_row = QHBoxLayout()
-        comment_row.setSpacing(6)
-        self.comment_edit = QLineEdit(right)
-        self.comment_edit.setObjectName("workshopCommentEdit")
-        self.comment_edit.setPlaceholderText(_tr("写评论（最多 500 字）…", "Write a comment (up to 500 characters)…"))
-        self.comment_edit.setMaxLength(500)
-        self.comment_post_button = Button(_tr("发表评论", "Post comment"), variant="secondary",
-                                          size="small", parent=right)
-        self.comment_post_button.setObjectName("workshopCommentPost")
-        self.comment_post_button.clicked.connect(self._on_comment_post_clicked)
-        self.comment_refresh_button = Button(_tr("加载评论", "Load comments"), variant="subtle",
-                                             size="small", parent=right)
-        self.comment_refresh_button.setObjectName("workshopCommentsRefresh")
-        self.comment_refresh_button.clicked.connect(self._on_comments_refresh_clicked)
-        self.comment_delete_button = Button(_tr("删除所选", "Delete selected"), variant="subtle",
-                                            size="small", parent=right)
-        self.comment_delete_button.setObjectName("workshopCommentDelete")
-        self.comment_delete_button.clicked.connect(self._on_comment_delete_clicked)
-        comment_row.addWidget(self.comment_edit, 1)
-        comment_row.addWidget(self.comment_post_button)
-        comment_row.addWidget(self.comment_refresh_button)
-        comment_row.addWidget(self.comment_delete_button)
-        right_layout.addLayout(comment_row)
-        columns.addWidget(right, 3)
-        root.addLayout(columns, 1)
-
-        installed_card = Card(self.content)
-        installed_layout = QVBoxLayout(installed_card)
-        installed_layout.setContentsMargins(12, 10, 12, 10)
-        installed_layout.setSpacing(8)
-        installed_title = Label(_tr("本工坊安装的插件（重启后生效）", "Plugins installed from this workshop (restart to apply)"),
-                                "body", installed_card)
+        # Qt's tooltip popup is native. Register the page so labels that reveal
+        # hidden text get readable foreground/background colors from the kit.
+        theme.install(self)
+        installed_page = QWidget(self.stack)
+        installed_layout = QVBoxLayout(installed_page)
+        installed_layout.setContentsMargins(0, 0, 0, 0)
+        installed_layout.setSpacing(10)
+        installed_title = Label(
+            _tr("本工坊安装的插件（重启后生效）", "Plugins installed from this workshop (restart to apply)"),
+            "body", installed_page,
+        )
         installed_title.setObjectName("workshopInstalledTitle")
         installed_layout.addWidget(installed_title)
-        self.installed_list = QListWidget(installed_card)
+        self.installed_list = QListWidget(installed_page)
         self.installed_list.setObjectName("workshopInstalledList")
-        self.installed_list.setMaximumHeight(120)
+        self.installed_list.setMinimumHeight(140)
         self.installed_list.currentRowChanged.connect(lambda _row: self._update_buttons())
-        installed_layout.addWidget(self.installed_list)
+        installed_layout.addWidget(self.installed_list, 1)
         import_row = QHBoxLayout()
         import_row.setSpacing(8)
-        self.uninstall_button = Button(_tr("卸载所选插件", "Uninstall selected"), variant="subtle", size="small",
-                                       parent=installed_card)
+        self.uninstall_button = Button(_tr("卸载所选插件", "Uninstall selected"), variant="subtle",
+                                       size="small", parent=installed_page)
         self.uninstall_button.setObjectName("workshopUninstall")
         self.uninstall_button.clicked.connect(self._on_uninstall_clicked)
-        self.local_import_button = Button(_tr("导入本地 ZIP…", "Import local ZIP…"), variant="secondary", size="small",
-                                          parent=installed_card)
+        self.local_import_button = Button(_tr("导入本地 ZIP…", "Import local ZIP…"), variant="secondary",
+                                          size="small", parent=installed_page)
         self.local_import_button.setObjectName("workshopImportLocal")
         self.local_import_button.clicked.connect(self._on_import_clicked)
-        self.github_button = Button(_tr("从 GitHub 导入…", "Import from GitHub…"), variant="secondary", size="small",
-                                    parent=installed_card)
+        self.github_button = Button(_tr("从 GitHub 导入…", "Import from GitHub…"), variant="secondary",
+                                    size="small", parent=installed_page)
         self.github_button.setObjectName("workshopImportGitHub")
         self.github_button.setToolTip(_tr(
             "经 ok-script 公共 GitHub 接口读取仓库发布资产，下载后做清单/入口校验并经风险确认再安装；"
@@ -821,7 +904,416 @@ class WorkshopPage(CustomTab):
         import_row.addWidget(self.local_import_button)
         import_row.addWidget(self.github_button)
         installed_layout.addLayout(import_row)
-        root.addWidget(installed_card)
+        self.stack.addWidget(installed_page)
+        root.addWidget(self.stack, 1)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(8)
+        self.account_label = Label("", "secondary", self.content, word_wrap=True)
+        self.account_label.setObjectName("workshopAccount")
+        footer.addWidget(self.account_label, 1)
+        self.origin_label = Label(self._origin_text(), "secondary", self.content)
+        self.origin_label.setObjectName("workshopOrigin")
+        self.origin_label.setToolTip(self._origin_text())
+        footer.addWidget(self.origin_label, 0, Qt.AlignmentFlag.AlignRight)
+        root.addLayout(footer)
+
+        self._build_detail_dialog()
+        theme.changed.connect(self._apply_theme)
+        self._apply_theme()
+
+    def _build_detail_dialog(self) -> None:
+        dialog = QDialog(self)
+        dialog.setObjectName("workshopDetailDialog")
+        dialog.setWindowTitle(_tr("作品详情", "Work details"))
+        dialog.resize(760, 680)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+        self.detail_title_label = Label(_tr("作品详情", "Work details"), "title", dialog)
+        self.detail_title_label.setObjectName("workshopDetailTitle")
+        layout.addWidget(self.detail_title_label)
+        self.detail_view = QTextBrowser(dialog)
+        self.detail_view.setObjectName("workshopDetail")
+        self.detail_view.setReadOnly(True)
+        self.detail_view.setOpenLinks(False)
+        self.detail_view.setOpenExternalLinks(False)
+        self.detail_view.setMinimumHeight(220)
+        self.detail_view.setPlainText(_tr("选择一件作品查看详情。", "Select a work to view details."))
+        layout.addWidget(self.detail_view, 1)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.preview_button = Button(_tr("只读预览", "Preview (read-only)"), variant="secondary",
+                                     size="small", parent=dialog)
+        self.preview_button.setObjectName("workshopPreview")
+        self.preview_button.setToolTip(_tr(
+            "仅对支持的数据作品（战斗轴 kind=axis）可用：先下载校验，再显示只读预览；不执行、不发送键鼠。",
+            "Available for supported data works (battle axis kind=axis): downloads and verifies, then shows a "
+            "read-only preview; nothing runs and no input is sent.",
+        ))
+        self.preview_button.clicked.connect(self._on_preview_clicked)
+        self.detail_button = Button(_tr("查看全部版本", "All versions"), variant="secondary",
+                                    size="small", parent=dialog)
+        self.detail_button.setObjectName("workshopDetailButton")
+        self.detail_button.clicked.connect(self._on_detail_clicked)
+        self.install_button = Button(_tr("安装", "Install"), variant="primary", size="small", parent=dialog)
+        self.install_button.setObjectName("workshopInstall")
+        self.install_button.clicked.connect(self._on_install_clicked)
+        actions.addWidget(self.preview_button)
+        actions.addWidget(self.detail_button)
+        actions.addStretch(1)
+        actions.addWidget(self.install_button)
+        layout.addLayout(actions)
+
+        social = QHBoxLayout()
+        social.setSpacing(6)
+        self.author_button = Button(_tr("作者信息", "Author"), variant="subtle", size="small", parent=dialog)
+        self.author_button.setObjectName("workshopAuthor")
+        self.author_button.clicked.connect(self._on_author_clicked)
+        self.like_button = Button(_tr("点赞", "Like"), variant="secondary", size="small", parent=dialog)
+        self.like_button.setObjectName("workshopLike")
+        self.like_button.clicked.connect(self._on_like_clicked)
+        self.save_button = Button(_tr("收藏", "Favorite"), variant="secondary", size="small", parent=dialog)
+        self.save_button.setObjectName("workshopSave")
+        self.save_button.clicked.connect(self._on_save_clicked)
+        self.follow_button = Button(_tr("订阅", "Subscribe"), variant="secondary", size="small", parent=dialog)
+        self.follow_button.setObjectName("workshopFollow")
+        self.follow_button.clicked.connect(self._on_follow_clicked)
+        self.rate_button = Button(_tr("评分", "Rate"), variant="secondary", size="small", parent=dialog)
+        self.rate_button.setObjectName("workshopRate")
+        self.rate_button.clicked.connect(self._on_rate_clicked)
+        for widget in (self.author_button, self.like_button, self.save_button,
+                       self.follow_button, self.rate_button):
+            social.addWidget(widget)
+        social.addStretch(1)
+        layout.addLayout(social)
+
+        comments_title = Label(_tr("评论", "Comments"), "strong", dialog)
+        layout.addWidget(comments_title)
+        self.comments_list = QListWidget(dialog)
+        self.comments_list.setObjectName("workshopComments")
+        self.comments_list.setMinimumHeight(90)
+        self.comments_list.setMaximumHeight(140)
+        self.comments_list.currentRowChanged.connect(lambda _row: self._update_buttons())
+        layout.addWidget(self.comments_list)
+        comment_row = QHBoxLayout()
+        comment_row.setSpacing(6)
+        self.comment_edit = QLineEdit(dialog)
+        self.comment_edit.setObjectName("workshopCommentEdit")
+        self.comment_edit.setPlaceholderText(_tr("写评论（最多 500 字）…", "Write a comment (up to 500 characters)…"))
+        self.comment_edit.setMaxLength(500)
+        self.comment_post_button = Button(_tr("发表评论", "Post comment"), variant="secondary",
+                                          size="small", parent=dialog)
+        self.comment_post_button.setObjectName("workshopCommentPost")
+        self.comment_post_button.clicked.connect(self._on_comment_post_clicked)
+        self.comment_refresh_button = Button(_tr("加载评论", "Load comments"), variant="subtle",
+                                             size="small", parent=dialog)
+        self.comment_refresh_button.setObjectName("workshopCommentsRefresh")
+        self.comment_refresh_button.clicked.connect(self._on_comments_refresh_clicked)
+        self.comment_delete_button = Button(_tr("删除所选", "Delete selected"), variant="subtle",
+                                            size="small", parent=dialog)
+        self.comment_delete_button.setObjectName("workshopCommentDelete")
+        self.comment_delete_button.clicked.connect(self._on_comment_delete_clicked)
+        comment_row.addWidget(self.comment_edit, 1)
+        comment_row.addWidget(self.comment_post_button)
+        comment_row.addWidget(self.comment_refresh_button)
+        comment_row.addWidget(self.comment_delete_button)
+        layout.addLayout(comment_row)
+
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close_button = Button(_tr("关闭", "Close"), variant="secondary", size="small", parent=dialog)
+        close_button.setObjectName("workshopDetailClose")
+        close_button.clicked.connect(dialog.close)
+        close_row.addWidget(close_button)
+        layout.addLayout(close_row)
+        self.detail_dialog = dialog
+
+    def _apply_theme(self, *_args) -> None:
+        if hasattr(self, 'catalog_tip'):
+            self.catalog_tip.refresh_theme()
+
+        if not hasattr(self, "content") or not hasattr(self, "detail_dialog"):
+            return
+        dark = theme.is_dark()
+
+        def col(name: str) -> str:
+            return theme.color(name).name()
+
+        text = col("text")
+        secondary = col("text_secondary")
+        tertiary = col("text_tertiary")
+        surface = col("surface")
+        surface_alt = col("surface_alt")
+        control_hover = col("control_hover")
+        border = col("border")
+        danger = col("danger")
+        accent = theme.accent().name()
+        active_bg = accent if dark else "#1E2330"
+        tag_bg = rgba(theme.color("accent"), 0.14)
+        qss = f"""
+        QLabel#workshopTitle {{ font-size: 26px; font-weight: 700; color: {text}; }}
+        QLabel#workshopSubtitle {{ font-size: 12px; color: {secondary}; }}
+        QLabel#workshopAccount {{ font-size: 12px; color: {secondary}; }}
+        QLabel#workshopOrigin {{ font-size: 11px; color: {tertiary}; }}
+        QLabel#workshopStatus {{ font-size: 12px; color: {secondary}; }}
+        QLabel#workshopStatus[workshopError="true"] {{ color: {danger}; }}
+        QLabel#workshopRestart {{ color: {text}; }}
+        QLabel#workshopPageLabel {{ font-size: 12px; color: {secondary}; }}
+        QPushButton#workshopTab, QPushButton#workshopChip {{
+            border: 1px solid {border};
+            border-radius: 15px;
+            padding: 5px 14px;
+            background: {surface};
+            color: {secondary};
+            font-size: 13px;
+        }}
+        QPushButton#workshopTab:hover, QPushButton#workshopChip:hover {{
+            background: {control_hover}; color: {text};
+        }}
+        QPushButton#workshopTab:checked, QPushButton#workshopChip:checked {{
+            background: {active_bg}; color: #FFFFFF; border-color: {active_bg};
+        }}
+        QLineEdit#workshopSearch {{
+            border: 1px solid {border}; border-radius: 17px; padding: 5px 12px;
+            background: {surface}; color: {text}; min-height: 24px;
+        }}
+        QLineEdit#workshopSearch:focus {{ border-color: {accent}; }}
+        QFrame#workshopCard {{
+            background: {surface}; border: 1px solid {border}; border-radius: 16px;
+        }}
+        QFrame#workshopCard:hover {{ border-color: {accent}; }}
+        QFrame#workshopCard[selected="true"] {{ border: 2px solid {accent}; }}
+        QLabel#workshopCardTitle {{ color: {text}; font-size: 15px; font-weight: 600; }}
+        QLabel#workshopCardMeta {{ color: {secondary}; font-size: 12px; }}
+        QLabel#workshopCardDesc {{ color: {secondary}; font-size: 12px; }}
+        QLabel#workshopCardTag {{ color: {accent}; background: {tag_bg}; }}
+        QLabel#workshopCardStat {{ color: {tertiary}; font-size: 12px; }}
+        QToolTip {{ color: {text}; background: {surface_alt}; border: 1px solid {border}; padding: 4px 8px; border-radius: 4px; }}
+        QListWidget#workshopList {{ background: transparent; border: none; outline: none; }}
+        QListWidget#workshopList::item {{ background: transparent; border: none; }}
+        QListWidget#workshopList::item:selected {{ background: transparent; }}
+        QListWidget#workshopInstalledList, QListWidget#workshopComments {{
+            background: {surface}; border: 1px solid {border}; border-radius: 12px;
+            padding: 4px; color: {text};
+        }}
+        QTextBrowser#workshopDetail {{
+            background: {surface_alt}; border: 1px solid {border}; border-radius: 12px;
+            padding: 10px; color: {text};
+        }}
+        QDialog#workshopDetailDialog {{ background: {surface}; }}
+        """
+        self.content.setStyleSheet(qss)
+        self.detail_dialog.setStyleSheet(qss)
+        for card in list(self._cards.values()):
+            card.refresh_theme()
+
+    def _on_more_clicked(self) -> None:
+        menu = QMenu(self)
+        import_action = menu.addAction(_tr("导入本地 ZIP…", "Import local ZIP…"))
+        import_action.triggered.connect(self._on_import_clicked)
+        github_action = menu.addAction(_tr("从 GitHub 导入…", "Import from GitHub…"))
+        github_action.triggered.connect(self._on_github_clicked)
+        menu.addSeparator()
+        if self.controller.supports_pairing():
+            password_action = menu.addAction(_tr("账号密码登录…", "Sign in with password…"))
+            password_action.triggered.connect(self._on_password_login_clicked)
+        logout_action = menu.addAction(_tr("退出登录", "Sign out"))
+        logout_action.setEnabled(bool(self.controller.login))
+        logout_action.triggered.connect(self._on_logout_clicked)
+        info_action = menu.addAction(_tr("工坊服务信息", "Workshop service info"))
+        info_action.triggered.connect(self._show_service_info)
+        menu.exec(self.more_button.mapToGlobal(self.more_button.rect().bottomLeft()))
+
+    def _show_service_info(self) -> None:
+        QMessageBox.information(self, _tr("工坊服务信息", "Workshop service info"), self._origin_text())
+
+    def _sync_view_tabs(self, view: str) -> None:
+        for key, button in self._view_tabs.items():
+            if key != "installed":
+                button.setChecked(key == view)
+
+    def _on_tab_clicked(self, value: str) -> None:
+        if value == "installed":
+            self.stack.setCurrentIndex(1)
+            return
+        self.stack.setCurrentIndex(0)
+        index = self.view_box.findData(value)
+        if index < 0:
+            return
+        if self.view_box.currentIndex() != index:
+            self.view_box.setCurrentIndex(index)
+        else:
+            self._on_view_changed()
+
+    def _on_search_return(self) -> None:
+        if parse_share_code(self.search_edit.text().strip()) is not None:
+            self.find_share_code()
+
+    def _set_category(self, value: str) -> None:
+        self._active_category = value or ""
+        self._page = 0
+        self._populate_list()
+
+    def _on_sort_changed(self, *_args) -> None:
+        self._page = 0
+        self._populate_list()
+
+    def _update_pagination(self, total: int) -> None:
+        pages = max(1, (total + self._page_size - 1) // self._page_size)
+        self.page_label.setText(_tr("第 {page} 页 · 共 {total} 件作品", "Page {page} · {total} works").format(
+            page=self._page + 1, total=total))
+        self.prev_button.setEnabled(self._page > 0)
+        self.next_button.setEnabled(self._page + 1 < pages)
+        show = self.controller.loaded or total > 0
+        self._hide_card_tip()
+        self.page_label.setVisible(show)
+        self.prev_button.setVisible(show)
+        self.next_button.setVisible(show)
+
+    def _on_prev_page(self) -> None:
+        if self._page > 0:
+            self._page -= 1
+            self._populate_list()
+
+    def _on_next_page(self) -> None:
+        total = len(self._visible_items())
+        if (self._page + 1) * self._page_size < total:
+            self._page += 1
+            self._populate_list()
+
+    def _relayout_cards(self) -> None:
+        self._hide_card_tip()
+        if not hasattr(self, "list_widget") or not self._cards:
+            return
+        width = self.list_widget.viewport().width()
+        if width < 160:
+            width = max(320, self.content.width() or 960)
+        gap = 12
+        columns = max(1, min(4, max(1, (width + gap) // 300)))
+        card_w = max(220, (width - gap * (columns - 1)) // columns)
+        card_h = 332
+        for row in range(self.list_widget.count()):
+            widget = self.list_widget.itemWidget(self.list_widget.item(row))
+            if widget is None:
+                continue
+            widget.hover_tip_host = getattr(self, "catalog_tip", None)
+            widget._relayout_for_width(card_w)
+            card_h = max(card_h, widget.height())
+        row_h = card_h + gap
+        self.list_widget.setGridSize(QSize(card_w + gap, row_h))
+        for row in range(self.list_widget.count()):
+            item = self.list_widget.item(row)
+            item.setSizeHint(QSize(card_w, card_h))
+            widget = self.list_widget.itemWidget(item)
+            if widget is not None:
+                widget.setFixedSize(card_w, card_h)
+        # QScrollArea gives a viewport-resizable child the viewport size, not
+        # QListView's virtual canvas size. Size the list for all rows and let
+        # the outer scrollbar own the viewport while list cells stay virtual.
+        self.list_widget.setMinimumHeight(max(1, self.list_widget.count()) * row_h)
+        self.catalog_scroll.updateGeometry()
+
+    def _deferred_relayout(self) -> None:
+        self._layout_pending = False
+        self._relayout_cards()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "list_widget") and not self._layout_pending:
+            self._layout_pending = True
+            QTimer.singleShot(60, self._deferred_relayout)
+
+    def _cover_key(self, work: Work):
+        return (self.controller.origin, work.number, work.revision)
+
+    def _apply_cover(self, work: Work, card: WorkCard) -> None:
+        if not work.cover or self.controller.client is None:
+            return
+        key = self._cover_key(work)
+        cached = self._cover_loader.cached(key)
+        if cached:
+            card.set_cover(cached)
+            return
+        self._cover_loader.request(key, lambda w=work: self.controller.cover(w))
+
+    def _on_cover_loaded(self, key, data) -> None:
+        for card in list(self._cards.values()):
+            if self._cover_key(card.work) == key:
+                card.set_cover(data)
+
+    def _hide_card_tip(self) -> None:
+        if hasattr(self, 'catalog_tip'):
+            self.catalog_tip.hide()
+
+    def eventFilter(self, watched, event):
+        tip = getattr(self, 'catalog_tip', None)
+        catalog = getattr(self, 'catalog_scroll', None)
+        list_widget = getattr(self, 'list_widget', None)
+        if tip is not None and catalog is not None and list_widget is not None:
+            viewports = (catalog.viewport(), list_widget.viewport())
+        else:
+            viewports = ()
+        if watched in viewports:
+            typ = event.type()
+            if typ == QEvent.Type.ToolTip:
+                # Suppress Qt's platform tooltip on both viewports: the outer
+                # one sees forwarding from labels, the inner one owns the
+                # list's item tooltip role.  Only CardHoverTip is visible.
+                return True
+            if typ == QEvent.Type.MouseMove:
+                inner = self.list_widget.viewport()
+                if watched is inner:
+                    pos = event.position().toPoint()
+                else:
+                    pos = inner.mapFrom(watched, event.position().toPoint())
+                child = inner.childAt(pos)
+                # The host lives above every card; locate the field under the cursor.
+                if isinstance(child, QLabel) and child.objectName() in ('workshopCardTitle', 'workshopCardMeta', 'workshopCardDesc'):
+                    for card in list(self._cards.values()):
+                        if child in card._elided_labels and child._overflow:
+                            if tip.source() is not child or tip.isHidden():
+                                tip.show_for(child)
+                            else:
+                                tip.place()
+                            break
+                    else:
+                        self._hide_card_tip()
+                else:
+                    self._hide_card_tip()
+            elif typ in (QEvent.Type.Leave, QEvent.Type.Resize, QEvent.Type.Hide):
+                self._hide_card_tip()
+        return super().eventFilter(watched, event)
+
+    def _on_card_action(self, work) -> None:
+        if self._busy is not None or not isinstance(work, Work):
+            return
+        self._select_in_list(work)
+        self._current_work = work
+        self._show_detail(work)
+        self._refresh_comments_view(work.number)
+        self._update_buttons()
+        self._on_install_clicked()
+
+    def _open_detail(self, work) -> None:
+        if not isinstance(work, Work):
+            return
+        self._select_in_list(work)
+        self._current_work = work
+        self._show_detail(work)
+        self._refresh_comments_view(work.number)
+        self._update_buttons()
+        self.detail_dialog.show()
+        self.detail_dialog.raise_()
+        self.detail_dialog.activateWindow()
+
+    def _update_card_selection(self) -> None:
+        current = self._current_work
+        for (number, revision), card in self._cards.items():
+            card.set_selected(
+                current is not None and current.number == number and current.revision == revision,
+            )
 
     def _origin_text(self) -> str:
         if self.controller.client is not None:
@@ -845,36 +1337,46 @@ class WorkshopPage(CustomTab):
             return _tr("工坊服务地址无效：{reason}", "Invalid workshop service address: {reason}").format(
                 reason=self._config_error,
             )
-        return _tr("未配置工坊服务：设置环境变量 OK_SPA_WORKSHOP_URL 后可浏览目录，本地导入仍可用。",
-                   "No workshop service configured: set OK_SPA_WORKSHOP_URL to browse the catalog; "
-                   "local import still works.")
+        return _tr("已关闭工坊联网（OK_SPA_WORKSHOP_URL=off）；本地导入仍可用。",
+                   "Workshop networking is off (OK_SPA_WORKSHOP_URL=off); local import still works.")
 
     def _update_origin_label(self) -> None:
         if hasattr(self, "origin_label"):
-            self.origin_label.setText(self._origin_text())
+            text = self._origin_text()
+            self.origin_label.setText(text)
+            self.origin_label.setToolTip(text)
 
     def _update_account_view(self) -> None:
         if not hasattr(self, "account_label"):
             return
         client = self.controller.client
+        pairing = self.controller.supports_pairing()
         if client is None:
-            text = _tr("未配置工坊服务，账号与投稿不可用。",
-                       "No workshop service configured; accounts and submissions are unavailable.")
+            text = _tr("离线模式：仅可导入本地或 GitHub 插件包。",
+                       "Offline mode: only local or GitHub plugin packages can be imported.")
         elif self.controller.login:
             text = _tr("已登录工坊账号：@{login}", "Signed in as @{login}").format(login=self.controller.login)
         elif getattr(client, "is_authenticated", False):
             text = _tr("已保存登录状态（刷新目录后确认账号）。",
                        "Saved session loaded (refresh the catalog to confirm the account).")
         else:
-            text = _tr("未登录（可浏览公开目录；登录后可点赞、收藏、订阅、评分、评论和投稿）。",
-                       "Not signed in (browse publicly; sign in for likes, favorites, subscriptions, "
-                       "ratings, comments and submissions).")
+            text = _tr("未登录 · 浏览和安装无需账号，登录后可点赞、收藏、评分、评论和投稿。",
+                       "Not signed in · browsing and installing need no account; sign in to like, favorite, "
+                       "rate, comment and submit.")
         self.account_label.setText(text)
+        if hasattr(self, "login_button"):
+            self.login_button.setText(
+                _tr("使用 GitHub 登录", "Sign in with GitHub") if pairing else _tr("登录", "Sign in"))
+            self.login_button.setVisible(not bool(self.controller.login))
+        if hasattr(self, "logout_button"):
+            self.logout_button.setVisible(bool(self.controller.login))
 
     # -- small UI helpers --------------------------------------------------
     def _set_status(self, text: str, *, error: bool = False) -> None:
         self.status_label.setText(text)
         self.status_label.setProperty("workshopError", bool(error))
+        self.status_label.style().unpolish(self.status_label)
+        self.status_label.style().polish(self.status_label)
 
     def _show_restart(self, text: str) -> None:
         self.restart_label.setText(text)
@@ -884,10 +1386,12 @@ class WorkshopPage(CustomTab):
     def _set_busy_ui(self, busy: bool) -> None:
         configured = self.controller.client is not None
         self.refresh_button.setEnabled(not busy and configured)
+        self.view_box.setEnabled(not busy and configured)
         self.find_button.setEnabled(not busy and configured)
+        self.more_button.setEnabled(not busy)
         self.local_import_button.setEnabled(not busy)
         self.github_button.setEnabled(not busy)
-        self.login_button.setEnabled(not busy and configured)
+        self.login_button.setEnabled(not busy and configured and not self._pair_secret)
         self.logout_button.setEnabled(not busy and configured and bool(self.controller.login))
         self.submit_button.setEnabled(not busy and configured)
         self.comment_post_button.setEnabled(not busy and configured)
@@ -916,19 +1420,50 @@ class WorkshopPage(CustomTab):
         return self._busy is None
 
     # -- catalog -----------------------------------------------------------
+    def _current_view(self) -> str:
+        return self.view_box.currentData() or "all"
+
+    def _on_view_changed(self, *_args) -> None:
+        view = self._current_view()
+        self._sync_view_tabs(view)
+        self.stack.setCurrentIndex(0)
+        if self.controller.client is None or self._busy is not None:
+            return
+        self._page = 0
+        if view != "all" and not self.controller.login and not getattr(
+                self.controller.client, "is_authenticated", False):
+            self.controller.items = ()
+            self.controller.loaded = False
+            self._refresh_categories()
+            self._populate_list()
+            self._update_buttons()
+            self._set_status(_tr("登录后可查看我的投稿、收藏和订阅。", "Sign in to see your submissions, favorites and subscriptions."),
+                             error=True)
+            return
+        self.search_edit.blockSignals(True)
+        self.search_edit.clear()
+        self.search_edit.blockSignals(False)
+        self.controller.items = ()
+        self.controller.loaded = False
+        self._current_work = None
+        self._refresh_categories()
+        self._populate_list()
+        self._update_buttons()
+        self._start_job(("refresh", view), lambda v=view: self.controller.refresh(v))
+
     def refresh_catalog(self) -> bool:
         if self.controller.client is None:
-            text = _tr(
-                "未配置工坊服务地址。请把环境变量 OK_SPA_WORKSHOP_URL 设置为你信任的 HTTPS 服务或本机回环地址。",
-                "No workshop service is configured. Set OK_SPA_WORKSHOP_URL to a trusted HTTPS service or a loopback address.",
-            )
             if self._config_error:
                 text = _tr("工坊服务地址无效：{reason}", "Invalid workshop service address: {reason}").format(
                     reason=self._config_error,
                 )
+            else:
+                text = _tr("已关闭工坊联网（OK_SPA_WORKSHOP_URL=off）；本地导入仍可用。",
+                           "Workshop networking is off (OK_SPA_WORKSHOP_URL=off); local import still works.")
             self._set_status(text, error=True)
             return False
-        return self._start_job(("refresh",), lambda: self.controller.refresh("all"))
+        view = self._current_view()
+        return self._start_job(("refresh", view), lambda v=view: self.controller.refresh(v))
 
     def _on_auto_timer(self) -> None:
         """Periodic catalog refresh; applies consented automatic updates."""
@@ -936,30 +1471,46 @@ class WorkshopPage(CustomTab):
             self.refresh_catalog()
 
     def _on_filter_changed(self, *_args) -> None:
+        self._page = 0
         self._refresh_categories()
         self._populate_list()
 
     def _refresh_categories(self) -> None:
-        categories = sorted({work.category for work in self.controller.items})
-        current = self.category_box.currentData() or ""
-        existing = [self.category_box.itemData(index) for index in range(self.category_box.count())]
+        categories = sorted({work.category for work in self.controller.items if work.category})
+        if self._active_category and self._active_category not in categories:
+            self._active_category = ""
         wanted = [""] + categories
-        if existing == wanted:
+        if list(self._category_chips.keys()) == wanted:
+            for value, chip in self._category_chips.items():
+                chip.setChecked(value == self._active_category)
             return
-        self.category_box.blockSignals(True)
-        self.category_box.clear()
-        self.category_box.addItem(_tr("全部分类", "All categories"), "")
-        for category in categories:
-            self.category_box.addItem(category, category)
-        index = self.category_box.findData(current)
-        self.category_box.setCurrentIndex(max(index, 0))
-        self.category_box.blockSignals(False)
+        for button in self._category_chips.values():
+            self._category_group.removeButton(button)
+            button.deleteLater()
+        self._category_chips.clear()
+        while self.category_layout.count():
+            item = self.category_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        for value in wanted:
+            label = _tr("全部类型", "All types") if value == "" else value
+            chip = QPushButton(label, self.category_host)
+            chip.setObjectName("workshopChip")
+            chip.setCheckable(True)
+            chip.setChecked(value == self._active_category)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.clicked.connect(lambda _checked=False, v=value: self._set_category(v))
+            self._category_group.addButton(chip)
+            self.category_layout.addWidget(chip)
+            self._category_chips[value] = chip
+        self.category_layout.addStretch(1)
 
     def _visible_items(self) -> list[Work]:
         query = self.search_edit.text().strip()
         if parse_share_code(query) is not None:
             query = ""
-        category = self.category_box.currentData() or ""
+        category = self._active_category
         sort = self.sort_box.currentData() or "updated"
         items = [work for work in self.controller.items if work.matches(query, category)]
         if sort == "downloads":
@@ -976,28 +1527,77 @@ class WorkshopPage(CustomTab):
 
     def _populate_list(self) -> None:
         previous = self._current_work
+        visible_all = self._visible_items()
+        total = len(visible_all)
+        pages = max(1, (total + self._page_size - 1) // self._page_size)
+        self._page = max(0, min(self._page, pages - 1))
+        start = self._page * self._page_size
+        visible = visible_all[start:start + self._page_size]
         self.list_widget.blockSignals(True)
         self.list_widget.clear()
+        self._cards = {}
         selected_row = -1
-        for work in self._visible_items():
+        stats_labels = {
+            "downloads": _tr("下载", "Downloads"),
+            "likes": _tr("点赞", "Likes"),
+            "rating": _tr("评分", "Rating"),
+            "rating_tip": _tr("平均评分", "Average rating"),
+            "install": _tr("安装", "Install"),
+        }
+        for work in visible:
             suffix = ""
             if self.controller.installed_entry(work.id) is not None:
                 if work.id in self.controller.pending_changes():
                     suffix = _tr("  ·  等待重启", "  ·  restart pending")
                 else:
                     suffix = _tr("  ·  已安装", "  ·  installed")
+            elif work.status != "published":
+                suffix = "  ·  " + _status_label(work.status)
             elif not work.is_plugin:
                 if self._supports_preview(work):
                     suffix = _tr("  ·  战斗轴数据", "  ·  axis data")
                 else:
                     suffix = _tr("  ·  暂不支持", "  ·  unsupported")
-            label = f"{work.name}  ·  v{work.version}  ·  @{work.author}{suffix}"
-            item = QListWidgetItem(label)
+            overview = "  ·  ".join(
+                part for part in (
+                    _kind_label(work.kind, work.schema),
+                    work.category,
+                    f"@{work.author}",
+                    work.code,
+                ) if part
+            )
+            label = f"{work.name}  ·  v{work.version}{suffix}\n{overview}"
+            # WorkCard is the sole visible presentation. Native item text is
+            # painted by the list delegate independently of the item widget and
+            # overprints the card, so keep display text empty and expose the
+            # details only to assistive technology.
+            item = QListWidgetItem("")
             item.setData(Qt.ItemDataRole.UserRole, work)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, label)
+            # No native item tooltip: QListWidget paints it as a black box on
+            # top of our themed CardHoverTip.  Overflow labels own the tip.
             self.list_widget.addItem(item)
+            card = WorkCard(work, kind_text=_kind_label(work.kind, work.schema),
+                            stats_labels=stats_labels, hover_tip_host=getattr(self, 'catalog_tip', None))
+            card.install_clicked.connect(self._on_card_action)
+            card.open_clicked.connect(self._open_detail)
+            self.list_widget.setItemWidget(item, card)
+            self._cards[(work.number, work.revision)] = card
+            state, action_label, enabled, _candidate = self._action(work)
+            card.set_action(action_label, enabled and self._busy is None,
+                            state in ("install", "update", "preview"))
+            self._apply_cover(work, card)
             if previous is not None and work.number == previous.number and work.revision == previous.revision:
                 selected_row = self.list_widget.count() - 1
+        if not visible and self.controller.loaded:
+            hint = (_tr("暂无可浏览的作品。", "No works to show yet.")
+                    if self._current_view() == "all"
+                    else _tr("这里还没有作品。", "Nothing here yet."))
+            if previous is None:
+                self.detail_view.setPlainText(hint)
         self.list_widget.blockSignals(False)
+        self._relayout_cards()
+        self._update_pagination(total)
         if selected_row >= 0:
             self.list_widget.setCurrentRow(selected_row)
             self._current_work = previous
@@ -1010,7 +1610,7 @@ class WorkshopPage(CustomTab):
         elif previous is not None and self.list_widget.currentRow() < 0:
             # The selected work was filtered out; keep its detail visible only
             # while the filter is empty (e.g. right after a share-code lookup).
-            if not self.search_edit.text().strip() and not (self.category_box.currentData() or ""):
+            if not self.search_edit.text().strip() and not self._active_category:
                 self._select_in_list(previous)
             else:
                 self._current_work = None
@@ -1056,7 +1656,6 @@ class WorkshopPage(CustomTab):
             _tr("状态：{status}    最低助手版本：v{minimum}",
                 "Status: {status}    Minimum app version: v{minimum}").format(
                 status=_status_label(work.status), minimum=work.minimum),
-            f"SHA-256: {work.sha256}",
             _tr("标签：{tags}", "Tags: {tags}").format(tags=", ".join(work.tags) or "-"),
             "",
             _tr("说明：", "Description:"),
@@ -1080,11 +1679,14 @@ class WorkshopPage(CustomTab):
                     f"  v{version.version}  ·  {_status_label(version.status)}  ·  {version.size} bytes  ·  "
                     f"SHA-256 {version.sha256[:12]}…{marker}"
                 )
+        lines += ["", _tr("文件校验：SHA-256 {sha}", "File check: SHA-256 {sha}").format(sha=work.sha256)]
         return "\n".join(lines)
 
     def _show_detail(self, work: Work) -> None:
         versions = self.controller.detail_versions.get(work.number)
         self.detail_view.setPlainText(self._detail_text(work, versions))
+        if hasattr(self, "detail_title_label"):
+            self.detail_title_label.setText(f"{work.name}  ·  v{work.version}")
 
     def _refresh_comments_view(self, number) -> None:
         if not hasattr(self, "comments_list"):
@@ -1193,7 +1795,7 @@ class WorkshopPage(CustomTab):
                             _tr("需要助手 v{minimum} 或更高", "Requires app v{minimum} or newer").format(
                                 minimum=work.minimum),
                             False, None)
-                return ("preview", _tr("另存到打轴…", "Save to Axis…"), True, None)
+                return ("preview", _tr("下载到打轴", "Download to Axis"), True, None)
             return ("unsupported", _tr("暂不支持该作品类型", "Unsupported work type"), False, None)
         if work.status != "published":
             return ("unavailable", _status_label(work.status), False, None)
@@ -1215,6 +1817,12 @@ class WorkshopPage(CustomTab):
         _state, label, enabled, _candidate = self._action(work)
         self.install_button.setText(label)
         self.install_button.setEnabled(enabled and self._busy is None)
+        for card in list(getattr(self, "_cards", {}).values()):
+            state, card_label, card_enabled, _candidate = self._action(card.work)
+            card.set_action(card_label, card_enabled and self._busy is None,
+                            state in ("install", "update", "preview"))
+        if hasattr(self, "_cards"):
+            self._update_card_selection()
         self.preview_button.setEnabled(self._can_preview(work) and self._busy is None)
         self.detail_button.setEnabled(work is not None and self.controller.client is not None and self._busy is None)
         namespace = self._selected_installed_namespace()
@@ -1226,7 +1834,7 @@ class WorkshopPage(CustomTab):
         configured = self.controller.client is not None
         self.refresh_button.setEnabled(self._busy is None and configured)
         self.find_button.setEnabled(self._busy is None and configured)
-        self.login_button.setEnabled(self._busy is None and configured)
+        self.login_button.setEnabled(self._busy is None and configured and not self._pair_secret)
         self.logout_button.setEnabled(self._busy is None and configured and bool(self.controller.login))
         self.submit_button.setEnabled(self._busy is None and configured)
         busy = self._busy is not None
@@ -1449,9 +2057,69 @@ class WorkshopPage(CustomTab):
             dialog.deleteLater()
 
     def _on_login_clicked(self) -> None:
+        if self.controller.client is None or self._busy is not None:
+            return
+        if self.controller.supports_pairing():
+            self.start_browser_login()
+            return
+        if not self._capabilities_checked:
+            # Opening the catalog must not wait on an older service or a missing
+            # /meta route.  A login click still gets one chance to discover a
+            # capable service before falling back to its password dialog.
+            self._capabilities_checked = True
+            self._set_status(_tr("正在读取工坊登录方式…", "Checking workshop sign-in options…"))
+            self._start_job(("capabilities",), self.controller.discover_capabilities)
+            return
+        self._on_password_login_clicked()
+
+    def _on_password_login_clicked(self) -> None:
         value = self._prompt_login()
         if value:
             self.login_account(value[0], value[1], register=value[2])
+
+    def start_browser_login(self) -> bool:
+        """Open the workshop website in the browser and poll for the paired session."""
+        if self._busy is not None or self.controller.client is None or not self.controller.supports_pairing():
+            return False
+        try:
+            secret, code, url = self.controller.pairing()
+        except WorkshopError as error:
+            self._set_status(_tr("登录失败：{reason}", "Sign-in failed: {reason}").format(reason=error), error=True)
+            return False
+        if not QDesktopServices.openUrl(QUrl(url)):
+            self._set_status(_tr("浏览器未能打开，请重试。", "The browser could not be opened; please try again."),
+                             error=True)
+            return False
+        self._pair_secret = secret
+        self._pair_deadline = time.monotonic() + 300
+        self._set_status(_tr(
+            "配对码 {code} · 请在浏览器中登录 GitHub 并核对相同配对码，5 分钟内有效。",
+            "Pairing code {code} · sign in with GitHub in the browser and check the matching code within 5 minutes.",
+        ).format(code=code))
+        if self._pair_timer is None:
+            self._pair_timer = QTimer(self)
+            self._pair_timer.setInterval(3000)
+            self._pair_timer.timeout.connect(self._poll_pairing)
+        self._pair_timer.start()
+        self._update_buttons()
+        return True
+
+    def _poll_pairing(self) -> None:
+        if not self._pair_secret or self._busy is not None:
+            return
+        if time.monotonic() > self._pair_deadline:
+            self._stop_pairing(_tr("登录已超时，请重新登录。", "Sign-in timed out; please try again."), error=True)
+            return
+        secret = self._pair_secret
+        self._start_job(("pair_poll",), lambda: self.controller.poll_pairing(secret))
+
+    def _stop_pairing(self, text: str = "", *, error: bool = False) -> None:
+        if self._pair_timer is not None:
+            self._pair_timer.stop()
+        self._pair_secret = None
+        if text:
+            self._set_status(text, error=error)
+        self._update_buttons()
 
     def login_account(self, username: str, password: str, *, register: bool = False,
                       remember: bool = True) -> bool:
@@ -1624,7 +2292,7 @@ class WorkshopPage(CustomTab):
         if value:
             self.submit_path(value[0], value[1])
 
-    def _confirm_submit(self, metadata: dict, path: str) -> bool:
+    def _confirm_submit(self, metadata: dict, source_name: str) -> bool:
         return self._ask(
             _tr("投稿到创意工坊", "Submit to workshop"),
             _tr(
@@ -1634,7 +2302,26 @@ class WorkshopPage(CustomTab):
                 "becomes public after approval; make sure it contains no personal configs, account "
                 "data or unauthorised code. Continue?",
             ).format(title=str(metadata.get("title", "")), version=str(metadata.get("version", "")),
-                     name=Path(path).name),
+                     name=source_name),
+        )
+
+    def _submit_content(self, metadata: dict, content: bytes, source_name: str, *,
+                        confirmed: bool = False) -> bool:
+        if self._busy is not None or self.controller.client is None:
+            return False
+        if not self._require_account(_tr("投稿", "submitting")):
+            return False
+        if len(content) > 8 * 1024 * 1024:
+            self._set_status(_tr("投稿失败：文件超过 8 MiB", "Submission failed: file exceeds 8 MiB"),
+                             error=True)
+            return False
+        if not confirmed and not self._confirm_submit(metadata, source_name):
+            self._set_status(_tr("已取消投稿。", "Submission cancelled."))
+            return False
+        payload = dict(metadata)
+        return self._start_job(
+            ("submit", source_name),
+            lambda: self.controller.submit(payload, content),
         )
 
     def submit_path(self, metadata: dict, path: str, *, confirmed: bool = False) -> bool:
@@ -1648,18 +2335,63 @@ class WorkshopPage(CustomTab):
                 raise OSError("文件不存在")
             if source.stat().st_size > 8 * 1024 * 1024:
                 raise OSError("文件超过 8 MiB")
+            content = source.read_bytes()
         except OSError as error:
             self._set_status(_tr("无法读取投稿文件：{reason}", "Cannot read submission file: {reason}").format(
                 reason=error), error=True)
             return False
-        if not confirmed and not self._confirm_submit(metadata, path):
-            self._set_status(_tr("已取消投稿。", "Submission cancelled."))
+        return self._submit_content(metadata, content, source.name, confirmed=confirmed)
+
+    def _logged_in(self) -> bool:
+        client = self.controller.client
+        return bool(self.controller.login) or bool(getattr(client, "is_authenticated", False))
+
+    def share_axis_text(self, text: str, *, name: str = "") -> bool:
+        """Open the submission flow for an in-memory axis text (from the Axis page)."""
+        try:
+            axis = read_axis_payload({"text": text})
+        except ValueError as error:
+            self._set_status(str(error), error=True)
             return False
-        payload = dict(metadata)
-        return self._start_job(
-            ("submit", source.name),
-            lambda: self.controller.submit(payload, source.read_bytes()),
-        )
+        self._pending_axis_share = {"text": text, "name": name or axis.name}
+        if self.controller.client is None:
+            self._pending_axis_share = None
+            self._set_status(_tr("工坊服务不可用，无法分享轴。",
+                                 "Workshop service is unavailable; cannot share the axis."), error=True)
+            return False
+        if not self._logged_in():
+            self._after_login = self._continue_axis_share
+            value = self._prompt_login()
+            if not value:
+                self._after_login = None
+                self._pending_axis_share = None
+                self._set_status(_tr("已取消投稿。", "Submission cancelled."))
+                return False
+            return self.login_account(value[0], value[1], register=value[2])
+        return self._continue_axis_share()
+
+    def _continue_axis_share(self) -> bool:
+        self._after_login = None
+        pending = self._pending_axis_share
+        if not pending:
+            return False
+        if self._busy is not None:
+            return False
+        if not self._logged_in():
+            self._set_status(_tr("请先登录工坊账号后再投稿。", "Please sign in to the workshop before submitting."),
+                             error=True)
+            return False
+        dialog = _SubmitDialog(self, axis_text=pending["text"], title=pending["name"])
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                self._set_status(_tr("已取消投稿。", "Submission cancelled."))
+                return False
+            metadata = dialog.metadata()
+            content = dialog.content() or b""
+        finally:
+            dialog.deleteLater()
+        source_name = (metadata.get("title") or pending["name"] or "axis") + ".json"
+        return self._submit_content(metadata, content, source_name)
 
     # -- axis data works (read-only preview / save-as) ---------------------
     def preview_work(self, work: Work) -> bool:
@@ -1853,12 +2585,20 @@ class WorkshopPage(CustomTab):
         self._set_busy_ui(False)
         kind = tag[0] if isinstance(tag, tuple) and tag else ""
         if kind == "refresh":
+            view = tag[1] if len(tag) > 1 else "all"
             if error:
                 if self.controller.items:
                     text = _tr("无法连接工坊，已保留上次加载的目录。", "Cannot reach the workshop; showing the last loaded catalog.")
                     text += f"（{error}）" if "（" not in error else f" ({error})"
                 else:
                     text = _tr("无法连接工坊：{reason}", "Cannot reach the workshop: {reason}").format(reason=error)
+                    if self.controller.origin == DEFAULT_ORIGIN:
+                        text += _tr(
+                            "。请检查网络；若当前网络访问不了该地址，可在启动前设置环境变量 "
+                            "OK_SPA_WORKSHOP_URL 指向其他工坊服务。",
+                            ". Check your network; if this address is unreachable here, set the "
+                            "OK_SPA_WORKSHOP_URL environment variable before launching to use another service.",
+                        )
                 self._set_status(text, error=True)
             else:
                 self._refresh_categories()
@@ -1866,11 +2606,21 @@ class WorkshopPage(CustomTab):
                 self._refresh_installed_view()
                 self._update_origin_label()
                 self._update_account_view()
+                self._capabilities_checked = True
                 count = len(self.controller.items)
-                self._set_status(_tr("已加载 {count} 件公开作品。", "Loaded {count} public works.").format(count=count))
+                if view == "all":
+                    self._set_status(_tr("已加载 {count} 件公开作品。", "Loaded {count} public works.").format(count=count))
+                else:
+                    self._set_status(_tr("已加载 {count} 件作品。", "Loaded {count} works.").format(count=count))
                 if self.controller.pending_auto_updates():
                     if self._start_job(("auto_update",), self.controller.apply_auto_updates):
                         return
+        elif kind == "capabilities":
+            self._update_account_view()
+            if self.controller.supports_pairing():
+                self.start_browser_login()
+            elif self._current_view() == "all":
+                self._on_password_login_clicked()
         elif kind == "lookup":
             if error:
                 self._set_status(_tr("查找失败：{reason}", "Lookup failed: {reason}").format(reason=error), error=True)
@@ -1936,15 +2686,47 @@ class WorkshopPage(CustomTab):
                 self._set_status(_tr("已另存为「{name}」，到「打轴」里选用。正在使用的轴没有改动。",
                                      "Saved as '{name}'; pick it in Axis. The active axis was not changed.").format(
                     name=name))
+        elif kind == "pair_poll":
+            if not error and result:
+                login = str(result.get("login") or self.controller.login)
+                self._stop_pairing()
+                self.controller.login = login
+                self._update_account_view()
+                self._set_status(_tr("已登录工坊账号 @{login}。", "Signed in as @{login}.").format(login=login))
+                self._update_buttons()
+                self.refresh_catalog()
+                return
+            if time.monotonic() > self._pair_deadline:
+                self._stop_pairing(_tr("登录已超时，请重新登录。", "Sign-in timed out; please try again."),
+                                   error=True)
         elif kind == "login":
             if error:
+                self._after_login = None
+                self._pending_axis_share = None
                 self._set_status(_tr("登录失败：{reason}", "Sign-in failed: {reason}").format(reason=error), error=True)
             else:
                 self._update_account_view()
                 login = str((result or {}).get("login") or self.controller.login)
                 self._set_status(_tr("已登录工坊账号 @{login}。", "Signed in as @{login}.").format(login=login))
+                callback = self._after_login
+                self._after_login = None
+                if callable(callback):
+                    callback()
+                    return
+                if self._current_view() != "all":
+                    self.refresh_catalog()
+                    return
         elif kind == "logout":
             self._update_account_view()
+            if self._current_view() != "all":
+                self.view_box.blockSignals(True)
+                self.view_box.setCurrentIndex(0)
+                self.view_box.blockSignals(False)
+                self._sync_view_tabs("all")
+                self.stack.setCurrentIndex(0)
+                self.controller.items = ()
+                self._refresh_categories()
+                self._populate_list()
             if error:
                 self._set_status(_tr("已清除本地登录状态。", "Local session cleared."))
             else:

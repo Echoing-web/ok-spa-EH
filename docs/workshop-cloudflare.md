@@ -1,16 +1,16 @@
 # 创意工坊服务（Cloudflare Workers）
 
-仓库提供一套自托管的 Cloudflare Workers 版工坊服务，位于 `workshop_worker/`，与本地 `workshop_server` 共用同一套 `/api/v1` 协议。客户端只需要把 `OK_SPA_WORKSHOP_URL` 指向部署后的 HTTPS 地址即可，无需修改桌面端。
+仓库提供一套自托管的 Cloudflare Workers 版工坊服务，位于 `workshop_worker/`，与本地 `workshop_server` 共用同一套 `/api/v1` 协议。桌面端默认连接官方地址 `https://workshop.ok-spa.bond`；自建部署时把 `OK_SPA_WORKSHOP_URL` 指向自己的 HTTPS 地址即可，无需修改桌面端。官方[工坊网页](https://workshop.ok-spa.bond/)可公开浏览作品；GitHub 浏览器登录与桌面端配对流程见此文下节。
 
 !!! warning "已验证范围"
-    Worker 后端、D1/R2 适配、插件包与战斗轴校验已通过 Node.js 模拟 D1/R2 的单元测试、Wrangler 打包检查，以及仓库自带 Python 客户端的本地 HTTP 联调；**尚未在真实 Cloudflare 账号上完成公网部署验证**。实际免费额度、国内网络连通性与自定义域名请以部署结果为准。
+    官方服务部署在 Cloudflare（D1 + KV），使用主域名 `https://workshop.ok-spa.bond`，不依赖在部分网络不可达的共享 `*.workers.dev` 子域；代码放在仓库中供自建使用，不要用命令行日志代替验收或自行复制线上凭据。验收范围见[创意工坊](workshop.md)。实际免费额度、国内网络连通性、TLS 与自定义域名的长期可用性请以实测为准。
 
 ## 架构与免费额度
 
 - **Worker**：`workshop_worker/src/index.js` 及同目录模块，负责 HTTP 路由、账号会话、投稿审核、社区互动和输入校验。
 - **D1**：保存账号、作品/版本元数据、投票、评论、举报等结构化数据，表结构在 `workshop_worker/schema.sql`。
 - **R2 / KV**：保存插件包、战斗轴 JSON 和封面原始字节（键为 `content/<revision>` 与 `cover/<revision>`），避免把最大 8 MiB 的包放进 D1。账号已开通 R2 时优先使用 R2；若账号尚未在 Dashboard 开通 R2（API 返回 `10042`），部署脚本自动改用 Workers KV 命名空间 `ok-spa-workshop-blobs`（绑定名 `BLOB_KV`），免费额度约 10 万次读取/天、1000 次写入/天、1 GB 存储。之后在 Cloudflare Dashboard 开通 R2 并重新运行部署脚本，会自动切回 R2。
-- **Secret / 变量**：`ADMIN_TOKEN` 是管理员接口令牌（`X-Admin-Token`）；`ALLOW_REGISTER` 可设为 `false` 关闭自助注册（在 `wrangler.toml` 的 `[vars]` 修改）。
+- **Secret / 变量**：`ADMIN_TOKEN` 是管理员接口令牌（`X-Admin-Token`）；`ALLOW_REGISTER` 可设为 `false` 关闭自助注册（在 `wrangler.toml` 的 `[vars]` 修改）；`GITHUB_CLIENT_ID` 与 `GITHUB_CLIENT_SECRET` 是 GitHub 浏览器 OAuth 配置，放在 Worker Secrets 中，不入库。
 - 小规模社区通常能落在 Cloudflare 免费额度内：Workers 每天约 10 万次请求、D1 每天约 10 万行写入与 500 万行读取、R2 约 10 GB 存储且无出站流量费。超出额度或需要更高并发/CPU 时再考虑 Workers Paid（约 `$5/月`）。默认使用免费的 `*.workers.dev` 子域名；绑定自有域名需要先准备域名。额度以 Cloudflare 当前官方说明为准。
 
 ## 部署步骤
@@ -34,7 +34,7 @@ node workshop_worker/scripts/deploy.mjs
 5. 生成或读取 `configs/workshop-admin-token.txt`，通过 `wrangler secret put ADMIN_TOKEN` 写入 Secret（需要 Cloudflare 账号已验证邮箱）；
 6. 执行 `wrangler deploy` 并输出 `https://ok-spa-workshop.<子域>.workers.dev` 地址。
 
-部署完成后，在启动 ok-spa 的终端设置服务地址（客户端要求 HTTPS）：
+部署完成后，在启动 ok-spa 的终端把服务地址指向自己的域名（客户端要求 HTTPS；默认官方地址无需设置）：
 
 ```powershell
 $env:OK_SPA_WORKSHOP_URL = "https://ok-spa-workshop.<子域>.workers.dev"
@@ -55,7 +55,33 @@ node workshop_worker/scripts/create-admin.mjs admin --remote --display-name Admi
 Remove-Item Env:ADMIN_PASSWORD
 ```
 
-脚本用与 Worker 相同的 PBKDF2-HMAC-SHA256（210,000 次迭代）生成密码哈希，并执行 `wrangler d1 execute --remote`。已有同名账号会被更新为管理员并重设密码。
+脚本用与 Worker 相同的 PBKDF2-HMAC-SHA256（100,000 次迭代，Workers Web Crypto 的上限）生成密码哈希，并执行 `wrangler d1 execute --remote`。已有同名账号会被更新为管理员并重设密码。
+
+### 启用浏览器 GitHub 登录
+
+Worker 在根路径 `/` 提供工坊网页，并支持桌面端「使用 GitHub 登录」的浏览器配对流程：桌面端生成随机 secret 并打开 `<origin>/#pair=<challenge>`，网页用 GitHub OAuth 登录后确认配对，桌面端轮询 `/api/v1/auth/poll` 拿到会话令牌。
+
+1. 在 GitHub → Settings → Developer settings → OAuth Apps 新建应用：Homepage URL 填 `https://<工坊域名>`，Authorization callback URL 填 `https://<工坊域名>/api/v1/auth/github/callback`。
+2. 写入 Worker Secrets（`GITHUB_CLIENT_ID` 与 `GITHUB_CLIENT_SECRET`）：
+
+```powershell
+npx wrangler secret put GITHUB_CLIENT_ID
+npx wrangler secret put GITHUB_CLIENT_SECRET
+```
+
+3. 已有数据库需补列和配对表：
+
+```sql
+ALTER TABLE users ADD COLUMN github_id INTEGER;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_github ON users(github_id) WHERE github_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS pairings (
+    challenge TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires INTEGER NOT NULL
+);
+```
+
+配置后 `/api/v1/meta` 的 `capabilities` 会带上 `github_login: true` 与 `pairing: true`，桌面端登录按钮切换为「使用 GitHub 登录」；仍可在「⋯ → 账号密码登录…」用密码登录管理员或本地账号。
 
 提交新作品默认进入 `pending`，审核通过后才出现在公开目录：
 

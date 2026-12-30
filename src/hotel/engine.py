@@ -13,9 +13,10 @@ disappears.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 
 from src.battle_vision import find_combat_hud
-from src.camera_control import turn_view
+from src.camera_control import TURN_STEPS, turn_view
 from src.hotel.combat import HotelCombat
 from src.hotel import vision
 from src.hotel.lobby_cleanup import LobbyCleanup
@@ -68,7 +69,14 @@ RETRY_CONFIRM_TIMEOUT_SECONDS = 20.0
 # When blind turn-sweeps find no pathable target for this long, press Esc,
 # choose 「保留进度」 on the pause menu and 「续订客房」 on the difficulty page
 # to re-enter the same run before searching the room again.
-SEARCH_RECOVERY_TIMEOUT_SECONDS = 30.0
+SEARCH_RECOVERY_TIMEOUT_SECONDS = 45.0
+# A blind sweep targets this many reference pixels of camera travel per
+# action, split into full mouse steps.  One fixed 1800-count step only turns
+# the view a few degrees at low sensitivity, so 30s could not complete one
+# circle and a door slightly left of the starting view always timed out.
+BLIND_SWEEP_TARGET_PIXELS = 1000.0
+BLIND_SWEEP_MAX_COUNTS = 40000
+SHOP_BLIND_WALK_LIMIT = 5
 RECOVERY_ESC_LABEL = "搜索超时：按Esc保留进度"
 RECOVERY_ESC_RETRY_SECONDS = 2.0
 MAX_RECOVERY_ESC_PRESSES = 3
@@ -166,13 +174,20 @@ SHOP_LABEL_MEMORY_SECONDS = 2.0
 # the multi-second battle-door walk: momentum carried the character past the
 # shop prompt and straight into the next room's fight.
 SHOP_APPROACH_WALK_SECONDS = 0.46
+# A shop sign visible from across the room is a doorway, not the merchant
+# standing right in front of the player.  Walk longer while the sign is still
+# readable; the prompt check in _hold_walk still releases W before overshoot.
+SHOP_DOOR_WALK_SECONDS = 1.5
+# While the shop sign stays readable the approach is still making progress,
+# so its timeout restarts, bounded by this long window from the commitment.
+SUPPLY_APPROACH_MAX_SECONDS = 90.0
 # After leaving a shop the same room is searched for a battle door only; do
 # not walk back into that shop in a loop.
-SHOP_RETURN_SEARCH_TIMEOUT_SECONDS = 20.0
+SHOP_RETURN_SEARCH_TIMEOUT_SECONDS = 45.0
 # Walking up to the hourglass can overshoot the interaction range, and both
 # the floating door label and the F prompt can be outside the current view.
 # Keep a bounded window for turn-scanning back onto the prompt.
-APPROACH_TIMEOUT_SECONDS = 30.0
+APPROACH_TIMEOUT_SECONDS = 60.0
 # A chosen battle door's floating badge fades as the player gets close.  If it
 # stays missing, only continue straight for a couple more holds before backing
 # up diagonally (S+A / S+D) to bring the door back into view.  Pure S can catch
@@ -182,12 +197,12 @@ APPROACH_TIMEOUT_SECONDS = 30.0
 APPROACH_BLIND_WALK_LIMIT = 2
 APPROACH_BACK_WALK_SECONDS = 2.0
 APPROACH_BACK_SIDES = ("a", "d")
-HOURGLASS_SEARCH_TIMEOUT_SECONDS = 30.0
+HOURGLASS_SEARCH_TIMEOUT_SECONDS = 45.0
 # The next-room prompt is a separate OCR region and can vanish while the
 # camera turns or a shop sign passes over it.  Keep searching for a bounded
 # window instead of counting those frames as unrecognised input and stopping
 # immediately; the room counter is still confirmed during this search.
-ROOM_PROMPT_SEARCH_TIMEOUT_SECONDS = 20.0
+ROOM_PROMPT_SEARCH_TIMEOUT_SECONDS = 45.0
 # A room can open with the hourglass hint already visible while the player is
 # still a short walk outside its interaction range.  Move toward it for a few
 # seconds first, then alternate a short turn and another walk so the search can
@@ -198,7 +213,7 @@ HOURGLASS_WALK_SECONDS = 3.0
 # 住宿激励 (settlement) first, then 退房离店 (checkout).  Each target is steered
 # onto with the same proportional camera gain as a battle door.
 FINAL_TARGET_WALK_SECONDS = 3.0
-FINAL_TARGET_SEARCH_TIMEOUT_SECONDS = 30.0
+FINAL_TARGET_SEARCH_TIMEOUT_SECONDS = 45.0
 # Walking toward the final-room settlement/checkout point can press the
 # character against the doorway.  After two full W holds without the matching
 # interaction prompt, strafe sideways (A and D alternating) to clear the
@@ -524,12 +539,14 @@ class HotelEngine:
         self._approach_started_at = None
         self._approach_room = None
         self._approach_supply = False
+        self._supply_since = None
         self._approach_blind_walks = 0
         self._approach_backing = False
         self._approach_back_side = APPROACH_BACK_SIDES[0]
         self._approach_walk_blind = False
         self._approach_realign = False
         self._supply_turned = False
+        self._supply_blind_walks = 0
         self._supply_bypass_room = None
         self._supply_bypass_at = None
         self._supply_bypass_walks = 0
@@ -1059,6 +1076,39 @@ class HotelEngine:
                 f"{SEARCH_RECOVERY_TIMEOUT_SECONDS:g} 秒",
             )
         return HotelAction("turn", label, key=SEEK_TURN)
+
+    def _blind_sweep_steps(self, action: HotelAction) -> tuple[int | None, ...]:
+        """Mouse steps for one blind turn action.
+
+        A steered turn carries its own proportional count.  A blind sweep
+        aims for ``BLIND_SWEEP_TARGET_PIXELS`` of camera travel split into
+        full-width mouse steps, so a low-sensitivity camera still covers a
+        full circle within the bounded search window instead of creeping a
+        few degrees per OCR pass.
+        """
+        if action.step is not None:
+            return (action.step,)
+        default = TURN_STEPS.get(action.key)
+        if action.key not in ("left", "right"):
+            return (None,)
+        gain = self._door_gain
+        if gain is None or not isfinite(gain) or gain <= 0:
+            return (None,)
+        total = int(round(BLIND_SWEEP_TARGET_PIXELS / gain))
+        total = max(1, min(BLIND_SWEEP_MAX_COUNTS, total))
+        full = abs(int(default))
+        sign = 1 if action.key == "right" else -1
+        steps: list[int | None] = []
+        while total > 0:
+            chunk = min(full, total)
+            step = sign * chunk
+            if len(steps) == 0 and chunk == full:
+                # Keep the default full-width step argument-free.
+                steps.append(None)
+            else:
+                steps.append(step)
+            total -= chunk
+        return tuple(steps)
 
     def _begin_recovery(self, now: float, reason: str) -> HotelAction:
         if self._search_recoveries >= MAX_SEARCH_RECOVERIES:
@@ -1883,10 +1933,11 @@ class HotelEngine:
                 self._door_turn_sample_source = None
                 self._door_turn_sample_tainted = True
                 self._door_gain_dirty_samples = 0
-            turn_view(
-                self.task, self.session, self.guard, action.key,
-                feature="旅馆", step=action.step,
-            )
+            for step in self._blind_sweep_steps(action):
+                turn_view(
+                    self.task, self.session, self.guard, action.key,
+                    feature="旅馆", step=step,
+                )
             if action.step is not None and not getattr(self, "_debug_grab", False):
                 self._debug_grab = True
         else:
@@ -1994,6 +2045,11 @@ class HotelEngine:
                 self._keep_progress_at = now
                 self._keep_progress_clicks += 1
                 self._keep_progress_clicked = True
+                if self._recovery_active:
+                    # Each recovery stage gets its own bounded window; the
+                    # difficulty page can take ~20s to load, and the hotel
+                    # loading screen after rebooking another ~5-10s.
+                    self._recovery_started_at = now
                 if self._quota_exit_active:
                     self._quota_keep_at = now
                     self._quota_keep_clicks += 1
@@ -2002,6 +2058,8 @@ class HotelEngine:
                 self._rebook_at = now
                 self._rebook_clicks += 1
                 self._timing_start_renew(now)
+                if self._recovery_active:
+                    self._recovery_started_at = now
             elif action.label == "终止并结算":
                 # 只点一次：结算过程可能仍有过渡帧，重复点击可能误触其它按钮。
                 self._abandon_clicked_at = now
@@ -2210,6 +2268,34 @@ class HotelEngine:
                 self.guard()
                 frame = session.screen()
                 view = self.reader(frame)
+                if (
+                    not final and not bonus and not hourglass and not bypass
+                    and not back and strafe is None and self._approach_supply
+                ):
+                    # Merchant approach: only the interaction prompt and room
+                    # change matter here.  Running the door/tile and reshape
+                    # scans on every poll kept W held ~1.7s instead of the
+                    # intended 0.46s step and carried the character past the
+                    # merchant into the wall.
+                    entry = vision.shop_entry_prompt(view)
+                    if entry is not None:
+                        self._walk_stop_frame = frame
+                        return ("shop_prompt", entry)
+                    target = vision.supply_walk_target(view)
+                    if (
+                        target is not None
+                        and vision.door_direction(target[0])[0] != "w"
+                    ):
+                        return ("lost", None)
+                    room, _tier = room_evidence(view, include_tier=False)
+                    if room is None:
+                        self._walk_stop_frame = frame
+                        return ("lost", None)
+                    if self.last_progress and room != self.last_progress:
+                        return ("room", room)
+                    if self.clock() >= end:
+                        return None
+                    continue
                 if hourglass and self._room_start(view):
                     # The hourglass F prompt only stays while the character is
                     # inside the interaction range.  Notice it on this frame,
@@ -2221,17 +2307,6 @@ class HotelEngine:
                 if stop:
                     self._walk_stop_frame = frame
                     return ("stop", stop)
-                if (
-                    not final and not bypass and not back and not hourglass
-                    and self._approach_supply
-                ):
-                    entry = vision.shop_entry_prompt(view)
-                    if entry is not None:
-                        # The merchant is in-world before the shop modal exists.
-                        # Stop holding W on the very frame its F prompt is read,
-                        # otherwise forward momentum carries the player past it.
-                        self._walk_stop_frame = frame
-                        return ("shop_prompt", entry)
                 if vision.reshape_page(view):
                     if bypass:
                         self._walk_stop_frame = frame
@@ -2483,11 +2558,18 @@ class HotelEngine:
         elif bonus:
             seconds = BONUS_WAYPOINT_WALK_SECONDS
         else:
-            seconds = (
-                SHOP_APPROACH_WALK_SECONDS
-                if self._approach_supply
-                else ROOM_WALK_SECONDS
-            )
+            if self._approach_supply:
+                seen = (
+                    self._door_seen_at is not None
+                    and self.clock() - self._door_seen_at
+                    <= DOOR_MEMORY_SECONDS
+                )
+                seconds = (
+                    SHOP_DOOR_WALK_SECONDS
+                    if seen else SHOP_APPROACH_WALK_SECONDS
+                )
+            else:
+                seconds = ROOM_WALK_SECONDS
         outcome = self._hold_walk(
             seconds, final=final, bonus=bonus, strafe=strafe,
         )
@@ -2624,12 +2706,14 @@ class HotelEngine:
         self._approach_started_at = None
         self._approach_room = None
         self._approach_supply = False
+        self._supply_since = None
         self._approach_blind_walks = 0
         self._approach_backing = False
         self._approach_back_side = APPROACH_BACK_SIDES[0]
         self._approach_walk_blind = False
         self._approach_realign = False
         self._supply_turned = False
+        self._supply_blind_walks = 0
         self._supply_bypass_room = None
         self._supply_bypass_at = None
         self._supply_bypass_walks = 0
@@ -3768,8 +3852,12 @@ class HotelEngine:
                     )
             else:
                 self._prompt_missing_since = None
+            supply_only = self._approach_supply
+            quick = supply_only or self._shop_visited_room != room
             battle_target, supply_target, battle_labeled = (
-                vision.door_choice_details(view)
+                vision.door_choice_details(
+                    view, quick=quick, supply_only=supply_only,
+                )
             )
             if supply_target is not None:
                 self._shop_seen_room = room
@@ -3793,12 +3881,14 @@ class HotelEngine:
                 # page opens or the existing bounded timeout fires.
                 self._approach_supply = True
                 self._approach_started_at = now
+                self._supply_since = now
                 self._approach_room = room
                 self._approach_blind_walks = 0
                 self._approach_backing = False
                 self._approach_walk_blind = False
                 self._approach_realign = False
                 self._supply_turned = False
+                self._supply_blind_walks = 0
                 approaching = True
                 self._log("识别到补给商店门牌，直接寻路前往，不再继续扫门")
                 entry = vision.shop_entry_prompt(view)
@@ -3809,6 +3899,13 @@ class HotelEngine:
                     return entry
             if self._approach_supply:
                 if supply_target is not None:
+                    if (
+                        self._supply_since is not None
+                        and now - self._supply_since
+                        < SUPPLY_APPROACH_MAX_SECONDS
+                    ):
+                        self._approach_started_at = now
+                    self._supply_blind_walks = 0
                     x = supply_target[0]
                     self._learn_door_gain(x, now)
                     self._door_x = x
@@ -3828,9 +3925,16 @@ class HotelEngine:
                     if action.kind == "turn":
                         self._supply_turned = True
                     return action
+                if self._supply_blind_walks >= SHOP_BLIND_WALK_LIMIT:
+                    # The shop sign stayed missing and no F prompt appeared:
+                    # keep pushing into walls no longer, turn to find it again.
+                    return HotelAction(
+                        "turn", "重新寻找补给商店门牌", key=SEEK_TURN,
+                    )
                 # A battle door appearing while committed to the shop must not
                 # divert the approach.  The short step and prompt guard above
                 # bound how far this walk can go.
+                self._supply_blind_walks += 1
                 return HotelAction("walk", "继续靠近补给商店", key="w")
             if approaching and not self._approach_supply:
                 # A battle door has been chosen and approached.  Do not turn
