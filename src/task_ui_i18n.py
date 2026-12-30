@@ -188,7 +188,7 @@ _OUTCOME_ZH = {
 }
 
 _OUTCOME_TW = {
-    'verified': '已覈驗',
+    'verified': '已核驗',
     'returned': '已返回',
     'read_only': '只讀預覽',
     'skipped': '已跳過，未領取',
@@ -247,7 +247,7 @@ _DAILY_STEP_STATE_TW = {
     **_DAILY_STATUS_TW,
     'stopped': '已停止',
     'skipped': '已跳過',
-    'off': '未啓用',
+    'off': '未啟用',
     'pending': '待執行',
     'running': '運行中',
     'not_applicable': '不適用',
@@ -461,7 +461,7 @@ _rule(
     r"Card Game stopped after an unexpected (?P<error>[A-Za-z_][A-Za-z0-9_]*); "
     r"check the game screen before retrying\. 请核对待核记录 (?P<id>charge-\d+)。?",
     _format("红藤卡牌因意外错误 {error} 停止；请检查游戏画面后重试。请核对待核记录 {id}。"),
-    _format('紅藤卡牌因意外錯誤 {error} 停止；請檢查遊戲畫面後重試。請覈對待覈記錄 {id}。'),
+    _format('紅藤卡牌因意外錯誤 {error} 停止；請檢查遊戲畫面後重試。請核對待核記錄 {id}。'),
 )
 _rule(
     r"Card Game run finished \((?P<status>[^)]+)\)\.",
@@ -483,7 +483,7 @@ _rule(
     r"Coffee Workshop stopped after (?P<error>[A-Za-z_][A-Za-z0-9_]*); "
     r"check the game screen before retrying\. 请核对待核记录 (?P<id>charge-\d+)。?",
     _format("咖啡工坊因意外错误 {error} 停止；请检查游戏画面后重试。请核对待核记录 {id}。"),
-    _format('咖啡工坊因意外錯誤 {error} 停止；請檢查遊戲畫面後重試。請覈對待覈記錄 {id}。'),
+    _format('咖啡工坊因意外錯誤 {error} 停止；請檢查遊戲畫面後重試。請核對待核記錄 {id}。'),
 )
 _rule(
     r"Story skip confirmation button detected \(confidence (?P<confidence>\d+\.\d+)\); "
@@ -534,7 +534,7 @@ _rule(
 _rule(
     r"Quest follow: pressed (?P<key>\S+) for objective '(?P<objective>.*)' \((?P<label>.*)\)\.",
     _format("跟随任务：已为目标「{objective}」按下 {key}（{label}）。"),
-    _format('跟隨任務：已爲目標「{objective}」按下 {key}（{label}）。'),
+    _format('跟隨任務：已為目標「{objective}」按下 {key}（{label}）。'),
 )
 _rule(
     r"Prologue assist stopped: (?P<reason>.+)\.",
@@ -630,7 +630,7 @@ _rule(
 _rule(
     r"Ordinary-income receipt was verified, but returning to the main screen was not confirmed\.",
     _format("普通收益回执已核验，但未能确认返回主界面。"),
-    _format('普通收益回執已覈驗，但未能確認返回主界面。'),
+    _format('普通收益回執已核驗，但未能確認返回主界面。'),
 )
 _rule(
     r"Could not confirm return to the main screen\.",
@@ -670,21 +670,21 @@ _rule(
     r"Receipt differs from the preview by one extra in one column \((?P<change>" + _PAIR
     + r")\)\. It was not accepted as verified; stopped and no retry was made\.",
     _format("回执与预览相比，其中一栏多出 1（{change}）。未将其视为已核验；已停止，未重试。"),
-    _format('回執與預覽相比，其中一欄多出 1（{change}）。未將其視爲已覈驗；已停止，未重試。'),
+    _format('回執與預覽相比，其中一欄多出 1（{change}）。未將其視為已核驗；已停止，未重試。'),
 )
 _rule(r"Returned to the main screen\.", _format("已返回主界面。"),
     _format('已返回主界面。'))
 _rule(
     r"Receipt verified; main screen return was not confirmed\.",
     _format("回执已核验，但未能确认返回主界面。"),
-    _format('回執已覈驗，但未能確認返回主界面。'),
+    _format('回執已核驗，但未能確認返回主界面。'),
 )
 _rule(r"Main screen return was not confirmed\.", _format("未能确认返回主界面。"),
     _format('未能確認返回主界面。'))
 _rule(
     r"Could not recheck the click on a fresh frame \((?P<reason>.+)\); no input was sent\.",
     _format("无法在新画面上重新核对点击（{reason}）；未发送输入。"),
-    _format('無法在新畫面上重新覈對點擊（{reason}）；未發送輸入。'),
+    _format('無法在新畫面上重新核對點擊（{reason}）；未發送輸入。'),
 )
 _rule(
     r"The page changed before the action was confirmed; no input was sent\.",
@@ -745,7 +745,7 @@ _rule(
 _rule(
     r"(?P<step>[a-z]+) was not confirmed finished; paused for you to check it\.",
     lambda m: f"{_profile_step_text(m['step'])}未确认完成，已暂停，请核对后再操作。",
-    lambda m: f"{_profile_step_text(m['step'])}未確認完成，已暫停，請覈對後再操作。",
+    lambda m: f"{_profile_step_text(m['step'])}未確認完成，已暫停，請核對後再操作。",
 )
 _rule(
     r"(?P<step>[a-z]+) is unavailable or already running\.",
@@ -760,7 +760,7 @@ _rule(r"(?P<profile>[AB]) · (?P<step>[a-z]+)", _profile_result_text)
 _rule(
     r"Start the activity claim from the world\.",
     _format("请从大世界启动活跃度补领。"),
-    _format('請從大世界啓動活躍度補領。'),
+    _format('請從大世界啟動活躍度補領。'),
 )
 _rule(
     r"Activity claim result was not confirmed\.",
@@ -795,7 +795,7 @@ _rule(
 _rule(
     r"Action result was not confirmed; verify it manually and do not click again\.",
     _format("操作结果未确认，请人工核对，不重复点击。"),
-    _format('操作結果未確認，請人工覈對，不重複點擊。'),
+    _format('操作結果未確認，請人工核對，不重複點擊。'),
 )
 _rule(
     r"Select a daily assistance mode\.",
@@ -810,7 +810,7 @@ _rule(
     r"|Card Game run finished \([^)]+\)\.)  "
     r"(?:Verified claims: (?P<count>\d+/\d+)\.|已核实领奖 (?P<legacy>\d+/\d+) 次。)",
     lambda m: f"{_localize_line(m['base'], _RENDER_LANGUAGE.get())}  已核实领奖 {m['count'] or m['legacy']} 次。",
-    lambda m: f"{_localize_line(m['base'], _RENDER_LANGUAGE.get())}  已覈實領獎 {m['count'] or m['legacy']} 次。",
+    lambda m: f"{_localize_line(m['base'], _RENDER_LANGUAGE.get())}  已核實領獎 {m['count'] or m['legacy']} 次。",
 )
 
 

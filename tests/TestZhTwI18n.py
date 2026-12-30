@@ -412,7 +412,7 @@ class TestZhTwTaskText(unittest.TestCase):
     def test_dynamic_sentences_render_traditional(self):
         cases = {
             "Card Game run finished (single_done).": "紅藤卡牌運行結束（單次推關完成）。",
-            "City Estate: verified.": "城市地產：已覈驗。",
+            "City Estate: verified.": "城市地產：已核驗。",
             "Daily Automation · completed": "一鍵日常 · 已完成",
             "A · training": "方案 A · 自動歷練",
             "B · estate": "方案 B · 城市地產收益",

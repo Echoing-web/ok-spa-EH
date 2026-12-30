@@ -1752,7 +1752,7 @@ class DailyTasksPage(CustomTab):
             return _tr("队列为空", "Queue is empty")
         return _tr(
             f"已启用 {enabled_count} / {total}",
-            f"{enabled_count} of {total} on", f"已啓用 {enabled_count} / {total}",
+            f"{enabled_count} of {total} on", f"已啟用 {enabled_count} / {total}",
         )
 
     def _sync_add_choices(self, editing: bool, lock_reason: str) -> None:

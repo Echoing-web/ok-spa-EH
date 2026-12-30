@@ -52,7 +52,7 @@ def _gift_summary(config) -> str:
         scope_en = f"up to {value.people_per_day} partners per day"
     return _tr(
         f"赠礼：已开启 · {scope_zh} · 每人最多 {value.items_per_person} 份",
-        f"Gifts: on · {scope_en} · up to {value.items_per_person} each", f"贈禮：已開啓 · {scope_zh} · 每人最多 {value.items_per_person} 份",
+        f"Gifts: on · {scope_en} · up to {value.items_per_person} each", f"贈禮：已開啟 · {scope_zh} · 每人最多 {value.items_per_person} 份",
     )
 
 
@@ -525,7 +525,7 @@ class DailyPlanPanel(QWidget):
     def _update_summary(self) -> None:
         enabled = self._enabled_count()
         total = len(DAILY_STEPS)
-        text = (_tr(f"已启用 {enabled} / {total}", f"{enabled} of {total} on", f"已啓用 {enabled} / {total}")
+        text = (_tr(f"已启用 {enabled} / {total}", f"{enabled} of {total} on", f"已啟用 {enabled} / {total}")
                 if enabled else _tr("全部已停用", "All steps off"))
         self.count_label.setText(text)
 

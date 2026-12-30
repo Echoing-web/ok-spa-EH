@@ -288,7 +288,8 @@ class AxisPage(CustomTab):
         for i in range(model.TEAM_LIMIT):
             column = QVBoxLayout()
             column.setSpacing(5)
-            column.addWidget(Label(_tr(f'{i + 1} 号', f'Slot {i + 1}'), 'secondary', team_card))
+            column.addWidget(Label(_tr(f'{i + 1} 号', f'Slot {i + 1}', f'{i + 1} 號'),
+                                   'secondary', team_card))
             field = QFrame(team_card)
             field.setObjectName('axisTeamField')
             field.setFixedHeight(38)
@@ -637,6 +638,7 @@ class AxisPage(CustomTab):
         self.palette_title.setText(_tr(
             f'点一下加到「{name}」的最后',
             f'Click an action card to add to the end of {name}',
+            f'點一下加到「{name}」的最後',
         ))
 
     def _fill_palette(self, team):
@@ -901,7 +903,7 @@ class AxisPage(CustomTab):
         if not self.create(source):
             return False
         self._say(_tr(f'已放好示例「{self.current}」，可以照着队伍和自己的习惯改。',
-                      f'Placed sample "{self.current}"; adjust it for your team.', f"已放好示例「{self.current}」，可以照着隊伍和自己的習慣改。"))
+                      f'Placed sample "{self.current}"; adjust it for your team.', f"已放好示例「{self.current}」，可以照著隊伍和自己的習慣改。"))
         return True
 
     def suggest(self, ask=True):
@@ -983,7 +985,7 @@ class AxisPage(CustomTab):
         self._fill_pick(self.store.names(), saved)
         self._fill_form()
         self._refresh_state()
-        self._say(_tr(f'已改名为「{saved}」。', f'Renamed to "{saved}".', f"已改名爲「{saved}」。"))
+        self._say(_tr(f'已改名为「{saved}」。', f'Renamed to "{saved}".', f"已改名為「{saved}」。"))
         return True
 
     def _title_edited(self):
@@ -1065,7 +1067,7 @@ class AxisPage(CustomTab):
         self._show_editor(True)
         self._fill_form()
         self._refresh_state()
-        added = _tr(f'已导入为「{saved}」', f'Imported as "{saved}"', f"已導入爲「{saved}」")
+        added = _tr(f'已导入为「{saved}」', f'Imported as "{saved}"', f"已導入為「{saved}」")
         self._say(added + (_tr('（原来的名字已有轴，没有覆盖）。', ' (the original name was taken; nothing was overwritten).')
                            if free != axis.name else '。'))
         return True
@@ -1146,8 +1148,11 @@ class AxisPage(CustomTab):
             step = Step(kind, 0, value, bool(optional and info.lit), bool(joined))
         steps = getattr(self.axis, section) + (step,)
         if self._apply(replace(self.axis, **{section: steps}), select=(section, len(steps) - 1)):
-            self._say(_tr(f'已加到「{"启动" if section == "opening" else "循环"}」末尾。',
-                          'Appended to the end of the section.', f"已加到「{"启动" if section == "opening" else "循环"}」末尾。"))
+            self._say(_tr(
+                f'已加到「{"启动" if section == "opening" else "循环"}」末尾。',
+                'Appended to the end of the section.',
+                f'已加到「{"啟動" if section == "opening" else "循環"}」末尾。',
+            ))
             return True
         return False
 

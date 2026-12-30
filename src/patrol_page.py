@@ -503,7 +503,7 @@ class PatrolRoutesPage(CustomTab):
         self.route_table.setVisible(has_routes)
         self.empty_label.setVisible(not has_routes)
         self.list_header.set_count(
-            _tr(f"{len(ordered)} 条路线", f"{len(ordered)} route(s)")
+            _tr(f"{len(ordered)} 条路线", f"{len(ordered)} route(s)", f"{len(ordered)} 條路線")
             if has_routes else ""
         )
         if errors:
@@ -637,7 +637,7 @@ class PatrolRoutesPage(CustomTab):
         try:
             start_task(task, self)
         except Exception as exc:
-            self._set_status(_tr(f"无法启动任务：{exc}", f"Could not start the task: {exc}", f"無法啓動任務：{exc}"))
+            self._set_status(_tr(f"无法启动任务：{exc}", f"Could not start the task: {exc}", f"無法啟動任務：{exc}"))
             return False
         self._set_status(_tr(
             "录制已开始：用 W/A/S/D 行走，从本页「停止任务」或任务停止按钮结束并保存；"
@@ -693,7 +693,7 @@ class PatrolRoutesPage(CustomTab):
         try:
             start_task(task, self)
         except Exception as exc:
-            self._set_status(_tr(f"无法启动任务：{exc}", f"Could not start the task: {exc}", f"無法啓動任務：{exc}"))
+            self._set_status(_tr(f"无法启动任务：{exc}", f"Could not start the task: {exc}", f"無法啟動任務：{exc}"))
             return False
         self._set_status(_tr(
             f"已开始回放 {len(names)} 条路线，共 {rounds} 轮；请保持游戏在前台且从路线起点开始。",

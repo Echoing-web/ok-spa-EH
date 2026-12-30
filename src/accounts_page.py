@@ -390,7 +390,8 @@ class AccountsPage(CustomTab):
         self.table.setVisible(has_entries)
         self.empty_label.setVisible(not has_entries)
         self.list_header.set_count(
-            _tr(f"{len(self._entries)} 个账号", f"{len(self._entries)} account(s)")
+            _tr(f"{len(self._entries)} 个账号", f"{len(self._entries)} account(s)",
+                f"{len(self._entries)} 個賬號")
             if has_entries else ""
         )
         self.table.setRowCount(len(self._entries))

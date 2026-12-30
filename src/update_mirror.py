@@ -194,7 +194,7 @@ MIRROR_TOOLTIP_EN = (
 
 
 MIRROR_TOOLTIP_TW = (
-    '未保存 Mirror 醬 CDK 時使用的 GitHub 鏡像站；保存 CDK 後優先走 Mirror 醬。留空直連 GitHub；可填鏡像前綴（如 https://gh-proxy.com/ ，實際請求爲 鏡像前綴 + 原 GitHub 地址），或含 {url} 佔位符的完整模板（如 https://gh-proxy.com/{url}）。只改寫 GitHub 下載地址，版本查詢仍走 api.github.com；鏡像不支持分段下載時會自動回退到全量下載。修改後立即生效，已在使用的下載會沿用開始時的設置。'
+    '未保存 Mirror 醬 CDK 時使用的 GitHub 鏡像站；保存 CDK 後優先走 Mirror 醬。留空直連 GitHub；可填鏡像前綴（如 https://gh-proxy.com/ ，實際請求為 鏡像前綴 + 原 GitHub 地址），或含 {url} 佔位符的完整模板（如 https://gh-proxy.com/{url}）。只改寫 GitHub 下載地址，版本查詢仍走 api.github.com；鏡像不支持分段下載時會自動回退到全量下載。修改後立即生效，已在使用的下載會沿用開始時的設置。'
 )
 
 

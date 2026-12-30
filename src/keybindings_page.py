@@ -113,7 +113,8 @@ class KeybindingsPage(CustomTab):
         rows.setSpacing(10)
         self.list_header = SectionHeader(
             _tr("动作键位", "Action keys"), self.card,
-            count=_tr(f"{len(keybindings.ACTIONS)} 项", f"{len(keybindings.ACTIONS)} actions"),
+            count=_tr(f"{len(keybindings.ACTIONS)} 项", f"{len(keybindings.ACTIONS)} actions",
+                      f"{len(keybindings.ACTIONS)} 項"),
         )
         rows.addWidget(self.list_header)
         for index, action in enumerate(keybindings.ACTIONS):
