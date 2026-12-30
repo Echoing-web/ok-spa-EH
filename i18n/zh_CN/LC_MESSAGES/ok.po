@@ -5404,3 +5404,15 @@ msgstr "浏览器未能打开，请重试。"
 
 msgid "登录已超时，请重新登录。"
 msgstr "登录已超时，请重新登录。"
+
+msgid "Daily Stabilizer Limit"
+msgstr "每日稳定剂上限"
+
+msgid ""
+"Daily Training only. Use at most this many inventory stabilizers per day "
+"when a single run is unaffordable and the stamina objective is incomplete. 0"
+" disables use. Never buys stamina."
+msgstr "仅限日常历练。精力不够单次且精力消耗任务未完成时，每天最多使用指定数量的背包稳定剂。0 表示关闭。不会购买精力。"
+
+msgid "Daily Stabilizer Limit must be an integer from 0 to 3."
+msgstr "每日稳定剂上限必须是 0 到 3 的整数。"

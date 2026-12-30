@@ -161,7 +161,8 @@ class TrainingEnergy:
             raise TrainingEnergyError("No stamina-item use is awaiting verification")
         if not isinstance(receipt, StabilizerReceipt):
             raise TrainingEnergyError("Invalid stamina-item receipt")
-        if (receipt.bottles_after != plan.expected_bottles_after
+        if (type(receipt.bottles_after) is not int or type(receipt.energy_after) is not int
+                or receipt.bottles_after != plan.expected_bottles_after
                 or not plan.min_energy_after <= receipt.energy_after <= plan.max_energy_after):
             raise TrainingEnergyError(
                 "Stamina-item receipt does not match the planned use; outcome pending")

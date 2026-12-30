@@ -289,6 +289,12 @@ def apply_snapshot_to_config(task, settings: Mapping) -> dict:
         if message:
             raise SnapshotError(f"计划任务快照设置 {key} 无效：{message}")
         cleaned[key] = deepcopy(value)
+    if class_name in ("AutoDailyTask", "TaskProfileTask"):
+        # A Windows snapshot captures no item grant. Never fill that gap
+        # from later settings or accept new spending keys from the file.
+        from src.queue_policy import daily_item_overrides
+
+        cleaned.update(daily_item_overrides(cleaned))
     return cleaned
 
 

@@ -228,6 +228,11 @@ class RefillView:
     owned: int | None = None
     energy: int | None = None
 
+    @property
+    def followup_point(self):
+        """Only the optional quantity and receipt pages have a follow-up action."""
+        return {"amount": _REFILL_CONFIRM, "obtained": _REFILL_OBTAINED}.get(self.page)
+
 
 class TrainingSkip(RuntimeError):
     """The screen is safe to leave but the selected target is not payable."""

@@ -76,6 +76,11 @@ _FIELD_HELP = {
         "list instead of using Retry. A balance equal to the reserve never enters. "
         "0 keeps the previous behaviour.",
     ),
+    "trainingStabilizers": (
+        "开启任务消费和道具使用后，本次和每日上限都须大于 0。仅在日常精力目标未完成且不足单场 30 点时使用背包稳定剂。每日 04:00（UTC+8）重置。",
+        "Enable task spending and stamina items, then set both limits above zero. "
+        "Only use owned bottles for an unfinished daily stamina objective below 30 stamina. Resets at 04:00 UTC+8.",
+    ),
     "trainingQueueEnabled": (
         "按顺序执行多个历练条目。开启后，上方的副本分类、具体副本、模式和目标轮数不参与队列；"
         "领奖倍率、预留精力与战斗超时对整队生效。某项未按计划完成、扣费待人工核对、"
@@ -134,11 +139,13 @@ class DailyTrainingOptions(QWidget):
 
     value_changed = Signal()
 
-    def __init__(self, config=None, parent=None, ledger: PendingChargeLedger | None = None):
+    def __init__(self, config=None, parent=None, ledger: PendingChargeLedger | None = None,
+                 *, daily: bool = False):
         super().__init__(parent)
         self.setObjectName("dailyTrainingOptions")
         self._config = config if config is not None else {}
         self._ledger = ledger if ledger is not None else default_ledger()
+        self._daily = daily
         self._loading = False
         self._editing = False
         self._lock_reason = ""
@@ -283,8 +290,18 @@ class DailyTrainingOptions(QWidget):
         self.stabilizer_limit_input.setAccessibleName(
             _tr("稳定剂使用上限", "Stabilizer limit"))
         self.stabilizer_limit_input.valueChanged.connect(self._on_stabilizer_limit_changed)
-        self._add_help_row(form, _tr("稳定剂上限", "Stabilizer limit"),
+        self._add_help_row(form, _tr("本次上限", "Per run") if self._daily else _tr("稳定剂上限", "Stabilizer limit"),
                            self.stabilizer_limit_input)
+
+        if self._daily:
+            self.stabilizers = ComboBox(parent=self)
+            self.stabilizers.setObjectName("trainingStabilizers")
+            self.stabilizers.setAccessibleName(_tr("每日稳定剂上限", "Daily stabilizer limit"))
+            self.stabilizers.addItem(_tr("关闭", "Off"), 0)
+            for count in range(1, training_options.DAILY_STABILIZER_MAX + 1):
+                self.stabilizers.addItem(_tr(f"每天最多 {count} 瓶", f"Up to {count} per day"), count)
+            self.stabilizers.currentIndexChanged.connect(self._on_stabilizers_changed)
+            self._add_help_row(form, _tr("每日上限", "Per day"), self.stabilizers)
 
         self.note = Label(
             self._note_text,
@@ -522,6 +539,13 @@ class DailyTrainingOptions(QWidget):
             _sync_enabled(self.runs_input, self._editing and fixed and not queue_enabled)
             _sync_enabled(self.multiplier_combo, self._editing)
             _sync_enabled(self.reserve_input, self._editing)
+            if self._daily:
+                limit = config.get(training_options.DAILY_STABILIZER_LIMIT, 0)
+                index = max(0, self.stabilizers.findData(limit)) if type(limit) is int else 0
+                if self.stabilizers.currentIndex() != index:
+                    self.stabilizers.setCurrentIndex(index)
+                _sync_enabled(self.stabilizers, self._editing and not queue_enabled
+                              and supported and category != "重案回顾")
             _sync_enabled(self.timeout_input, self._editing)
             _sync_enabled(self.queue_checkbox, self._editing)
             _sync_enabled(self.queue_button, self._editing)
@@ -585,6 +609,9 @@ class DailyTrainingOptions(QWidget):
 
     def _on_stabilizer_limit_changed(self, value) -> None:
         self._commit(training_options.TRAINING_STABILIZER_MAX, int(value))
+
+    def _on_stabilizers_changed(self, _index: int) -> None:
+        self._commit(training_options.DAILY_STABILIZER_LIMIT, self.stabilizers.currentData())
 
     def _on_queue_enabled_changed(self, _state: int) -> None:
         self._commit(training_queue.TRAINING_QUEUE_ENABLED,

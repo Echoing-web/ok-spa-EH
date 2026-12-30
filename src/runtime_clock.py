@@ -36,6 +36,13 @@ class ActiveClock:
         self._paused = False
         self._paused_at = 0.0
         self._paused_total = 0.0
+        self._pause_serial = 0
+
+    @property
+    def pause_serial(self):
+        """Identify even a pause/resume completed within one frame read."""
+        with self._lock:
+            return self._pause_serial
 
     @property
     def paused(self):
@@ -57,6 +64,7 @@ class ActiveClock:
                 return False
             self._paused_at = float((self._monotonic or time.monotonic)())
             self._paused = True
+            self._pause_serial += 1
             return True
 
     def resume(self):

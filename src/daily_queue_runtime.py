@@ -419,6 +419,14 @@ class QueueRuntime:
         if plan is not None and plan.overrides:
             effective_config = ConfigOverrides(effective_config, plan.overrides)
             child.config = effective_config
+        if target == "AutoTrainingTask":
+            # A manually inserted row must not borrow the standalone refill
+            # allowance. Only the built-in row checks the daily objective.
+            from src.training_options import TRAINING_ALLOW_ENERGY_USE, TRAINING_STABILIZER_MAX
+
+            child.config = ConfigOverrides(effective_config, {
+                TRAINING_ALLOW_ENERGY_USE: False, TRAINING_STABILIZER_MAX: 0,
+            })
 
         # The borrowed child writes into the parent's info dict.  Remove the
         # previous run's result before it starts so a silent failure can never

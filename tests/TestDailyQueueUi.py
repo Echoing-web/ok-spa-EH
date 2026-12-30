@@ -712,6 +712,31 @@ class TestDailyQueueUi(unittest.TestCase):
                 page.dispose()
         ''')
 
+    def test_stabilizer_choice_is_daily_only_and_disabled_in_training_queue(self):
+        self._run_body(r'''
+            from src import training_options as options
+            from src.daily_training_panel import DailyTrainingOptions
+            task, executor = make_task()
+            task.config.update({options.TRAINING_DUNGEON_CATEGORY: "日常筹备", "日常筹备": "实战锻炼",
+                                "Read Only (No Claim)": False})
+            page = open_page(executor)
+            try:
+                page._on_row_picked("builtin:training")
+                app.processEvents()
+                panel = page.training_panel
+                combo = panel.stabilizers
+                assert combo.isVisible() and combo.isEnabled() and combo.currentData() == 0
+                combo.setCurrentIndex(3)
+                app.processEvents()
+                assert task.config[options.DAILY_STABILIZER_LIMIT] == 3
+                panel.queue_checkbox.click()
+                app.processEvents()
+                assert not combo.isEnabled()
+                assert not hasattr(DailyTrainingOptions(task.config), "stabilizers")
+            finally:
+                page.dispose()
+        ''')
+
     def test_visual_states_ellipsis_detail_panels_and_theme_switch(self):
         self._run_body(r'''
             from PySide6.QtCore import Qt
