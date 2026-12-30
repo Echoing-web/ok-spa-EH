@@ -40,7 +40,7 @@ def _static_pairs():
     """Every static (zh, en) pair that can reach tr() at runtime."""
     pairs = set()
     for path in sorted(SRC.rglob("*.py")):
-        rel = str(path.relative_to(ROOT))
+        rel = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if (
