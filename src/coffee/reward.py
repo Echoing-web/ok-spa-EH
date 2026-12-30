@@ -12,6 +12,11 @@ import unicodedata
 
 COSTS = (4, 6, 15, 20)
 CURRENCY_PER_COST = 1000
+# Idle stamina keeps recovering during the claim click and receipt animation.
+# One point can arrive between the ready and paid OCR reads, so the receipt may
+# show a deduction one point smaller than the displayed cost.  Larger drift is
+# still treated as an unverified charge.
+RECEIPT_RECOVERY_TOLERANCE = 1
 
 
 @dataclass(frozen=True)
@@ -124,9 +129,10 @@ def parse_reward(
 
 
 def verify_paid(before, after):
-    """Verify the receipt changed the balance by the exact displayed cost."""
+    """Verify the receipt deducted the displayed cost, allowing one recovery point."""
     if not isinstance(before, RewardView) or not isinstance(after, RewardView):
         return False
+    deducted = before.energy - after.energy
     return (
         before.state == "ready"
         and after.state == "paid"
@@ -136,7 +142,7 @@ def verify_paid(before, after):
         and after.amount == before.cost * CURRENCY_PER_COST
         and after.cap == before.cap
         and 0 <= after.energy < before.energy <= 999
-        and before.energy - after.energy == before.cost
+        and before.cost - RECEIPT_RECOVERY_TOLERANCE <= deducted <= before.cost
     )
 
 
@@ -186,6 +192,7 @@ def read_reward(frame, read_words, *, two_buttons=False, expected_cost=None,
 __all__ = [
     "COSTS",
     "CURRENCY_PER_COST",
+    "RECEIPT_RECOVERY_TOLERANCE",
     "RewardView",
     "normalize_text",
     "parse_balance",
