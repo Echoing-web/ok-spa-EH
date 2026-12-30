@@ -81,6 +81,22 @@ def traditional_chinese_text(zh: str, en: str) -> str:
     return ZH_TW_TEXT.get((zh, en), zh)
 
 
+def display_value_text(value: str) -> str:
+    """Return the label for a stored Simplified Chinese option value.
+
+    Some drop-downs store the game's own Simplified Chinese names (they are
+    also OCR targets), so the saved value must never change with the UI
+    language.  Only the displayed label is converted for Traditional
+    Chinese; Simplified Chinese and English keep the stored value, as
+    these game terms have no English names.
+    """
+    if ui_language() != "zh_TW":
+        return value
+    from src.ui_text_zh_tw import ZH_TW_VALUE_TEXT
+
+    return ZH_TW_VALUE_TEXT.get(value, value)
+
+
 def tr(zh: str, en: str, zh_tw: str | None = None) -> str:
     """Pick Simplified Chinese, Traditional Chinese or English UI copy.
 

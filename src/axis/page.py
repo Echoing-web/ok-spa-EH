@@ -21,7 +21,7 @@ from ok.ui.qt.kit.theme import theme
 from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src.ui_page_parts import PageHeader
-from src.ui_text import tr as _tr
+from src.ui_text import display_value_text, tr as _tr
 
 from . import advice, model, roster
 from .model import EMPTY, KINDS, AxisError, Step
@@ -413,7 +413,7 @@ class AxisPage(CustomTab):
         cl.addWidget(Label(_tr('类型', 'Kind'), 'secondary', self.custom_panel))
         self.kind_combo = ComboBox(parent=self.custom_panel)
         for kind, info in KINDS.items():
-            label = info.name + (f'（{info.label}）' if info.label else '')
+            label = display_value_text(info.name) + (f'（{display_value_text(info.label)}）' if info.label else '')
             self.kind_combo.addItem(label, kind)
         self.kind_combo.currentIndexChanged.connect(self._sync_add_controls)
         cl.addWidget(self.kind_combo)

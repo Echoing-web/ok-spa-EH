@@ -110,12 +110,12 @@ def preview(payload) -> str:
         _tr(f"战斗轴「{axis.name}」", f"Axis '{axis.name}'", f"戰鬥軸「{axis.name}」"),
         _tr("队伍：", "Team: ") + _team_line(axis),
     ]
-    for title_zh, title_en, steps in (
-        ("启动（只打一遍）", "Opening (once)", axis.opening),
-        ("循环（之后反复执行）", "Loop (repeats)", axis.loop),
+    for title_zh, title_en, title_tw, steps in (
+        ("启动（只打一遍）", "Opening (once)", "啟動（只打一遍）", axis.opening),
+        ("循环（之后反复执行）", "Loop (repeats)", "循環（之後反覆執行）", axis.loop),
     ):
         lines.append("")
-        lines.append(_tr(f"【{title_zh}】共 {len(steps)} 步", f"[{title_en}] {len(steps)} steps", f"【{title_zh}】共 {len(steps)} 步"))
+        lines.append(_tr(f"【{title_zh}】共 {len(steps)} 步", f"[{title_en}] {len(steps)} steps", f"【{title_tw}】共 {len(steps)} 步"))
         for index, step in enumerate(steps, 1):
             text = f"{index}. {model.how(step, axis.team)}"
             marks = []

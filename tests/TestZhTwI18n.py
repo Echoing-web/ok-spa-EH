@@ -17,7 +17,7 @@ from PySide6.QtCore import QLocale
 
 import src.ui_text as ui_text
 from src.task_ui_i18n import localize_task_text
-from src.ui_text_zh_tw import ZH_TW_TEXT
+from src.ui_text_zh_tw import ZH_TW_TEXT, ZH_TW_VALUE_TEXT
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
@@ -251,6 +251,132 @@ class TestZhTwInlineText(unittest.TestCase):
                 ):
                     offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
         self.assertEqual(offenders, [])
+
+
+def _task_settings_pairs():
+    """Every (zh, en) pair in task_settings_panel schemas.
+
+    These reach the UI through schema dicts (``_field`` labels/tips,
+    option triples, summary/note pairs), not literal ``tr()`` calls, so
+    the generic static scan cannot see them; a binary zh/en choice here
+    once left the whole panel in Simplified Chinese for zh_TW users.
+    """
+    pairs = set()
+    tree = ast.parse(
+        (SRC / "task_settings_panel.py").read_text(encoding="utf-8")
+    )
+
+    def const(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        return None
+
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_field"
+        ):
+            if len(node.args) >= 3:
+                zh, en = const(node.args[1]), const(node.args[2])
+                if zh and en:
+                    pairs.add((zh, en))
+            keywords = {kw.arg: const(kw.value) for kw in node.keywords}
+            for zh_key, en_key in (
+                ("tip_zh", "tip_en"),
+                ("disabled_zh", "disabled_en"),
+            ):
+                if keywords.get(zh_key) and keywords.get(en_key):
+                    pairs.add((keywords[zh_key], keywords[en_key]))
+        if isinstance(node, ast.Dict):
+            values = {}
+            for key, value in zip(node.keys, node.values):
+                if key is not None and const(key):
+                    values[const(key)] = const(value)
+            for zh_key, en_key in (
+                ("summary_zh", "summary_en"),
+                ("note_zh", "note_en"),
+            ):
+                if values.get(zh_key) and values.get(en_key):
+                    pairs.add((values[zh_key], values[en_key]))
+        if isinstance(node, ast.Tuple) and len(node.elts) == 3:
+            values = [const(elt) for elt in node.elts]
+            if all(values) and _has_cjk(values[1]):
+                pairs.add((values[1], values[2]))
+    return pairs
+
+
+class TestZhTwHardcodedDisplay(unittest.TestCase):
+    def test_task_settings_pairs_have_traditional_text(self):
+        missing = sorted(_task_settings_pairs() - set(ZH_TW_TEXT))
+        self.assertEqual(missing, [])
+
+    def test_no_binary_zh_en_display_choice(self):
+        # ``_is_zh()`` two-way choices render Simplified Chinese for
+        # Traditional Chinese users; display copy must go through tr().
+        offenders = []
+        for path in sorted(SRC.rglob("*.py")):
+            if "_is_zh" in path.read_text(encoding="utf-8"):
+                offenders.append(path.relative_to(ROOT).as_posix())
+        self.assertEqual(offenders, [])
+
+    def test_training_summary_goes_through_tr(self):
+        tree = ast.parse(
+            (SRC / "task_settings_panel.py").read_text(encoding="utf-8")
+        )
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in ("tr", "_tr")
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "TRAINING_SUMMARY_ZH"
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls[0].args), 3)
+        self.assertIn("歷練", calls[0].args[2].value)
+
+    def test_training_values_have_display_text(self):
+        # Stored category/dungeon values are Simplified Chinese OCR
+        # targets; every one needs a Traditional display label while the
+        # stored value itself stays unchanged.
+        options = ast.parse(
+            (SRC / "training_options.py").read_text(encoding="utf-8")
+        )
+        values = set()
+        for node in options.body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name)
+                and target.id
+                in ("CHOOSE", "NOT_SELECTED", "FOLLOW_GOAL", "GOAL_CHOOSE")
+                for target in node.targets
+            ):
+                values.add(ast.literal_eval(node.value))
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name)
+                and target.id == "GOAL_MATERIALS"
+                for target in node.targets
+            ):
+                values.update(ast.literal_eval(node.value))
+        groups = _literal_assignment(SRC / "training_reader.py", "TRAINING_GROUPS")
+        for category, dungeons in groups.items():
+            values.add(category)
+            values.update(dungeons)
+        self.assertEqual(sorted(values - set(ZH_TW_VALUE_TEXT)), [])
+
+    def test_display_value_text_only_converts_traditional(self):
+        def display_as(locale_name, value):
+            with patch.object(
+                ui_text, "_configured_locale", return_value=QLocale(locale_name)
+            ):
+                return ui_text.display_value_text(value)
+
+        self.assertEqual(display_as("zh_TW", "暂未选择"), "暫未選擇")
+        self.assertEqual(display_as("zh_CN", "暂未选择"), "暂未选择")
+        self.assertEqual(display_as("en_US", "暂未选择"), "暂未选择")
+        self.assertEqual(display_as("zh_TW", "未知值"), "未知值")
 
 
 class TestZhTwCatalog(unittest.TestCase):
