@@ -150,7 +150,9 @@ LAUNCHER_PRODUCT_NAMES = frozenset({
 
 _LAUNCHER_TRUST_SCRIPT = (
     "$ErrorActionPreference='Stop';"
+    "$ProgressPreference='SilentlyContinue';"
     "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+    "Import-Module Microsoft.PowerShell.Security -ErrorAction Stop;"
     "$p=$env:OK_SPA_VERIFY_LAUNCHER;"
     "$s=Get-AuthenticodeSignature -LiteralPath $p;"
     "$v=[System.Diagnostics.FileVersionInfo]::GetVersionInfo($p);"
@@ -159,6 +161,28 @@ _LAUNCHER_TRUST_SCRIPT = (
     "status=[string]$s.Status;subject=$subject;product=[string]$v.ProductName"
     "} | ConvertTo-Json -Compress"
 )
+
+
+def _powershell_environment(path: str) -> dict:
+    """Build a clean environment for the Windows PowerShell 5.1 trust probe.
+
+    A parent process started from PowerShell 7 or a bundled runtime can leak a
+    PSModulePath that contains PowerShell 7 modules.  Windows PowerShell 5.1
+    then fails to autoload Microsoft.PowerShell.Security (issue #102).  Pin the
+    child to the built-in 5.1 module directories instead of inheriting it.
+    """
+    env = os.environ.copy()
+    env['OK_SPA_VERIFY_LAUNCHER'] = path
+    folded = {key.casefold(): value for key, value in env.items()}
+    system_root = folded.get('systemroot') or folded.get('windir') or r'C:\Windows'
+    module_roots = [
+        os.path.join(system_root, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'),
+    ]
+    program_files = folded.get('programfiles')
+    if program_files:
+        module_roots.append(os.path.join(program_files, 'WindowsPowerShell', 'Modules'))
+    env['PSModulePath'] = os.pathsep.join(module_roots)
+    return env
 
 
 @dataclass(frozen=True)
@@ -689,10 +713,10 @@ def _query_launcher_trust(path: str) -> LauncherTrust:
     """Ask Windows for Authenticode status, signer subject and ProductName."""
     if os.name != 'nt':
         raise OSError('Authenticode verification is only available on Windows')
-    env = os.environ.copy()
-    env['OK_SPA_VERIFY_LAUNCHER'] = path
+    env = _powershell_environment(path)
     completed = subprocess.run(
-        ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', _LAUNCHER_TRUST_SCRIPT],
+        ['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive',
+         '-ExecutionPolicy', 'Bypass', '-Command', _LAUNCHER_TRUST_SCRIPT],
         capture_output=True,
         text=True,
         encoding='utf-8',
@@ -704,9 +728,19 @@ def _query_launcher_trust(path: str) -> LauncherTrust:
     )
     output = (completed.stdout or '').strip()
     if completed.returncode != 0 or not output:
-        detail = (completed.stderr or '').strip().splitlines()
-        reason = detail[-1] if detail else f'PowerShell exit code {completed.returncode}'
-        raise OSError(reason[:200])
+        stderr = (completed.stderr or '').strip()
+        detail = [line.strip() for line in stderr.splitlines() if line.strip()]
+        # Keep the actionable first line (module/command error) as well as the
+        # trailing FullyQualifiedErrorId instead of surfacing only the latter.
+        if detail:
+            reason = detail[0] if len(detail) == 1 or detail[0] == detail[-1] else (
+                f'{detail[0]} ({detail[-1]})')
+        else:
+            reason = f'PowerShell exit code {completed.returncode}'
+        logger.warning(
+            f'launcher trust probe failed: exit={completed.returncode} '
+            f'stdout={output[:2000]!r} stderr={stderr[:4000]!r}')
+        raise OSError(reason[:300])
     try:
         payload = json.loads(output.splitlines()[-1])
     except (TypeError, ValueError) as e:

@@ -170,9 +170,57 @@ class TestLauncherTrust(unittest.TestCase):
         self.assertEqual(trust.status, 'Valid')
         args = run.call_args.args[0]
         self.assertIn('-NoProfile', args)
+        self.assertIn('-ExecutionPolicy', args)
+        self.assertIn('Import-Module Microsoft.PowerShell.Security', ' '.join(args))
         self.assertNotIn(r'C:\Path With Spaces\Launcher.exe', ' '.join(args))
         self.assertEqual(run.call_args.kwargs['env']['OK_SPA_VERIFY_LAUNCHER'],
                          r'C:\Path With Spaces\Launcher.exe')
+
+    def test_query_strips_inherited_powershell7_module_path(self):
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=0,
+            stdout=json.dumps({
+                'status': 'Valid', 'subject': OFFICIAL_SUBJECT,
+                'product': 'SilverPalace Launcher',
+            }),
+            stderr='',
+        )
+        with patch.dict(os.environ, {
+            'PSModulePath': r'C:\Program Files\PowerShell\7\Modules',
+            'SystemRoot': r'C:\Windows',
+            'ProgramFiles': r'C:\Program Files',
+        }, clear=False), patch.object(ql.os, 'name', 'nt'), \
+                patch.object(ql.subprocess, 'run', return_value=completed) as run:
+            ql._query_launcher_trust(self.launcher)
+        env = run.call_args.kwargs['env']
+        self.assertNotIn('PowerShell\\7', env['PSModulePath'])
+        modules = [os.path.normcase(path) for path in env['PSModulePath'].split(os.pathsep)]
+        self.assertIn(os.path.normcase(r'C:\Windows\System32\WindowsPowerShell\v1.0\Modules'), modules)
+        self.assertIn(os.path.normcase(r'C:\Program Files\WindowsPowerShell\Modules'), modules)
+
+    def test_query_failure_reports_first_error_line_and_logs_full_stderr(self):
+        stderr = (
+            'Get-AuthenticodeSignature : Could not load module.\n'
+            'At line:1 char:1\n'
+            '+ Get-AuthenticodeSignature -LiteralPath $p;\n'
+            '+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n'
+            '    + CategoryInfo : ResourceUnavailable: (Microsoft.PowerShell.Security) [], '
+            'CommandNotFoundException\n'
+            '    + FullyQualifiedErrorId : CouldNotAutoloadMatchingModule\n'
+        )
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=1, stdout='', stderr=stderr,
+        )
+        with patch.object(ql.os, 'name', 'nt'), \
+                patch.object(ql.subprocess, 'run', return_value=completed), \
+                patch.object(ql.logger, 'warning') as warning:
+            with self.assertRaises(OSError) as raised:
+                ql._query_launcher_trust(self.launcher)
+        message = str(raised.exception)
+        self.assertIn('Get-AuthenticodeSignature : Could not load module.', message)
+        self.assertIn('CouldNotAutoloadMatchingModule', message)
+        warning.assert_called_once()
+        self.assertIn('CategoryInfo', warning.call_args.args[0])
 
     def test_subject_common_name_handles_escaped_characters(self):
         self.assertEqual(
