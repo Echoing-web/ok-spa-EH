@@ -10,6 +10,7 @@ one ok-script one-time task; it is not a task scheduler.  See
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import re
 from time import monotonic
@@ -49,7 +50,7 @@ from src.daily_navigation import (
     classify_frame,
     return_home as shared_return_home,
 )
-from src.daily_rewards import RewardsError
+from src.daily_rewards import RewardsError, STOPPED_MESSAGE
 from src.foreground_click import click_training_point
 from src.frame_geometry import (
     attach_geometry,
@@ -63,7 +64,8 @@ from src.held_inputs import register_pause_listener
 from src import keybindings
 from src.blocking_dialogs import detect_blocking_dialog
 from src.game_language import canonicalize_text_for_task, english_ocr_fallback_enabled
-from src.task_control import is_task_cancel, task_stopped
+from src.runtime_clock import timing_paused
+from src.task_control import is_task_cancel, task_stopped, task_is_disabled
 from src.training_combat import (
     _WEEKLY_OBJECTIVE_SCORE,
     AttackHold,
@@ -139,6 +141,8 @@ _REWARD_WALK_STEPS = 18
 # generous cap to contain a pathological feedback loop.
 _REWARD_SEARCH_TURNS = 120
 _REWARD_TURN_LIMIT = 180
+# Direction changes can satisfy each local wait without spending a turn or step.
+_REWARD_APPROACH_TIMEOUT = 180.0
 # After a forward step the guidance crest may vanish a frame or two before the
 # F prompt is drawn.  Poll in place for this long before resuming the search;
 # never send another W while the marker is missing.
@@ -1310,8 +1314,14 @@ def navigation_scene(frame, task, hit):
     return _english_navigation_scene(task, frame)
 
 
+class _RewardTimeout(RuntimeError):
+    """A deadline elapsed before an input or while waiting for a frame."""
+
+
 class TrainingFlow:
     """Drive one training run from a confirmed page to a verified reward page."""
+
+    _reward_deadline: float | None = None
 
     def __init__(self, task, session, target, guard, *, combat_guard=None,
                  clock=monotonic, sleep=None, goal_material=None,
@@ -1441,8 +1451,40 @@ class TrainingFlow:
     def _press(self, key):
         self.session.press(key)
 
-    def _hold_key(self, key, seconds):
+    @contextmanager
+    def _reward_navigation(self, active=True):
+        """Share one deadline through the final prompt check, never across attempts."""
+        if not active or self._reward_deadline is not None:
+            yield
+            return
+        self._reward_deadline = self.clock() + _REWARD_APPROACH_TIMEOUT
+        try:
+            yield
+        except _RewardTimeout:
+            # Preserve cancellation after leaving any held-key critical section.
+            self.guard()
+            raise
+        finally:
+            self._reward_deadline = None
+
+    def _check_reward_time(self):
+        if self._reward_deadline is not None and self.clock() >= self._reward_deadline:
+            raise _RewardTimeout("未确认目标指引或交互提示，停止移动")
+
+    def _check_reward_key(self):
+        # Also runs under the held-key lock: never wait for a resume here.
+        if task_is_disabled(self.task) or getattr(self.task, "exit_is_set", lambda: False)():
+            raise RewardsError(STOPPED_MESSAGE, code="stopped")
+        if timing_paused(self.task):
+            raise RuntimeError("未确认目标指引或交互提示，停止移动")
+        self._check_reward_time()
+
+    def _check_navigation_input(self):
         self.guard()
+        self._check_reward_time()
+
+    def _hold_key(self, key, seconds):
+        self._check_navigation_input()
         if hasattr(self.task, "send_key"):
             self.task.send_key(key, down_time=seconds, after_sleep=.08)
         else:
@@ -1457,7 +1499,7 @@ class TrainingFlow:
         self.session.scroll(point[0] * 1280 / 1920, point[1] * 720 / 1080, -1)
 
     def _turn(self, direction):
-        turn_view(self.task, self.session, self.guard, direction)
+        turn_view(self.task, self.session, self._check_navigation_input, direction)
 
     def _mouse_down(self):
         if not self._holding:
@@ -1629,8 +1671,16 @@ class TrainingFlow:
         self.guard()
 
     def send(self, view, *, reward=False):
-        self.guard()
+        with self._reward_navigation(reward and view.page == "reward_prompt"):
+            self._send_checked(view, reward)
+
+    def _send_checked(self, view, reward):
+        # Resolve a cold keybinding before the last guarded frame, never after it.
+        prompt = reward and view.page == "reward_prompt"
+        interact = keybindings.key_for("interact") if prompt else None
+        self._check_navigation_input()
         fresh = self.sample(reward)
+        self._check_reward_time()
         if not _same_view(view, fresh):
             raise RuntimeError("历练目标已变化，未发送")
         view = fresh
@@ -1646,7 +1696,11 @@ class TrainingFlow:
         elif view.point:
             self._click(view.point)
         elif view.page in ("open_prompt", "reward_prompt"):
-            self._press(keybindings.key_for("interact"))
+            if prompt:
+                self._check_reward_key()
+                self._press(interact)
+            else:
+                self._press(keybindings.key_for("interact"))
         else:
             raise RuntimeError("没有可执行的历练动作")
         self._sleep(.06)
@@ -1682,12 +1736,17 @@ class TrainingFlow:
 
     def _find_finished_reward_point(self):
         """在「历练完成」画面找到领奖点并按交互键，返回领奖倍率页。"""
+        with self._reward_navigation():
+            return self._search_finished_reward()
+
+    def _search_finished_reward(self):
         self._report_navigation("识别到「历练完成」，正在寻找领奖点")
         deadline = self.clock() + _FINISHED_PROMPT_WAIT
         turns = 0
         while True:
             self.guard()
             view = self.sample(reward=True)
+            self._check_reward_time()
             if view.page in ("reward_walk", "reward_scan", *_TURNS):
                 # 光点可能还不在「F 领取奖励」的交互范围内：像普通世界领奖
                 # 标记一样按它的横向位置转向、向前走到提示出现为止。
@@ -1920,16 +1979,23 @@ class TrainingFlow:
         if view.page not in routes:
             return view
         state = _ApproachState(routes=routes, reward=reward)
+        with self._reward_navigation(reward):
+            return self._follow_target(view, walk, prompt, state)
+
+    def _follow_target(self, view, walk, prompt, state):
+        routes, reward = state.routes, state.reward
 
         # Non-reward entry guidance keeps its old bound.  Reward steering has
         # no small old-mouse budget, but search and total turns are bounded so
         # a missing marker/prompt cannot rotate the camera forever.
         while reward or state.steps < _APPROACH_STEPS:
+            self._check_reward_time()
             state.steps += 1
             if view.page == prompt:
                 return view
             self.guard()
             fresh = self.sample(reward)
+            self._check_reward_time()
             if fresh != view:
                 state.walk_streak = 0
                 if fresh.page not in routes and fresh.page not in ("unknown", "world"):
@@ -1945,6 +2011,7 @@ class TrainingFlow:
                 self._approach_walk(state)
             elif reward and view.page in ("reward_scan", "battle_done"):
                 view, finished = self._approach_scan(view, state, prompt)
+                self._check_reward_time()
                 if finished:
                     return view
             elif reward and view.page in _TURNS:
@@ -1959,6 +2026,7 @@ class TrainingFlow:
                     # centre band.
                     view, finished = self._approach_scan(
                         view, state, prompt, side_only=True)
+                    self._check_reward_time()
                     if finished:
                         return view
                 else:
@@ -1980,11 +2048,13 @@ class TrainingFlow:
         if uses_foreground_navigation(self.task):
             # 后台窗口消息无法让角色走动，按住移动键前先把游戏切回
             # 真实前台，再用真实键盘按住；转视角同样由 turn_view 切回前台。
-            self.guard()
+            self._check_navigation_input()
+            checks = ({"after_activation": self.guard, "before_press": self._check_reward_key}
+                      if state.reward else {})
             hold_navigation_key(
                 self.task, key, seconds,
                 "未能将游戏切回前台，未在历练中移动",
-                after_sleep=0.08,
+                after_sleep=0.08, **checks,
             )
             self.guard()
         else:
@@ -2489,10 +2559,11 @@ class TrainingFlow:
         if view.page == "battle_done":
             # 战斗结束后先出现「历练完成」，约 8 秒后才出现「F 领取奖励」提示。
             return self._find_finished_reward_point(), baseline
-        view = self.wait({"reward_walk", "reward_prompt", "reward_scan", *_TURNS}, 14,
-                         reason="未确认战后奖励指引，未移动或领奖", reward=True)
-        view = self._approach(view, "reward_walk", "reward_prompt", reward=True)
-        self.send(view, reward=True)
+        with self._reward_navigation():
+            view = self.wait({"reward_walk", "reward_prompt", "reward_scan", *_TURNS}, 14,
+                             reason="未确认战后奖励指引，未移动或领奖", reward=True)
+            view = self._approach(view, "reward_walk", "reward_prompt", reward=True)
+            self.send(view, reward=True)
         view = self.wait({"single", "double", "weekly_single"}, 10,
                          reason="未确认历练奖励倍率页面", reward=True)
         return view, baseline

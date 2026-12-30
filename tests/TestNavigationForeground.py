@@ -218,6 +218,17 @@ class TestNavigationKeyHelpers(unittest.TestCase):
         release_navigation_key("a")
         self.controller.release.assert_not_called()
 
+    def test_interrupted_guarded_hold_still_releases_the_key(self):
+        self.state["foreground"] = True
+        navigation.time.sleep.side_effect = RuntimeError("stopped")
+        check = Mock()
+        with self.assertRaisesRegex(RuntimeError, "stopped"):
+            hold_navigation_key(self.task, "w", 0.3, "message", before_press=check)
+        check.assert_called_once_with()
+        self.controller.press.assert_called_once_with("w")
+        self.controller.release.assert_called_once_with("w")
+        self.assertNotIn("w", navigation._held_keys)
+
     def test_hold_presses_sleeps_and_releases(self):
         hold_navigation_key(self.task, "w", 0.3, "message", after_sleep=0.08)
         self.assertEqual(self.state["bring_calls"], 1)
@@ -353,6 +364,101 @@ class TestTrainingWalkForeground(unittest.TestCase):
         self.task.send_key.assert_not_called()
         self.assertEqual(self.guard.call_count, 2)
         self.assertEqual((state.moves, state.walk_streak), (1, 1))
+
+    def test_reward_walk_does_not_press_after_foreground_activation_times_out(self):
+        state = SimpleNamespace(moves=0, walk_streak=0, reward=True, walk_moves=0)
+        self.flow.clock = Mock(return_value=0)
+        controller = Mock()
+
+        def sleep(seconds):
+            self.flow.clock.return_value += seconds
+
+        with patch.object(navigation, "_controller", return_value=controller), \
+                patch.object(navigation.time, "sleep", side_effect=sleep):
+            with self.flow._reward_navigation():
+                self.flow.clock.return_value = 180 - navigation.FOREGROUND_SETTLE_SECONDS / 2
+                with self.assertRaisesRegex(RuntimeError, "未确认目标指引或交互提示"):
+                    self.flow._approach_walk(state)
+        self.assertEqual(self.state["bring_calls"], 1)
+        controller.press.assert_not_called()
+        self.assertEqual(state.moves, 0)
+
+    def test_reward_walk_rechecks_the_window_and_deadline_before_key_down(self):
+        for cause in ("focus", "handle", "replacement", "deadline", "pause", "disabled", "exit"):
+            with self.subTest(cause=cause):
+                state = SimpleNamespace(moves=0, walk_streak=0, reward=True, walk_moves=0)
+                self.flow.clock = Mock(return_value=0)
+                self.task.hwnd = FakeWindow(new_state(foreground=True))
+                self.task.enabled = True
+                self.task.executor.paused = False
+                self.task.exit_is_set = Mock(return_value=False)
+                controller = Mock()
+
+                def prepare():
+                    if cause == "focus":
+                        self.task.hwnd.state["foreground"] = False
+                    elif cause == "handle":
+                        self.task.hwnd.hwnd += 1
+                    elif cause == "replacement":
+                        self.task.hwnd = FakeWindow(new_state(foreground=True))
+                    elif cause == "pause":
+                        self.task.executor.paused = True
+                    elif cause == "disabled":
+                        self.task.enabled = False
+                    elif cause == "exit":
+                        self.task.exit_is_set.return_value = True
+                    else:
+                        self.flow.clock.return_value = 180
+                    return controller
+
+                with patch.object(navigation, "_controller", side_effect=prepare), \
+                        patch.object(navigation.time, "sleep"):
+                    if cause in ("disabled", "exit"):
+                        reason = "stopped"
+                    elif cause in ("deadline", "pause"):
+                        reason = "未确认目标指引"
+                    else:
+                        reason = "未能将游戏切回前台"
+                    with self.assertRaisesRegex(RuntimeError, reason):
+                        with self.flow._reward_navigation():
+                            self.flow._approach_walk(state)
+                controller.press.assert_not_called()
+                self.assertEqual(self.task.hwnd.state["bring_calls"], 0)
+
+    def test_reward_walk_checks_cancellation_after_unlocking(self):
+        self.state["foreground"] = True
+        state = SimpleNamespace(moves=0, walk_streak=0, reward=True, walk_moves=0)
+        self.flow.clock = Mock(return_value=0)
+        controller = Mock()
+        held = False
+
+        class Lock:
+            def __enter__(self):
+                nonlocal held
+                held = True
+
+            def __exit__(self, *exc):
+                nonlocal held
+                held = False
+
+        def prepare():
+            self.flow.clock.return_value = 180
+            return controller
+
+        def guard():
+            self.assertFalse(held)
+            if self.flow.clock() >= 180:
+                raise RuntimeError("cancelled")
+
+        self.flow.guard = guard
+        with patch.object(navigation, "_held_lock", Lock()), \
+                patch.object(navigation, "_controller", side_effect=prepare), \
+                patch.object(navigation.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                with self.flow._reward_navigation():
+                    self.flow._approach_walk(state)
+        controller.press.assert_not_called()
+        self.assertIsNone(self.flow._reward_deadline)
 
     def test_non_background_interaction_keeps_send_key_path(self):
         task = SimpleNamespace(
