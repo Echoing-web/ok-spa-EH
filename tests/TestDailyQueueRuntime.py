@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from ok.task.exceptions import TaskDisabledException
 
 from src.compat.ok_script.task_runner import borrowed_child, run_borrowed_child
@@ -467,6 +469,7 @@ class TestTaskQueueIntegration(unittest.TestCase):
         task = AutoDailyTask(Mock(), None)
         task._enabled = True
         task.config = dict(task.default_config)
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
         task.config.update({
             QUEUE_VERSION_KEY: QUEUE_VERSION, QUEUE_KEY: rows,
             "Read Only (No Claim)": False,
@@ -531,6 +534,68 @@ class TestTaskQueueIntegration(unittest.TestCase):
         self.assertEqual(report["queue"], [])
         self.assertIn("Daily Task Queue could not be loaded", report["message"])
         self.assertIn("queue_error", report)
+
+    def test_preflight_rejects_non_16_9_frame_without_starting_or_recording_a_pass(self):
+        from src.queue_journal import QueueJournal
+
+        task = self.make_task([builtin_row("roam")])
+        journal_path = self.temp / "recovery" / "daily_queue_state.json"
+        task._queue_journal_override = QueueJournal(journal_path)
+        task.next_frame = Mock(return_value=np.zeros((1000, 1600, 3), dtype=np.uint8))
+        with patch("src.tasks.AutoDailyTask.DailyRewardsRunner") as runner, \
+                patch("src.tasks.AutoDailyTask.record_event"), \
+                patch("src.tasks.AutoDailyTask.record_diagnostic"):
+            self.assertFalse(task.run())
+            runner.return_value.run.assert_not_called()
+        report = self.saved_report(task)
+        self.assertEqual(report["status"], "failed")
+        self.assertIs(report["success"], False)
+        self.assertEqual(report["modules"], [])
+        self.assertEqual(report["queue"], [])
+        self.assertNotIn("queue_error", report)
+        self.assertIn("1600x1000", report["preflight_error"])
+        self.assertIn("16:9", report["message"])
+        self.assertIn("no input was sent", report["message"])
+        self.assertFalse(journal_path.exists())
+        self.assertIsNone(task.queue_recovery_state()[0])
+        self.assertFalse(task.has_pending_queue_progress())
+
+    def test_preflight_missing_frame_fails_and_preserves_existing_journal(self):
+        from src.queue_journal import QueueJournal
+
+        task = self.make_task([builtin_row("roam")])
+        journal_path = self.temp / "recovery" / "daily_queue_state.json"
+        journal = QueueJournal(journal_path)
+        state = journal.begin([builtin_row("roam")])
+        task._queue_journal_override = journal
+        task.next_frame = Mock(return_value=None)
+        before = journal_path.read_text(encoding="utf-8")
+        with patch("src.tasks.AutoDailyTask.DailyRewardsRunner") as runner, \
+                patch("src.tasks.AutoDailyTask.record_event"), \
+                patch("src.tasks.AutoDailyTask.record_diagnostic"):
+            self.assertFalse(task.run())
+            runner.return_value.run.assert_not_called()
+        report = self.saved_report(task)
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["queue"], [])
+        self.assertIn("Could not capture a 16:9 game frame", report["preflight_error"])
+        self.assertNotIn("Resumed the unfinished daily queue", report["message"])
+        self.assertEqual(journal_path.read_text(encoding="utf-8"), before)
+        self.assertEqual(journal.load(), (state, ""))
+        self.assertFalse(task.has_pending_queue_progress() and task.queue_has_unresolved_item())
+
+    def test_queue_frame_preflight_accepts_16_9_and_rejects_16_10(self):
+        task = self.make_task([builtin_row("roam")])
+        for width, height in ((1280, 720), (1920, 1080), (2304, 1296), (1280, 800),
+                              (1600, 1000), (2304, 1440)):
+            with self.subTest(size=(width, height)):
+                task.next_frame = Mock(
+                    return_value=np.zeros((height, width, 3), dtype=np.uint8))
+                error = task._queue_frame_error()
+                if width * 9 == height * 16:
+                    self.assertEqual(error, "")
+                else:
+                    self.assertIn(f"{width}x{height}", error)
 
     def test_config_overrides_is_a_read_only_mapping_view(self):
         base = {"a": 1, "b": True}

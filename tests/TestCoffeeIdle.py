@@ -176,12 +176,14 @@ class TestCoffeeRewardReading(unittest.TestCase):
             )
         )
 
-    def test_verify_paid_requires_exact_cost_and_cap(self):
+    def test_verify_paid_accepts_natural_recovery_and_rejects_drift(self):
         before = ready(50, 300, 20)
         self.assertTrue(verify_paid(before, paid(30, 300, 20)))
+        # One idle-stamina point can recover while the claim is settling.
+        self.assertTrue(verify_paid(before, paid(31, 300, 20)))
         for after in (
             paid(29, 300, 20),
-            paid(31, 300, 20),
+            paid(32, 300, 20),
             paid(30, 350, 20),
             ready(30, 300, 20),
         ):
@@ -224,6 +226,38 @@ class TestCoffeeRewardReading(unittest.TestCase):
         )
         self.assertIsNone(read_reward(None, paid_reader))
         self.assertIsNone(read_reward(np.zeros((10, 10, 3), dtype=np.uint8), paid_reader))
+
+    def test_ready_reward_page_with_obtained_item_title(self):
+        # The claim page also uses the "获得道具" heading for the idle-stamina
+        # item; its receipt-sized amount region reads "1/1 耗费空闲行程".
+        both = {
+            "cost_words": ("消耗：20",),
+            "count_words": ("1/1", "耗费空闲行程"),
+            "amount_words": ("20000",),
+            "button_words": ("领取奖励",),
+        }
+        self.assertEqual(
+            parse_reward(
+                balance_words=("54/350",),
+                title_words=("获得道具",),
+                **both,
+            ),
+            ready(54, 350, 20),
+        )
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        regions = {
+            (1735, 29, 1843, 91): ("54/350",),
+            (864, 372, 1054, 450): ("获得道具",),
+            (1190, 900, 1384, 953): ("消耗：", "20"),
+            (895, 574, 1026, 657): ("1/1", "耗费空闲行程"),
+            (895, 705, 1034, 768): ("20000",),
+            (1228, 958, 1346, 1012): ("领取奖励",),
+            (899, 534, 1026, 648): ("1/1", "耗费空闲行程"),
+        }
+        self.assertEqual(
+            read_reward(frame, lambda region: regions.get(tuple(region), ()), expected_cost=20),
+            ready(54, 350, 20),
+        )
 
     def test_adapter_reads_reward_through_public_task_ocr(self):
         task = make_session_task()
@@ -747,6 +781,28 @@ class TestCoffeeIdleEngineAndTask(unittest.TestCase):
             nav.assert_not_called()
             engine_cls.assert_not_called()
             self.assertIn("待核记录", task2.info_set.call_args.args[1])
+
+    def test_idle_receipt_accepts_one_point_natural_recovery(self):
+        with TemporaryDirectory() as tmp:
+            ledger = PendingChargeLedger(Path(tmp) / "pending.json")
+            session = RewardFastSession(
+                energy=50, cap=300, cost=20,
+                after_view=paid(31, 300, 20),
+                refill_after_rechallenge=False,
+            )
+            task = make_coffee_task(
+                AutoCoffeeIdleTask,
+                {"Consumption Mode": "Partial", "Partial Claim Limit": 1},
+            )
+            with patch("src.tasks.AutoCoffeeTask.CoffeeSession", return_value=session), \
+                    patch("src.tasks.AutoCoffeeTask.ensure_ready"), \
+                    patch("src.claim_budget.default_ledger", return_value=ledger), \
+                    patch_vision(session):
+                result = task.run()
+            self.assertTrue(result)
+            self.assertEqual(session.clicks.count((1298, 988)), 1)
+            self.assertEqual(ledger.snapshot().confirmed_count("coffee"), 1)
+            self.assertFalse(ledger.snapshot().blocked_for("coffee"))
 
     def test_idle_total_timeout_uses_config(self):
         session = RuleSession("front", jump_after=2, jump_by=61.0)

@@ -14,7 +14,7 @@ The page lives on the left side of the main window (registered and added to navi
 
 | Area | Purpose |
 | --- | --- |
-| Top bar | Pick a saved axis; Open, New, Duplicate, Import from clipboard, Export to clipboard, Delete; when no axis exists, Use sample creates an editable Cinderella sample |
+| Top bar | Pick a saved axis; Open, New, Duplicate, Import from clipboard, Export to clipboard, Share to workshop, Delete; when no axis exists, Use sample creates an editable Cinderella sample |
 | Name | Renaming saves at once; a duplicate name gets a numeric suffix (e.g. 「周本 2」) and never overwrites the existing axis |
 | Team | Up to four slots in field order with character-catalog completion; leave a slot blank to keep it as an empty placeholder (you cannot skip a middle slot); recognized characters show avatars below the fields; Suggest reference axis fills an opening/loop from common role patterns |
 | Step editor | Opening (played once) and Loop (repeated); add an action with slot/duration/optional/joined, then move up/down, toggle joined or skip-if-dark, or remove; switch steps show the character avatar in the list |
@@ -24,6 +24,7 @@ The page lives on the left side of the main window (registered and added to navi
 
 - One axis is remembered as the active one. Opening, creating, importing or renaming selects it; a running reminder reads the latest selection at the start of the next fight.
 - Export requires an axis that already passes validation. Incomplete drafts cannot be exported.
+- **Share to workshop** submits the current validated axis to the Workshop as battle-axis data: it switches to the Workshop page and opens a prefilled submission dialog (signing in first when needed). Submissions enter review; once published, other users can download the axis straight into Axis.
 - Imports with invalid text, oversized text, control characters or a team mismatch are rejected; the current axis, selection and all other files stay as they were.
 - Deletion asks for confirmation first; afterwards the page falls back to another saved axis or the empty state.
 - New, Duplicate and Import all avoid name collisions with a suffix instead of overwriting.

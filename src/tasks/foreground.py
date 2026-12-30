@@ -1,7 +1,17 @@
+import time
+
+from ok import Logger
+
 from src.task_control import task_stopped
 
 
+logger = Logger.get_logger(__name__)
+
+
 class ForegroundGuard:
+    USER_BUSY_POLL = 0.1
+    USER_BUSY_TIMEOUT = 20.0
+
     def _uses_background_input(self):
         from src.input_guard import is_background_interaction
         return is_background_interaction(getattr(getattr(self, "executor", None), "interaction", None))
@@ -41,5 +51,36 @@ class ForegroundGuard:
             self._input_guard_obj = guard
         return guard
 
-    def _input_guard_check(self, *, owned_controls=()):
-        return self._input_guard().check(owned_controls=owned_controls)
+    def _input_guard_check(self, *, owned_controls=(), wait=True):
+        """Check input ownership, waiting for the user to release controls.
+
+        Most tasks hold no input at the guard check, so they can safely wait
+        here and resume as soon as the user lets go.  Tasks that already hold
+        synthetic keys/buttons pass ``wait=False`` so they can release first
+        and run their own bounded yield loop.  A failed probe (``unknown``)
+        still fails closed immediately instead of waiting forever.
+        """
+        decision = self._input_guard().check(owned_controls=owned_controls)
+        if not wait or decision.ok or decision.code != "user_busy":
+            return decision
+        if "unknown" in decision.detail:
+            return decision
+        logger.info(f"用户正在操作输入（{decision.detail}），暂停发送输入并等待松手")
+        deadline = time.monotonic() + self.USER_BUSY_TIMEOUT
+        while True:
+            sleep = getattr(self, "sleep", None)
+            if callable(sleep):
+                sleep(self.USER_BUSY_POLL)
+            else:
+                time.sleep(self.USER_BUSY_POLL)
+            decision = self._input_guard().check(owned_controls=owned_controls)
+            if decision.ok:
+                logger.info("用户已松开输入，继续任务")
+                return decision
+            if decision.code != "user_busy":
+                return decision
+            if "unknown" in decision.detail:
+                return decision
+            if time.monotonic() >= deadline:
+                logger.info("等待用户松开输入超时，停止发送输入")
+                return decision

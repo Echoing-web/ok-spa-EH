@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DATABASE_NAME = 'ok-spa-workshop';
-const ITERATIONS = 210_000;
+// Keep in sync with PBKDF2_ITERATIONS in workshop_worker/src/security.js
+// (Workers Web Crypto caps PBKDF2 at 100,000 iterations).
+const ITERATIONS = 100_000;
 
 function fail(message) {
   console.error(`error: ${message}`);

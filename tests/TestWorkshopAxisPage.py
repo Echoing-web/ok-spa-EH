@@ -109,12 +109,18 @@ try:
         assert axis_work.id == "demo-axes"
         assert page.preview_button.text() == "只读预览", page.preview_button.text()
         assert page.preview_button.isEnabled() is True
-        assert page.install_button.text() == "另存到打轴…", page.install_button.text()
+        assert page.install_button.text() == "下载到打轴", page.install_button.text()
         assert page.install_button.isEnabled() is True
         detail = page.detail_view.toPlainText()
         assert "类型：战斗轴（只读数据）" in detail, detail
-        row_texts = [page.list_widget.item(i).text() for i in range(page.list_widget.count())]
-        assert any("演示轴" in text and "战斗轴数据" in text for text in row_texts), row_texts
+        assert all(page.list_widget.item(i).text() == "" for i in range(page.list_widget.count()))
+        cards = [page.list_widget.itemWidget(page.list_widget.item(i))
+                 for i in range(page.list_widget.count())]
+        demo_row = next(i for i, card in enumerate(cards) if card.title_label.full_text() == "演示轴")
+        demo_card = cards[demo_row]
+        assert demo_card.action_button.text() == "下载到打轴"
+        demo_details = page.list_widget.item(demo_row).data(Qt.ItemDataRole.AccessibleTextRole)
+        assert "战斗轴数据" in demo_details and "战斗轴（只读数据）" in demo_details, demo_details
         # The install path refuses data works and nothing is written.
         assert page.install_work(axis_work) is False
         assert sorted(p.name for p in base.iterdir()) == [], sorted(p.name for p in base.iterdir())
@@ -243,6 +249,15 @@ try:
         assert page.install_work(withdrawn) is False
         assert store.names() == ["演示轴", "演示轴 2"], store.names()
         assert sorted(p.name for p in base.iterdir()) == [], sorted(p.name for p in base.iterdir())
+
+        # --- Axis page hands its current axis to the Workshop share flow --
+        seen_share = {}
+        page.share_axis_text = lambda text, name="": (seen_share.update(text=text, name=name) or True)
+        axis_page.axis = model.parse(TEXT)
+        axis_page.current = "演示轴"
+        assert axis_page.share_to_workshop() is True, axis_page.message
+        assert seen_share.get("name") == "演示轴", seen_share
+        assert "灰姑娘" in seen_share.get("text", ""), seen_share
     finally:
         page.deleteLater()
         app.processEvents()

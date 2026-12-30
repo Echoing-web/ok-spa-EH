@@ -24,6 +24,7 @@ from ok.ui.qt.common.config import Language, cfg
 from src.workshop_client import Client
 from src.workshop_install import WorkshopInstaller, read_workshop_record
 from src.workshop_mock import MockWorkshopService, plugin_archive, work_row
+from src.workshop_origin import DEFAULT_ORIGIN
 from src.workshop_page import ENV_ORIGIN, WorkshopPage
 
 cfg.language = Language.CHINESE_SIMPLIFIED
@@ -121,8 +122,24 @@ try:
         assert "已加载 3 件公开作品" in page.status_label.text(), page.status_label.text()
         first = page.list_widget.item(0).data(Qt.ItemDataRole.UserRole)
         assert first.id == "helper", first.id  # sorted by most recently updated
-        assert "Helper One" in page.list_widget.item(0).text()
-        assert "v1.0.0" in page.list_widget.item(0).text()
+        # The native delegate must not paint a second, offset copy over WorkCard.
+        assert page.list_widget.item(0).text() == "", page.list_widget.item(0).text()
+        accessible = page.list_widget.item(0).data(Qt.ItemDataRole.AccessibleTextRole)
+        assert "Helper One" in accessible and "v1.0.0" in accessible, accessible
+        first_card = page.list_widget.itemWidget(page.list_widget.item(0))
+        assert first_card.title_label.full_text() == "Helper One"
+        assert len(page._cards) == 3, page._cards
+        assert "共 3 件作品" in page.page_label.text(), page.page_label.text()
+        assert "" in page._category_chips and "utility" in page._category_chips
+        page._category_chips["utility"].click()
+        assert page.list_widget.count() == 3
+        page._category_chips[""].click()
+        assert page.list_widget.count() == 3
+        page._view_tabs["installed"].click()
+        assert page.stack.currentIndex() == 1
+        page._view_tabs["all"].click()
+        assert page.stack.currentIndex() == 0
+        assert page.wait_idle()
 
         # --- search filter -------------------------------------------------
         page.search_edit.setText("other")
@@ -390,21 +407,35 @@ BOUNDARY_SCRIPT = COMMON + """\
 app = QApplication([])
 os.environ.pop(ENV_ORIGIN, None)
 
-# No configured origin: page builds, explains how to configure, blocks catalog.
+# No environment override: the built-in official service is used out of the box.
+page = WorkshopPage(auto_refresh=False)
+try:
+    assert page.client is not None
+    assert page.client.origin == DEFAULT_ORIGIN, page.client.origin
+    assert page.origin_label.text().startswith("工坊服务："), page.origin_label.text()
+    assert DEFAULT_ORIGIN in page.origin_label.text()
+    assert page.refresh_button.isEnabled() is True
+    assert page.view_box.currentData() == "all"
+finally:
+    page.deleteLater()
+    app.processEvents()
+
+# Explicit opt-out keeps the client offline; local import still works.
+os.environ[ENV_ORIGIN] = "off"
 page = WorkshopPage(auto_refresh=False)
 try:
     assert page.client is None
-    assert "未配置工坊服务" in page.origin_label.text(), page.origin_label.text()
-    assert "OK_SPA_WORKSHOP_URL" in page.origin_label.text()
+    assert "已关闭工坊联网" in page.origin_label.text(), page.origin_label.text()
     assert page.refresh_button.isEnabled() is False
     assert page.refresh_catalog() is False
     assert page.status_label.property("workshopError") is True
-    assert "未配置工坊服务地址" in page.status_label.text(), page.status_label.text()
+    assert "已关闭工坊联网" in page.status_label.text(), page.status_label.text()
     assert page.find_share_code("SP-1") is False
     assert page.local_import_button.isEnabled() is True
 finally:
     page.deleteLater()
     app.processEvents()
+    os.environ.pop(ENV_ORIGIN, None)
 
 # An explicit invalid origin is reported, not silently replaced.
 page = WorkshopPage(origin="ftp://workshop.example", auto_refresh=False)
@@ -417,7 +448,8 @@ finally:
     page.deleteLater()
     app.processEvents()
 
-# Local import still works without a configured service and stays manual.
+# Local import still works without a service and stays manual.
+os.environ[ENV_ORIGIN] = "off"
 svc = MockWorkshopService().start()
 try:
     work_path = Path(tempfile.mkdtemp())
@@ -446,8 +478,9 @@ try:
         app.processEvents()
 finally:
     svc.stop()
+    os.environ.pop(ENV_ORIGIN, None)
 
-# The origin is read from the explicit environment variable, never a default.
+# The origin is read from the explicit environment override, never a default.
 os.environ[ENV_ORIGIN] = "https://workshop.example.test"
 page = WorkshopPage(installer=WorkshopInstaller("https://workshop.example.test",
                                                  import_base=Path(tempfile.mkdtemp()) / "ok_import", app_version=APP),
@@ -463,6 +496,247 @@ finally:
 print("WORKSHOP PAGE BOUNDARY OK")
 """
 
+
+CAPABILITIES_SCRIPT = COMMON + """\
+import threading
+from src import workshop_page as wp
+from src.axis import model as axis_model
+app = QApplication([])
+origin = 'https://workshop.example.test'
+capabilities = {'pairing': True, 'github_login': False}
+class DelayedCapabilitiesClient(Client):
+    def __init__(self):
+        super().__init__(origin, transport=object(), app_version=APP)
+        self.listing_gate = None
+        self.listing_started = None
+        self.meta_calls = 0
+    def listing(self, tab='all'):
+        if self.listing_gate is not None:
+            self.listing_started.set()
+            self.listing_gate.wait(timeout=10)
+        return (), ''
+    def meta(self):
+        self.meta_calls += 1
+        if capabilities is None:
+            from src.workshop_client import TransportError
+            raise TransportError('offline')
+        return {'name': 'ok-spa-workshop', 'api': 1, 'capabilities': capabilities}
+client = DelayedCapabilitiesClient()
+opened = []
+password_prompts = []
+started_pairing = []
+wp.QDesktopServices.openUrl = staticmethod(lambda url: opened.append(url.toString()) or True)
+page = WorkshopPage(client=client, auto_refresh=False, axis_store=axis_model.Store(Path(tempfile.mkdtemp())))
+page._prompt_login = lambda: password_prompts.append('password') or None
+try:
+    assert page.login_button.text() == '登录', page.login_button.text()
+    assert page.controller.supports_pairing() is False
+    original_start = page.start_browser_login
+    def spy_start():
+        started_pairing.append(True)
+        return original_start()
+    page.start_browser_login = spy_start
+    page.login_button.click()
+    assert page.wait_idle(15)
+    assert page.login_button.text() == '使用 GitHub 登录', page.login_button.text()
+    assert page.wait_idle(15)
+    assert len(started_pairing) == 1 and len(opened) == 1, (started_pairing, opened)
+    assert opened[0].startswith(origin + '/#pair='), opened
+    challenge = opened[0].split('#pair=', 1)[1]
+    assert '配对码 ' + challenge[:8].upper() in page.status_label.text(), page.status_label.text()
+    assert password_prompts == [], password_prompts
+    page._stop_pairing()
+
+    # If the capability endpoint fails or the older service lacks pairing,
+    # clicking again falls back to the password prompt without a second meta call.
+    for caps in ({'auth': True}, None):
+        capabilities = caps
+        client.listing_gate = threading.Event()
+        client.listing_started = threading.Event()
+        page.controller.meta_info = {}
+        page._update_account_view()
+        page.refresh_catalog()
+        assert client.listing_started.wait(timeout=5)
+        before = len(opened)
+        page.login_button.click()    # catalog is still pending
+        assert page._busy is not None
+        client.listing_gate.set()
+        assert page.wait_idle(15)
+        assert page.controller.meta_info == ({'name': 'ok-spa-workshop', 'api': 1, 'capabilities': caps} if caps else {})
+        page.login_button.click()
+        assert page.wait_idle(15)
+        assert len(password_prompts) >= 1
+        assert page._busy is None or page._busy[0] in ('detail', 'cover', 'comments')
+        assert len(opened) == before, opened
+        assert page.login_button.text() == '登录', page.login_button.text()
+        password_prompts.clear()
+        page._stop_pairing()
+        # A manual retry after failure re-discovers capabilities; this success
+        # enables pairing and starts it without another click.
+        capabilities = {'pairing': True}
+        page.controller.meta_info = {}
+        page._capabilities_checked = False
+        page.login_button.click()
+        assert page.wait_idle(15)
+        assert page.wait_idle(15)
+        assert page.controller.supports_pairing() is True
+        assert page.login_button.text() == '使用 GitHub 登录', page.login_button.text()
+        assert opened[-1].startswith(origin + '/#pair='), opened
+        page._stop_pairing()
+finally:
+    page.deleteLater()
+    app.processEvents()
+print('WORKSHOP LOGIN CAPABILITIES OK')
+"""
+
+
+CARD_HOVER_SCRIPT = COMMON + """\
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QWidget
+from ok.ui.qt.kit.theme import Theme, theme
+from src.workshop_client import Work
+from src.workshop_ui import CardHoverTip
+app = QApplication([])
+theme.install(app)
+client = Client("https://workshop.example.test", transport=object(), app_version="dev")
+client.meta = lambda: {"capabilities": {"pairing": False}}
+client.listing = lambda **kwargs: ((), "")
+page = WorkshopPage(client=client, auto_refresh=False)
+page.resize(1160, 860)
+page.show()
+works = [Work(id=f"axis-{i}", number=i, revision=1, name="SP-1 灰姑娘队示例轴 " + "长标题" * 15,
+              description="完整的简介展示长文本截断效果，鼠标悬停应显示全部文字，不能叠到卡片其他行或变成黑底。" * 4,
+              kind="axis", schema=1, status="published", version="1.0.0", category="灰姑娘",
+              author="author", tags=("灰姑娘",), downloads=1234567, likes=123456, rating=4.8,
+              ratings=12, updated=1, minimum="1.0.0", sha256="", stars=0, notes="", reason="", size=100)
+          for i in range(1, 4)]
+page.controller.items = tuple(works)
+page.controller.loaded = True
+page._populate_list()
+def settle():
+    for _ in range(5):
+        app.processEvents()
+        page._relayout_cards()
+        app.processEvents()
+def hover(pos, typ):
+    event = QMouseEvent(typ, QPointF(pos), QPointF(page.catalog_scroll.viewport().mapToGlobal(pos)),
+                        Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    app.sendEvent(page.catalog_scroll.viewport(), event)
+try:
+    settle()
+    for row in range(page.list_widget.count()):
+        entry = page.list_widget.item(row)
+        card = page.list_widget.itemWidget(entry)
+        work = entry.data(Qt.ItemDataRole.UserRole)
+        # Regression: a non-empty item label is painted by the native delegate
+        # independently of WorkCard, producing offset duplicate title/meta lines.
+        assert entry.text() == "", entry.text()
+        # Regression: the native item tooltip is painted as an opaque black
+        # QTipLabel over CardHoverTip when hovering a card field or its button.
+        assert entry.toolTip() == "", entry.toolTip()
+        assert card.title_label.full_text() == work.name
+        assert work.name in entry.data(Qt.ItemDataRole.AccessibleTextRole)
+    # A local stylesheet on a scroll viewport makes Qt drop the primary Button
+    # background fill for every card control beneath it (border/text only).
+    assert page.catalog_scroll.viewport().styleSheet() == ""
+    assert page.list_widget.viewport().styleSheet() == ""
+    for viewport in (page.catalog_scroll.viewport(), page.list_widget.viewport()):
+        assert page.eventFilter(viewport, QEvent(QEvent.Type.ToolTip)) is True
+    for color in (Theme.DARK, Theme.LIGHT):
+        theme.set_theme(color)
+        page._apply_theme()
+        settle()
+        for width, height in ((1160, 860), (880, 700), (520, 520), (350, 540), (1160, 860)):
+            page.resize(width, height)
+            settle()
+            cards = list(page._cards.values())
+            for card in cards:
+                # The frame paints the rounded border; its inset canvas owns the content coordinates.
+                card_rect = card._canvas.rect()
+                content = [card.cover, card.body, *card.body.findChildren(QWidget)]
+                for label in content:
+                    rect = label.mapTo(card._canvas, QPoint(0, 0))
+                    assert card_rect.contains(rect) and card_rect.contains(rect + QPoint(label.width() - 1, label.height() - 1)), (width, label.objectName(), label.geometry().getRect(), card.size())
+                for label in card._elided_labels:
+                    assert len(label.text().splitlines()) <= label._max_lines, (label.objectName(), label.text())
+                    assert label.geometry().height() >= label.fontMetrics().lineSpacing() * len(label.text().splitlines()), (label.objectName(), label.geometry(), label.text())
+                    assert label.has_overflow() == bool(label.toolTip() == "" and label.full_text() != label.text())
+                assert card.action_button.variant == "primary", (color.value, card.action_button.text())
+                shot = card.action_button.grab().toImage()
+                accent = theme.accent().name()
+                fill = sum(
+                    1 for y in range(shot.height()) for x in range(shot.width())
+                    if shot.pixelColor(x, y).alpha() == 255
+                    and shot.pixelColor(x, y).name() == accent
+                )
+                assert fill > 500, (color.value, width, card.action_button.text(), fill)
+            bar = page.catalog_scroll.verticalScrollBar()
+            if height == 520 and width == 520:
+                assert bar.maximum() > 0, "narrow viewport must scroll its third row"
+                bar.setValue(bar.maximum())
+                app.processEvents()
+                last = page.list_widget.itemWidget(page.list_widget.item(page.list_widget.count() - 1))
+                outer = page.catalog_scroll.viewport()
+                visible_rect = QRect(last.mapTo(outer, QPoint(0, 0)), last.size())
+                assert outer.rect().contains(visible_rect.bottomLeft())
+                assert bar.maximum() == max(0, page.list_widget.height() - outer.height()), (bar.maximum(), page.list_widget.height(), outer.height())
+                # Test the actual hit target against the outer clip boundary.
+                footer = last.action_button
+                center = footer.mapTo(outer, QPoint(footer.width() // 2, footer.height() // 2))
+                assert outer.rect().contains(center), (color.value, bar.value(), bar.maximum(), outer.size(), visible_rect)
+                assert page.list_widget.childAt(page.list_widget.mapFrom(outer, center)) is footer, (color.value, bar.value(), bar.maximum(), outer.size(), center)
+        bar = page.catalog_scroll.verticalScrollBar()
+        bar.setValue(0)
+        settle()
+        card = page._cards[(1, 1)]
+        desc = card.desc_label
+        assert desc.has_overflow() and card.title_label.has_overflow()
+        meta = card.meta_label
+        action = card.action_button
+        assert meta.mapTo(card, QPoint(0, 0)).y() + meta.height() <= desc.mapTo(card, QPoint(0, 0)).y(), (meta.geometry(), desc.geometry())
+        assert desc.mapTo(card, QPoint(0, 0)).y() + desc.height() <= action.mapTo(card, QPoint(0, 0)).y(), (desc.geometry(), action.geometry())
+        assert action.mapTo(card, QPoint(action.width() - 1, action.height() - 1)).x() < card.width(), action.geometry()
+        assert page.catalog_scroll.widget() is page.list_widget  # QAbstractScrollArea stores the widget, covering QListWidget with a native viewport.
+        tip = page.catalog_tip
+        assert isinstance(tip, CardHoverTip) and tip.isHidden()
+        viewport = page.catalog_scroll.viewport()
+        for label in card._elided_labels:
+            if not label.has_overflow():
+                at = label.mapTo(viewport, label.rect().center())
+                hover(at, QEvent.Type.MouseMove)
+                app.processEvents()
+                assert tip.isHidden(), label.objectName()
+        pos = desc.mapTo(viewport, desc.rect().center())
+        assert page.list_widget.childAt(page.list_widget.mapFrom(viewport, pos)) is desc
+        hover(pos, QEvent.Type.MouseMove)
+        app.processEvents()
+        assert tip.isVisible() and not tip.isHidden() and tip.source() is desc
+        assert tip.text() == desc.full_text() and len(tip.text()) > len(desc.text())
+        assert not [w for w in (tip, *tip.findChildren(QWidget)) if w.metaObject().className() == "QTipLabel" and w.isVisible()]
+        assert desc.toolTip() == "" and card.action_button.toolTip() == ""
+        assert card.rect().contains(card.action_button.geometry())
+        assert card._canvas.rect().contains(card.action_button.geometry())
+        img = tip.grab().toImage()
+        bg = img.pixelColor(3, 3).name()
+        assert bg == theme.color("surface_alt").name(), (color.value, bg)
+        bands = [img.pixelColor(x, y).name() for y in range(img.height()) for x in range(img.width())]
+        assert theme.color("text").name() in bands and bg != "#000000", (color.value, bg, len(set(bands)))
+        assert tip.geometry().right() < viewport.width() and tip.geometry().bottom() < viewport.height()
+        hover(QPoint(viewport.width() - 1, viewport.height() - 1), QEvent.Type.MouseMove)
+        app.processEvents()
+        assert tip.isHidden()
+        hover(pos, QEvent.Type.MouseMove)
+        app.processEvents()
+        assert tip.isVisible()
+        hover(pos, QEvent.Type.Leave)
+        app.processEvents()
+        assert tip.isHidden()
+    print("WORKSHOP CARD HOVER OK")
+finally:
+    page.deleteLater()
+    app.processEvents()
+"""
 
 def run_script(script: str) -> subprocess.CompletedProcess:
     env = os.environ.copy()
@@ -481,6 +755,16 @@ class WorkshopPageOffscreenTest(unittest.TestCase):
         result = run_script(MAIN_SCRIPT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("WORKSHOP PAGE MAIN OK", result.stdout)
+
+    def test_card_text_and_hover_follow_light_dark_theme(self):
+        result = run_script(CARD_HOVER_SCRIPT)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("WORKSHOP CARD HOVER OK", result.stdout)
+
+    def test_login_discovers_pairing_after_delayed_catalog_or_meta(self):
+        result = run_script(CAPABILITIES_SCRIPT)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("WORKSHOP LOGIN CAPABILITIES OK", result.stdout)
 
     def test_unconfigured_invalid_origin_and_local_import_offscreen(self):
         result = run_script(BOUNDARY_SCRIPT)

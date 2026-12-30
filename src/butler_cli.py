@@ -465,20 +465,20 @@ def build_override_plan(options: CliOptions, spec: TaskSpec, base_config=None) -
             plan.overrides["Training Total Stamina Budget"] = int(combined_budget)
             if combined_budget == 0:
                 plan.overrides["Run Auto Training"] = False
-                rows, error = _daily_rows_with_changes(config, disable_training=True)
-                if rows is not None:
-                    plan.overrides["Daily Task Queue"] = rows
-                    plan.overrides["Daily Task Queue Version"] = 1
-                elif error:
-                    plan.messages.append(f"每日队列无法解析，未能在预算为 0 时禁用队列中的历练：{error}")
         if options.dispatch:
             plan.overrides["Run Estate Assistance"] = True
-            rows, error = _daily_rows_with_changes(config, enable_assist=True)
+        if combined_budget == 0 or options.dispatch:
+            # Apply both changes to one queue so dispatch cannot re-enable training.
+            rows, error = _daily_rows_with_changes(
+                config, disable_training=combined_budget == 0, enable_assist=options.dispatch,
+            )
             if rows is not None:
                 plan.overrides["Daily Task Queue"] = rows
                 plan.overrides["Daily Task Queue Version"] = 1
-            elif error:
+            elif error and options.dispatch:
                 raise CliError(EXIT_FAILED, f"无法解析每日队列，不能安全启用 --dispatch：{error}")
+            elif error:
+                plan.messages.append(f"每日队列无法解析，未能在预算为 0 时禁用队列中的历练：{error}")
         if options.close_game:
             plan.overrides["Close Game After Daily Tasks"] = True
     elif class_name == "AutoCardGameTask":
@@ -764,6 +764,14 @@ def _print_lines(lines, stream):
         print(line, file=stream)
 
 
+class _DailyRunConfig(dict):
+    """Detach temporary settings without losing the daily recovery journal's location."""
+
+    def __init__(self, values, config_file):
+        super().__init__(values)
+        self.config_file = config_file
+
+
 def run_headless_task(spec: TaskSpec, overrides: Mapping, options: CliOptions, *,
                       config_folder=None, runtime_factory=None):
     """Run one registered task once through ok-script's headless lifecycle."""
@@ -799,6 +807,8 @@ def run_headless_task(spec: TaskSpec, overrides: Mapping, options: CliOptions, *
             base = deepcopy(base)
             for key, value in overrides.items():
                 base[key] = deepcopy(value)
+            if spec.class_name == "AutoDailyTask":
+                base = _DailyRunConfig(base, getattr(original_config, "config_file", None))
             task.config = base
         observed = {"called": False, "value": None, "error": None}
         original_run = task.run

@@ -122,16 +122,18 @@ def read_peak_bill(frame, read_words):
 
 
 def verify_peak_receipt(before, after):
-    """Verify the paid receipt exactly matches the confirmed Peak bill."""
+    """Verify the paid receipt matches the Peak bill, allowing one recovery point."""
     if not isinstance(before, PeakBill) or after is None:
         return False
+    from src.coffee.reward import RECEIPT_RECOVERY_TOLERANCE
+    deducted = before.balance - after.energy
     return (
         getattr(after, "state", None) == "paid"
         and after.cost == before.cost
         and after.amount == before.coins
         and after.cap == before.cap
         and 0 <= after.energy < before.balance
-        and before.balance - after.energy == before.cost
+        and before.cost - RECEIPT_RECOVERY_TOLERANCE <= deducted <= before.cost
     )
 
 

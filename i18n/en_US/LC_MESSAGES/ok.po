@@ -5480,11 +5480,6 @@ msgstr "Plugin"
 msgid "战斗轴（只读数据）"
 msgstr "Battle axis (read-only data)"
 
-msgid "未配置工坊服务：设置环境变量 OK_SPA_WORKSHOP_URL 后可浏览目录，本地导入仍可用。"
-msgstr ""
-"No workshop service configured: set OK_SPA_WORKSHOP_URL to browse the "
-"catalog; local import still works."
-
 msgid "登录工坊账号"
 msgstr "Sign in to the workshop"
 
@@ -5549,33 +5544,8 @@ msgstr ""
 "Submissions enter review and become public after approval; do not upload "
 "personal configs, account data or unauthorised content."
 
-msgid ""
-"这里只浏览工坊服务公开的插件目录：下载后校验大小、SHA-256、插件 ID、版本与入口，再经 ok-script "
-"公共插件入口安装、更新或删除，重启后生效。自动更新只在安装时明确勾选同意后，适用于同一工坊安装、同一分享码的已发布兼容更高版本；手动导入（本地 ZIP "
-"或 "
-"GitHub）的插件不会被自动更新接管。战斗轴数据（kind=axis）只做只读预览，确认后另存到「打轴」为新条目：不会执行、不会覆盖同名轴、不会改动正在使用的轴，也不会发送键鼠；数据作品不会作为插件安装。本页不登录、不收藏、不上传，也不内置任何服务地址。"
-msgstr ""
-"Browse only the public plugin catalog of a configured workshop service: "
-"downloads are checked for size, SHA-256, plugin id, version and entries, "
-"then installed, updated or removed through ok-script's public plugin entry "
-"points; changes take effect after a restart. Automatic updates run only "
-"after explicit consent at install time and apply only to published "
-"compatible higher versions of the same share code installed from the same "
-"workshop; manually imported plugins (local ZIP or GitHub) are never taken "
-"over. Battle axis data (kind=axis) is only shown in a read-only preview and,"
-" after confirmation, saved as a new Axis entry: nothing is executed, "
-"existing axes are never overwritten, the active axis is not changed and no "
-"input is sent; data works are never installed as plugins. Optional workshop "
-"accounts enable likes, favorites, subscriptions, ratings and comments; "
-"signed-in authors can upload plugins or axis JSON files (submissions enter "
-"review first). Service addresses are never built in; account tokens are kept"
-" in memory or protected local storage and are never shown in the UI."
-
 msgid "刷新目录"
 msgstr "Refresh"
-
-msgid "搜索名称、作者、标签或分享码"
-msgstr "Search name, author, tag or share code"
 
 msgid "查找分享码"
 msgstr "Find code"
@@ -5662,15 +5632,6 @@ msgstr ""
 "validates the manifest and entries, and installs after a risk confirmation; "
 "recorded as a manual import that workshop automatic updates never take over "
 "and that never replaces an existing plugin."
-
-msgid "未配置工坊服务，账号与投稿不可用。"
-msgstr ""
-"No workshop service configured; accounts and submissions are unavailable."
-
-msgid "未配置工坊服务地址。请把环境变量 OK_SPA_WORKSHOP_URL 设置为你信任的 HTTPS 服务或本机回环地址。"
-msgstr ""
-"No workshop service is configured. Set OK_SPA_WORKSHOP_URL to a trusted "
-"HTTPS service or a loopback address."
 
 msgid "全部分类"
 msgstr "All categories"
@@ -5846,11 +5807,6 @@ msgstr "Invalid workshop service address: {reason}"
 
 msgid "已保存登录状态（刷新目录后确认账号）。"
 msgstr "Saved session loaded (refresh the catalog to confirm the account)."
-
-msgid "未登录（可浏览公开目录；登录后可点赞、收藏、订阅、评分、评论和投稿）。"
-msgstr ""
-"Not signed in (browse publicly; sign in for likes, favorites, subscriptions,"
-" ratings, comments and submissions)."
 
 msgid "  ·  等待重启"
 msgstr "  ·  restart pending"
@@ -6230,6 +6186,167 @@ msgstr ""
 
 msgid "Mode must be 提醒打轴 or 自动打轴."
 msgstr "Mode must be 提醒打轴 or 自动打轴."
+
+msgid "已关闭工坊联网（OK_SPA_WORKSHOP_URL=off）；本地导入仍可用。"
+msgstr ""
+"Workshop networking is off (OK_SPA_WORKSHOP_URL=off); local import still "
+"works."
+
+msgid ""
+"浏览社区分享的插件和战斗轴。选中作品查看详情后点「安装」或「另存到打轴…」：下载包会先校验大小、SHA-256、插件 ID、版本与入口，再经 ok-"
+"script 公共插件入口暂存，重启 ok-spa 后生效。浏览和安装无需登录；登录后可点赞、收藏、评分、评论和投稿。也可直接导入本地 ZIP 或 "
+"GitHub 公开 Release 插件包。"
+msgstr ""
+"Browse plugins and battle axes shared by the community. Select a work to see"
+" details, then click Install or Save to Axis: downloads are checked for "
+"size, SHA-256, plugin id, version and entries, then staged through ok-"
+"script's public plugin entry points and applied after restarting ok-spa. "
+"Browsing and installing need no account; sign in to like, favorite, rate, "
+"comment and submit. You can also import a local ZIP or a public GitHub "
+"Release package directly."
+
+msgid "浏览公开作品无需登录；我的投稿、收藏和订阅需要先登录。"
+msgstr ""
+"Browsing public works needs no account; my submissions, favorites and "
+"subscriptions require sign-in."
+
+msgid "按名称、作者、标签或分享码 SP-数字 搜索"
+msgstr "Search by name, author, tag or share code SP-123"
+
+msgid "登录后可以点赞、收藏、评分、评论和投稿。"
+msgstr "Sign in to like, favorite, rate, comment and submit."
+
+msgid "离线模式：仅可导入本地或 GitHub 插件包。"
+msgstr "Offline mode: only local or GitHub plugin packages can be imported."
+
+msgid "工坊服务不可用。请检查环境变量 OK_SPA_WORKSHOP_URL（设为 off 会关闭联网）。"
+msgstr ""
+"The workshop service is unavailable. Check OK_SPA_WORKSHOP_URL (setting it "
+"to off disables networking)."
+
+msgid "登录后可查看我的投稿、收藏和订阅。"
+msgstr "Sign in to see your submissions, favorites and subscriptions."
+
+msgid "暂无可浏览的作品。"
+msgstr "No works to show yet."
+
+msgid "这里还没有作品。"
+msgstr "Nothing here yet."
+
+msgid "未登录 · 浏览和安装无需账号，登录后可点赞、收藏、评分、评论和投稿。"
+msgstr ""
+"Not signed in · browsing and installing need no account; sign in to like, "
+"favorite, rate, comment and submit."
+
+msgid "文件校验：SHA-256 {sha}"
+msgstr "File check: SHA-256 {sha}"
+
+msgid "。请检查网络；若当前网络访问不了该地址，可在启动前设置环境变量 OK_SPA_WORKSHOP_URL 指向其他工坊服务。"
+msgstr ""
+". Check your network; if this address is unreachable here, set the "
+"OK_SPA_WORKSHOP_URL environment variable before launching to use another "
+"service."
+
+msgid "未知的工坊视图。"
+msgstr "Unknown workshop view."
+
+msgid "已加载 {count} 件作品。"
+msgstr "Loaded {count} works."
+
+msgid "插件可运行代码，请核对来源。"
+msgstr "Plugins can run code; verify the source before installing."
+
+msgid "导入、退出登录与工坊服务信息"
+msgstr "Import, sign out and service info"
+
+msgid "分享作品"
+msgstr "Share work"
+
+msgid "作品名、作者、标签或分享码 SP-123"
+msgstr "Work name, author, tag or share code SP-123"
+
+msgid "全部类型"
+msgstr "All types"
+
+msgid "上一页"
+msgstr "Previous"
+
+msgid "下一页"
+msgstr "Next"
+
+msgid "第 {page} 页 · 共 {total} 件作品"
+msgstr "Page {page} · {total} works"
+
+msgid "工坊服务信息"
+msgstr "Workshop service info"
+
+msgid "下载"
+msgstr "Downloads"
+
+msgid "平均评分"
+msgstr "Average rating"
+
+msgid "登录"
+msgstr "Sign in"
+
+msgid "刷新"
+msgstr "Refresh"
+
+msgid "分享到工坊"
+msgstr "Share to workshop"
+
+msgid "把当前轴作为战斗轴数据投稿到创意工坊（需登录，审核通过后公开）"
+msgstr "Submit this axis to the Workshop as axis data (sign-in required; public after review)"
+
+msgid "没有可分享的轴。"
+msgstr "There is no axis to share."
+
+msgid "还不能分享："
+msgstr "Not ready to share: "
+
+msgid "工坊页面不可用："
+msgstr "Workshop page is unavailable: "
+
+msgid "找不到创意工坊页面。"
+msgstr "Workshop page was not found."
+
+msgid "已在创意工坊打开分享窗口，确认后提交审核。"
+msgstr "Opened the Workshop share dialog; confirm to submit for review."
+
+msgid "当前轴"
+msgstr "Current axis"
+
+msgid "战斗轴"
+msgstr "Axis"
+
+msgid "工坊服务不可用，无法分享轴。"
+msgstr "Workshop service is unavailable; cannot share the axis."
+
+msgid "请先登录工坊账号后再投稿。"
+msgstr "Please sign in to the workshop before submitting."
+
+msgid "投稿失败：文件超过 8 MiB"
+msgstr "Submission failed: file exceeds 8 MiB"
+
+msgid "下载到打轴"
+msgstr "Download to Axis"
+
+msgid "使用 GitHub 登录"
+msgstr "Sign in with GitHub"
+
+msgid "账号密码登录…"
+msgstr "Sign in with password…"
+
+msgid "配对码 {code} · 请在浏览器中登录 GitHub 并核对相同配对码，5 分钟内有效。"
+msgstr ""
+"Pairing code {code} · sign in with GitHub in the browser and check the "
+"matching code within 5 minutes."
+
+msgid "浏览器未能打开，请重试。"
+msgstr "The browser could not be opened; please try again."
+
+msgid "登录已超时，请重新登录。"
+msgstr "Sign-in timed out; please try again."
 
 msgid "Daily Stabilizer Limit"
 msgstr "Daily Stabilizer Limit"

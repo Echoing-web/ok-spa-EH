@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import numpy as np
 
 from src import butler_cli as cli
 from src import daily_queue
@@ -145,6 +147,42 @@ class OverridePlanTests(unittest.TestCase):
         self.assertTrue(training and training[0]["enabled"] is False)
         self.assertIs(plan.overrides.get("Allow Stamina Item Use", True), True)
         self.assertIs(plan.overrides.get("Read Only (No Claim)", False), False)
+
+    def test_daily_dispatch_preserves_zero_budget_for_both_training_rows(self):
+        builtin, manual = daily_queue.builtin_row, daily_queue.task_row
+        for assist in ([], [builtin("estate_assist", False)], [builtin("estate_assist")]):
+            with self.subTest(assist=assist):
+                rows = [builtin("training"), *assist, builtin("mail", False),
+                        manual("AutoTrainingTask")]
+                base = {daily_queue.QUEUE_KEY: rows, daily_queue.QUEUE_VERSION_KEY: 1,
+                        "Read Only (No Claim)": False, "Allow Task Spending": True}
+                _, _, plan = self._plan(["--daily", "-e", "--budget", "0", "--dispatch"], base=base)
+                expected = [builtin("training", False), builtin("mail", False),
+                            manual("AutoTrainingTask", False)]
+                expected.insert(1 if assist else len(expected), builtin("estate_assist"))
+                self.assertEqual(plan.overrides[daily_queue.QUEUE_KEY], expected)
+                self.assertIs(plan.overrides["Run Auto Training"], False)
+                self.assertIs(plan.overrides["Run Estate Assistance"], True)
+                self.assertNotIn("Read Only (No Claim)", plan.overrides)
+                self.assertNotIn("Allow Task Spending", plan.overrides)
+                self.assertTrue(rows[0]["enabled"] and rows[-1]["enabled"])
+
+    def test_daily_single_flag_preserves_the_other_queue_selection(self):
+        builtin, manual = daily_queue.builtin_row, daily_queue.task_row
+        rows = [builtin("training"), builtin("mail", False),
+                manual("AutoTrainingTask"), builtin("estate_assist")]
+        base = {daily_queue.QUEUE_KEY: rows, daily_queue.QUEUE_VERSION_KEY: 1}
+        _, _, budget = self._plan(["--daily", "--budget", "0"], base=base)
+        self.assertEqual(budget.overrides[daily_queue.QUEUE_KEY], [
+            builtin("training", False), builtin("mail", False),
+            manual("AutoTrainingTask", False), builtin("estate_assist"),
+        ])
+
+        rows[3] = builtin("estate_assist", False)
+        _, _, dispatch = self._plan(["--daily", "-e", "--dispatch"], base=base)
+        self.assertEqual(dispatch.overrides[daily_queue.QUEUE_KEY], [
+            builtin("training"), builtin("mail", False), manual("AutoTrainingTask"), builtin("estate_assist"),
+        ])
 
     def test_daily_dispatch_and_close_game(self):
         from src.daily_plan import DEFAULT_PLAN_ORDER
@@ -329,6 +367,76 @@ class MainFlowTests(unittest.TestCase):
         self.pid = patcher.start()
         self.addCleanup(patcher.stop)
 
+    def _daily_with_overrides(self):
+        from ok.util.config import Config
+        from src.daily import ModuleResult
+        from src.tasks.AutoDailyTask import AutoDailyTask
+
+        self.enterContext(patch.object(Config, "config_folder", str(self.folder)))
+        self.enterContext(patch("src.compat.ok_script.install"))
+        self.enterContext(patch("src.tasks.AutoDailyTask.record_event"))
+        self.enterContext(patch("src.tasks.AutoDailyTask.record_diagnostic"))
+        runtime = self.enterContext(patch("ok.OK")).return_value
+        task = AutoDailyTask(Mock(exclusive_owner=None), None)
+        task.after_init()
+        task.enable()
+        # Headless CLI tests mock the runner below; give the real task a normal
+        # 16:9 frame so its queue preflight reaches the mocked plan step.
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
+        task.log_info = task.log_warning = Mock()
+        task._reports_dir = lambda: self.folder / "reports"
+        task._run_plan_group = Mock(return_value=ModuleResult(
+            module="daily_extras", status="completed", success=True,
+            returned_home=True, steps={"mail": "completed"},
+        ))
+        runtime.get_onetime_task.return_value = task
+        runtime.run_task.side_effect = lambda child, **kwargs: child.run()
+        config = task.config
+        before = Path(config.config_file).read_bytes()
+        spec = cli.resolve_task("daily", ONETIME)
+        overrides = {"Read Only (No Claim)": False, daily_queue.QUEUE_VERSION_KEY: 1,
+                     daily_queue.QUEUE_KEY: [daily_queue.builtin_row("mail")]}
+
+        def run():
+            try:
+                return cli.run_headless_task(
+                    spec, overrides, cli.CliOptions("daily"), config_folder=self.folder,
+                )
+            finally:
+                runtime.quit.assert_called_once()
+                self.assertIs(task.config, config)
+                self.assertEqual(Path(config.config_file).read_bytes(), before)
+
+        return task, run
+
+    def test_daily_overrides_still_block_on_unresolved_disk_journal(self):
+        task, run = self._daily_with_overrides()
+        journal = task._queue_journal()
+        state = journal.begin([daily_queue.builtin_row("roam")])
+        journal.record_run(state, [{"key": "builtin:roam", "status": "failed"}])
+        before = journal.path.read_bytes()
+        self.assertEqual(run(), cli.EXIT_FAILED)
+        task._run_plan_group.assert_not_called()
+        self.assertEqual(journal.path.read_bytes(), before)
+
+    def test_daily_overrides_retain_pending_progress_after_interruption(self):
+        task, run = self._daily_with_overrides()
+        task._run_plan_group.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            run()
+        state, error = task.queue_recovery_state()
+        self.assertFalse(error)
+        self.assertIsNotNone(state)
+        self.assertEqual(state["pending"], ["builtin:mail"])
+
+    def test_daily_overrides_clear_finished_progress_only(self):
+        task, run = self._daily_with_overrides()
+        journal = task._queue_journal()
+        journal.begin([daily_queue.builtin_row("mail")])
+        self.assertEqual(run(), cli.EXIT_OK)
+        task._run_plan_group.assert_called_once_with("extras", ("mail",))
+        self.assertFalse(journal.path.exists())
+
     def test_skip_zero_budget_training_never_calls_runtime(self):
         called = []
         out, err = io.StringIO(), io.StringIO()
@@ -366,6 +474,29 @@ class MainFlowTests(unittest.TestCase):
             "Mode": "Peak", "Reward Claim Limit": 2, "Reserve Idle Stamina": 20,
             "Max Runs": 4,
         })
+
+    def test_daily_dispatch_keeps_zero_budget_over_schedule_snapshot(self):
+        rows = [daily_queue.task_row("AutoTrainingTask"), daily_queue.builtin_row("training")]
+        settings = {daily_queue.QUEUE_KEY: rows, daily_queue.QUEUE_VERSION_KEY: 1,
+                    "Training Total Stamina Budget": 120, "Run Auto Training": True}
+        token = snapshots.save_snapshot(
+            "src.tasks.AutoDailyTask.AutoDailyTask", "Daily", settings, config_folder=self.folder,
+        )
+        captured = {}
+        code = cli.main(
+            ["-t", "daily", "--dispatch", "--headless", "--budget", "0",
+             "--schedule-snapshot", token],
+            stdout=io.StringIO(), stderr=io.StringIO(), onetime_tasks=ONETIME,
+            config_folder=self.folder, ledger_path=self.ledger,
+            runtime_factory=lambda spec, overrides, *_: captured.update(overrides) or cli.EXIT_OK,
+        )
+        self.assertEqual(code, cli.EXIT_OK)
+        self.assertEqual(captured["Training Total Stamina Budget"], 0)
+        self.assertEqual(captured[daily_queue.QUEUE_KEY], [
+            daily_queue.task_row("AutoTrainingTask", False), daily_queue.builtin_row("training", False),
+            daily_queue.builtin_row("estate_assist"),
+        ])
+        self.assertEqual(snapshots.load_snapshot(token, config_folder=self.folder).settings, settings)
 
     def test_existing_instance_returns_two(self):
         self.pid.return_value = 4242

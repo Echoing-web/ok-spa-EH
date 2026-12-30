@@ -232,25 +232,52 @@ class TestHoverHelp(unittest.TestCase):
             theme.changed.emit()
             assert not controller.visible
 
+            # Two cues with identical copy keep the card on the hovered cue.
+            cue2 = HelpCue(host)
+            cue2.setGeometry(300, 180, 15, 15)
+            cue2.setToolTip(cue.toolTip())
+            cue2.bind(host)
+            cue2.show()
+            app.processEvents()
+            QCursor.setPos(cue_point)
+            app.processEvents()
+            send(cue, QEvent(QEvent.Type.Enter))
+            wait(60)
+            assert controller.visible and controller._target is cue
+            cue2_point = cue2.mapToGlobal(QPoint(7, 7))
+            QCursor.setPos(cue2_point)
+            app.processEvents()
+            send(cue, QEvent(QEvent.Type.Leave))
+            send(cue2, QEvent(QEvent.Type.Enter))
+            assert controller.visible and controller._target is cue2
+            assert controller.text == cue.toolTip()
+            QCursor.setPos(outside)
+            app.processEvents()
+            send(cue2, QEvent(QEvent.Type.Leave))
+            wait(50)
+            assert not controller.visible
+            cue2.hide()
+
             # Standalone placement, rich copy and theme repaint.
             short = HoverTipPopup()
             screen = app.primaryScreen().availableGeometry()
             near_bottom = QRect(screen.center().x() - 30, screen.bottom() - 40, 60, 22)
             short.show_help('A short tip', near_bottom)
             app.processEvents()
-            assert short._placed_above, 'near the screen bottom the card still opens above'
+            assert short._placed_side == 'left'
             assert short._shape_path().boundingRect() == short._bubble, (
                 'the whole card is a rounded surface without an arrow'
             )
             assert short.width() < long_card_width, (short.size(), long_card_width)
-            bottom_in_global = short._final_pos.y() + short._bubble.bottom()
-            gap = near_bottom.top() - bottom_in_global
-            assert abs(gap - short.TIP_OFFSET) <= 0.5, (gap, short.TIP_OFFSET)
             bubble_left = short._final_pos.x() + short._bubble.left()
-            assert abs(
-                bubble_left + short._bubble.width() / 2.0
-                - (near_bottom.x() + near_bottom.width() / 2.0)
-            ) <= 0.5
+            bubble_right = bubble_left + short._bubble.width()
+            gap = near_bottom.x() - bubble_right
+            assert abs(gap - short.TIP_OFFSET) <= 0.5, (gap, short.TIP_OFFSET)
+            assert bubble_left >= screen.left() + short.SCREEN_MARGIN - 0.5
+            # Near the screen bottom the card is clamped inside the screen.
+            bubble_bottom = short._final_pos.y() + short._bubble.bottom()
+            assert bubble_bottom <= screen.bottom() + 1 - short.SCREEN_MARGIN + 0.5
+            assert abs(bubble_bottom - (screen.bottom() + 1 - short.SCREEN_MARGIN)) <= 0.5
             assert short._bubble.width() >= short.MIN_CARD_WIDTH
             assert short._bubble.width() <= short.MAX_WIDTH
             short.hide_popup()
@@ -258,34 +285,37 @@ class TestHoverHelp(unittest.TestCase):
             near_top = QRect(screen.center().x() - 30, screen.top() + 20, 60, 22)
             short.show_help('A short tip', near_top)
             app.processEvents()
-            assert not short._placed_above, 'near the screen top the card flips below'
+            assert short._placed_side == 'left'
             assert short._shape_path().boundingRect() == short._bubble
-            top_in_global = short._final_pos.y() + short._bubble.top()
-            # QRect.bottom() is inclusive; the anchor's bottom edge is +1.
-            gap = top_in_global - (near_top.bottom() + 1)
-            assert abs(gap - short.TIP_OFFSET) <= 0.5, (gap, short.TIP_OFFSET)
             bubble_left = short._final_pos.x() + short._bubble.left()
+            bubble_right = bubble_left + short._bubble.width()
+            gap = near_top.x() - bubble_right
+            assert abs(gap - short.TIP_OFFSET) <= 0.5, (gap, short.TIP_OFFSET)
+            bubble_top = short._final_pos.y() + short._bubble.top()
+            assert bubble_top >= screen.top() + short.SCREEN_MARGIN - 0.5
+            bubble_center_y = bubble_top + short._bubble.height() / 2.0
             assert abs(
-                bubble_left + short._bubble.width() / 2.0
-                - (near_top.x() + near_top.width() / 2.0)
+                bubble_center_y - (near_top.y() + near_top.height() / 2.0)
             ) <= 0.5
             short.hide_popup()
 
-            # In the middle of the screen the card opens above its trigger and
-            # centers horizontally on it, without a pointer triangle.
+            # In the middle of the screen the card opens on the left side of
+            # its trigger (keeping the option control on the right visible),
+            # vertically centered on the trigger's row, without a pointer.
             near_middle = QRect(
                 screen.center().x() - 30, screen.center().y() - 11, 60, 22,
             )
             short.show_help('A short tip', near_middle)
             app.processEvents()
-            assert short._placed_above
-            bottom_in_global = short._final_pos.y() + short._bubble.bottom()
-            gap = near_middle.top() - bottom_in_global
-            assert abs(gap - short.TIP_OFFSET) <= 0.5, (gap, short.TIP_OFFSET)
+            assert short._placed_side == 'left'
             bubble_left = short._final_pos.x() + short._bubble.left()
+            bubble_right = bubble_left + short._bubble.width()
+            gap = near_middle.x() - bubble_right
+            assert abs(gap - short.TIP_OFFSET) <= 0.5, (gap, short.TIP_OFFSET)
+            bubble_top = short._final_pos.y() + short._bubble.top()
+            bubble_center_y = bubble_top + short._bubble.height() / 2.0
             assert abs(
-                bubble_left + short._bubble.width() / 2.0
-                - (near_middle.x() + near_middle.width() / 2.0)
+                bubble_center_y - (near_middle.y() + near_middle.height() / 2.0)
             ) <= 0.5
             assert short._shape_path().boundingRect() == short._bubble
             short.hide_popup()
@@ -294,46 +324,92 @@ class TestHoverHelp(unittest.TestCase):
             near_right = QRect(screen.right() - 20, screen.center().y() - 11, 16, 22)
             short.show_help('A short tip', near_right)
             app.processEvents()
-            assert short._placed_above
+            assert short._placed_side == 'left'
             bubble_left = short._final_pos.x() + short._bubble.left()
             bubble_right = bubble_left + short._bubble.width()
-            assert bubble_left <= near_right.left()
-            assert bubble_right <= screen.right() + 1
-            assert abs(bubble_right - (screen.right() + 1 - short.SCREEN_MARGIN)) <= 0.5
+            gap = near_right.left() - bubble_right
+            assert abs(gap - short.TIP_OFFSET) <= 0.5, (gap, short.TIP_OFFSET)
+            assert bubble_left >= screen.left() + short.SCREEN_MARGIN - 0.5
             assert short._shape_path().boundingRect() == short._bubble
             short.hide_popup()
 
-            # Centering changes only x; an above card near the top keeps its
-            # original vertical position, and a long card centers as well.
-            near_top_left = QRect(screen.left() + 150, screen.top() + 20, 16, 22)
-            short.show_help('A short tip', near_top_left)
+            # A trigger at the left edge flips the card to its right side.
+            near_left = QRect(screen.left() + 30, screen.center().y() - 11, 60, 22)
+            short.show_help('A short tip', near_left)
             app.processEvents()
-            assert not short._placed_above
+            assert short._placed_side == 'right'
             bubble_left = short._final_pos.x() + short._bubble.left()
-            assert abs(
-                bubble_left + short._bubble.width() / 2.0
-                - (near_top_left.x() + near_top_left.width() / 2.0)
-            ) <= 0.5
-            top_in_global = short._final_pos.y() + short._bubble.top()
-            gap = top_in_global - (near_top_left.bottom() + 1)
-            assert abs(gap - short.TIP_OFFSET) <= 0.5
+            gap = bubble_left - (near_left.x() + near_left.width())
+            assert abs(gap - short.TIP_OFFSET) <= 0.5, (gap, short.TIP_OFFSET)
+            bubble_right = bubble_left + short._bubble.width()
+            assert bubble_right <= screen.right() + 1 - short.SCREEN_MARGIN + 0.5
             short.hide_popup()
 
-            near_middle = QRect(
-                screen.center().x() - 30, screen.center().y() - 11, 60, 22,
+            # A long card still opens beside the trigger and stays on screen.
+            near_left_middle = QRect(
+                screen.center().x() + 100, screen.center().y() - 11, 60, 22,
             )
-            short.show_help('A much longer tip that keeps this help card wide ' * 4, near_middle)
+            short.show_help('A much longer tip that keeps this help card wide ' * 4, near_left_middle)
             app.processEvents()
+            assert short._placed_side == 'left'
+            bubble_left = short._final_pos.x() + short._bubble.left()
+            bubble_right = bubble_left + short._bubble.width()
+            gap = near_left_middle.x() - bubble_right
+            assert abs(gap - short.TIP_OFFSET) <= 0.5, (gap, short.TIP_OFFSET)
+            assert bubble_left >= screen.left() + short.SCREEN_MARGIN - 0.5
+            assert short.width() <= short.MAX_WIDTH + 2 * short.SHADOW_PAD
+            short.hide_popup()
+
+            # Only when neither side has room does the card fall back to
+            # opening above/below while centered horizontally.
+            wide_anchor = QRect(
+                screen.left() + 40, screen.center().y() - 11,
+                screen.width() - 80, 22,
+            )
+            short.show_help('A short tip', wide_anchor)
+            app.processEvents()
+            assert short._placed_side == ''
             assert short._placed_above
             bubble_left = short._final_pos.x() + short._bubble.left()
             assert abs(
                 bubble_left + short._bubble.width() / 2.0
-                - (near_middle.x() + near_middle.width() / 2.0)
+                - (wide_anchor.x() + wide_anchor.width() / 2.0)
             ) <= 0.5
             bottom_in_global = short._final_pos.y() + short._bubble.bottom()
-            gap = near_middle.top() - bottom_in_global
-            assert abs(gap - short.TIP_OFFSET) <= 0.5
+            gap = wide_anchor.top() - bottom_in_global
+            assert abs(gap - short.TIP_OFFSET) <= 0.5, (gap, short.TIP_OFFSET)
             short.hide_popup()
+
+            # Single newlines inside one paragraph stay on separate lines,
+            # while blank-line paragraphs still use the heading and gap.
+            lines_popup = HoverTipPopup()
+            lines_popup.show_help(
+                'Normal: immediately\nPassive: list only\nCritical: sound', near_middle,
+            )
+            app.processEvents()
+            lines_doc = lines_popup._doc
+            assert lines_doc is not None
+            blocks = []
+            block = lines_doc.begin()
+            while block.isValid():
+                blocks.append(block.text())
+                block = block.next()
+            assert blocks == [
+                'Normal: immediately', 'Passive: list only', 'Critical: sound',
+            ], blocks
+            assert blocks and lines_doc.begin().blockFormat().topMargin() == 0
+            lines_popup.hide_popup()
+
+            paragraphs_popup = HoverTipPopup()
+            paragraphs_popup.show_help('Title\n\nBody one\nBody two', near_middle)
+            app.processEvents()
+            doc = paragraphs_popup._doc
+            assert doc is not None
+            assert doc.begin().text() == 'Title'
+            assert doc.begin().next().text() == 'Body one'
+            assert doc.begin().next().next().text() == 'Body two'
+            assert doc.begin().next().blockFormat().lineHeight() == 160
+            paragraphs_popup.hide_popup()
 
             rich_html = (
                 '<h3>Section title</h3><p>Lead <b>copy</b> for the setting.</p>'

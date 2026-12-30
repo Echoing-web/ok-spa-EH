@@ -37,6 +37,7 @@ from src.queue_policy import (
 )
 from src.diagnostic_log import record_diagnostic
 from src.event_log import record_event
+from src.frame_geometry import FrameGeometryError, client_area
 from src.game_close import (
     CLOSE_AFTER_DAILY_KEY, FORCE_CLOSE_AFTER_TIMEOUT_KEY, close_game_after_daily, close_message,
 )
@@ -45,7 +46,7 @@ from src.training import (
     TrainingReport, TrainingRunner, record_training_details, training_report_text,
 )
 from src.task_icons import task_icon
-from src.task_control import task_is_disabled
+from src.task_control import is_task_cancel, task_is_disabled
 from src.task_failure_diagnostics import _recently_captured_by_task
 from src.tasks.AutoEstateTask import AutoEstateTask
 
@@ -811,6 +812,34 @@ class AutoDailyTask(AutoEstateTask):
             return STEP_BY_ID[record["target"]].title_en
         return record["target"]
 
+    def _queue_frame_error(self):
+        """Return why the current frame cannot start the daily queue, or ''.
+
+        The queue rows are calibrated for a 16:9 client area.  Checking one
+        frame before the journal begins keeps an unsuitable window (for
+        example a 1600x1000 16:10 game window in a remote child session) from
+        failing every row or recording an unresolved pass.  No input is sent.
+        """
+        try:
+            frame = self.next_frame()
+        except Exception as error:
+            if is_task_cancel(error):
+                raise
+            logger.info(f"Daily queue preflight capture failed: {type(error).__name__}")
+            return ("Could not capture a 16:9 game frame before starting the daily queue; "
+                    "no input was sent and no queue progress was saved.")
+        if frame is None or getattr(frame, "ndim", 0) != 3 or getattr(frame, "shape", (0, 0))[2] < 3:
+            return ("Could not capture a 16:9 game frame before starting the daily queue; "
+                    "no input was sent and no queue progress was saved.")
+        try:
+            client_area(frame, inset_sides=True)
+        except FrameGeometryError:
+            height, width = frame.shape[:2]
+            return (f"The captured game client area is {width}x{height}, not a usable 16:9 frame; "
+                    "the daily queue was not started, no input was sent, and no queue progress "
+                    "was saved. Use a 16:9 resolution such as 1920x1080 and try again.")
+        return ""
+
     def run(self):
         started_at = self._wall_now()
         started_clock = time.monotonic()
@@ -867,7 +896,10 @@ class AutoDailyTask(AutoEstateTask):
                 queue_error = (
                     "Resolve pending charge records before starting a queue pass with spending allowed."
                 )
-        if not queue_error and not resume:
+        preflight_error = ""
+        if not queue_error and any(row["enabled"] for row in rows):
+            preflight_error = self._queue_frame_error()
+        if not queue_error and not preflight_error and not resume:
             try:
                 journal_state = journal.begin(
                     rows,
@@ -878,7 +910,7 @@ class AutoDailyTask(AutoEstateTask):
             except QueueJournalError as exc:
                 queue_error = str(exc)
         outcome = None
-        if not queue_error:
+        if not queue_error and not preflight_error:
             outcome = QueueRuntime(
                 self,
                 allow_spending=effective_allow,
@@ -899,7 +931,7 @@ class AutoDailyTask(AutoEstateTask):
         results = list(outcome.results) if outcome is not None else []
         records = list(outcome.records) if outcome is not None else []
         notices = list(outcome.notices) if outcome is not None else []
-        if resume:
+        if resume and outcome is not None:
             notices.append("Resumed the unfinished daily queue from the next pending row with spending and reward skipping off.")
             if resumed_from:
                 notices.append(f"Resumed after interrupted row: {resumed_from}.")
@@ -912,6 +944,8 @@ class AutoDailyTask(AutoEstateTask):
         parts = [f"Daily Automation · {{status}}"]
         if queue_error:
             parts.append(f"Daily Task Queue could not be loaded: {queue_error}")
+        if preflight_error:
+            parts.append(f"Daily queue was not started: {preflight_error}")
         if records:
             parts.append("Step results: " + "; ".join(
                 f"{self._queue_label(record)}={record['status']}" for record in records
@@ -933,7 +967,7 @@ class AutoDailyTask(AutoEstateTask):
         ] + [record["key"] for record in disabled_records if record["kind"] != "builtin"]
         if disabled_ids:
             parts.append(f"Disabled daily steps: {', '.join(disabled_ids)}.")
-        if not queue_error and not any(row["enabled"] for row in rows):
+        if not queue_error and not preflight_error and not any(row["enabled"] for row in rows):
             parts.append("All daily steps are disabled in the daily plan.")
         parts.extend(notice for notice in notices if notice)
         report = build_report(
@@ -948,6 +982,8 @@ class AutoDailyTask(AutoEstateTask):
         report["queue"] = records
         if queue_error:
             report["queue_error"] = queue_error
+        if preflight_error:
+            report["preflight_error"] = preflight_error
         status = report["status"]
         message = f"Daily Automation · {status}\n" + "\n".join(parts[1:])
         report["message"] = message

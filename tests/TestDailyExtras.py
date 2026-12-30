@@ -630,6 +630,7 @@ class TestDailyExtrasAggregation(unittest.TestCase):
         task = AutoDailyTask(Mock(), None)
         task._enabled = True  # executor enables a task before run()
         task.config = dict(task.default_config)
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
         task.info_set = Mock()
         task.log_info = Mock()
         task.log_warning = Mock()

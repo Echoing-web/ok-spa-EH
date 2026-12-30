@@ -338,6 +338,17 @@ def normalize_order(value) -> list[str]:
     return list(DEFAULT_PLAN_ORDER)
 
 
+def legacy_bool(value, name: str) -> bool:
+    """Read an old persisted switch without treating ``"false"`` as true."""
+    if type(value) is bool:
+        return value
+    if type(value) is str and value.strip().lower() in {"true", "false"}:
+        return value.strip().lower() == "true"
+    if type(value) is int and value in (0, 1):
+        return bool(value)
+    raise ValueError(f"legacy switch {name!r} is not a boolean")
+
+
 def migrate_plan(config) -> bool:
     """Upgrade legacy switches and preserve the order of existing steps.
 
@@ -367,7 +378,8 @@ def migrate_plan(config) -> bool:
         and len(saved_order) == len(DEFAULT_PLAN_ORDER)
         and set(saved_order) == set(DEFAULT_PLAN_ORDER)
     )
-    if version < 2 and not bool(config.get(LEGACY_MASTER_KEY, True)):
+    merged = version < 9 and legacy_bool(config.get(ACTIVITY_CONFIG_KEY, False), ACTIVITY_CONFIG_KEY)
+    if version < 2 and not legacy_bool(config.get(LEGACY_MASTER_KEY, True), LEGACY_MASTER_KEY):
         # The legacy master also governed sign-in/forecast.  An old off master
         # must not silently re-enable either activity switch.
         config[_OLD_ACTIVITY_KEYS[0]] = False
@@ -377,11 +389,21 @@ def migrate_plan(config) -> bool:
             # and new opt-in steps remain independently controlled.
             if step.id in _LEGACY_PLAN_ORDER and step.group != "estate":
                 config[step.config_key] = False
-    if not fresh_current_order:
-        if 6 <= version < 9:
+    elif not fresh_current_order:
+        # An installation that never ran the merged eight-step plan still
+        # has version 0. The SDK has already filled both new switches with
+        # False, so only infer the old format from its complete step set.
+        unrun_merged = (
+            version == 0 and merged
+            and isinstance(saved_order, (list, tuple))
+            and len(saved_order) == len(_V8_PLAN_ORDER)
+            and all(isinstance(item, str) for item in saved_order)
+            and set(saved_order) == set(_V8_PLAN_ORDER)
+            and not any(config.get(key) for key in _OLD_ACTIVITY_KEYS)
+        )
+        if 6 <= version < 9 or unrun_merged:
             # v6-v8 had one merged activity switch; turning it on claimed both
             # sections, so expand it into both independent switches.
-            merged = bool(config.get(ACTIVITY_CONFIG_KEY, False))
             config[_OLD_ACTIVITY_KEYS[0]] = merged
             config[_OLD_ACTIVITY_KEYS[1]] = merged
         elif version < 6:
@@ -391,15 +413,13 @@ def migrate_plan(config) -> bool:
             legacy_keys = [key for key in _OLD_ACTIVITY_KEYS if key in config]
             if legacy_keys:
                 if len(legacy_keys) < 2 and ACTIVITY_CONFIG_KEY in config:
-                    merged = bool(config.get(ACTIVITY_CONFIG_KEY, False))
                     for key in _OLD_ACTIVITY_KEYS:
                         if key not in config:
                             config[key] = merged
             elif ACTIVITY_CONFIG_KEY in config:
-                merged = bool(config.get(ACTIVITY_CONFIG_KEY, False))
                 config[_OLD_ACTIVITY_KEYS[0]] = merged
                 config[_OLD_ACTIVITY_KEYS[1]] = merged
-    elif version < 9 and bool(config.get(ACTIVITY_CONFIG_KEY, False)):
+    elif merged:
         # A fresh current-order config may still carry the old merged switch
         # (for example an upgrade where the saved order was replaced).  Seed
         # both independent switches only when neither has been enabled.

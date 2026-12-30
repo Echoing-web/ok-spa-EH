@@ -286,5 +286,112 @@ class TestAxisPageOffscreen(unittest.TestCase):
         self.assertNotIn('Traceback', output)
 
 
+TILE_SCRIPT = r'''
+import tempfile
+from pathlib import Path
+from PySide6.QtWidgets import QApplication
+from ok.ui.qt.common.config import Language, cfg
+from ok.ui.qt.kit.theme import theme, Theme
+from src.axis.model import Store
+from src.axis.page import AxisPage
+
+cfg.language = Language.CHINESE_SIMPLIFIED
+app = QApplication.instance() or QApplication([])
+theme.install(app)
+tmp = tempfile.TemporaryDirectory()
+store = Store(Path(tmp.name) / 'axes')
+page = AxisPage(store)
+page.resize(1100, 850)
+page.show()
+app.processEvents()
+
+page.new_button.click()
+app.processEvents()
+assert page.set_team(['灰姑娘', '汀思黎']) is True
+app.processEvents()
+
+# Palette character tiles append a switch step; action tiles append defaults.
+palette = page.palette_list
+assert palette.count() == 16, palette.count()
+palette.itemClicked.emit(palette.item(0))
+app.processEvents()
+assert [step.kind for step in page.axis.loop] == ['switch']
+assert page.axis.loop[0].slot == 1
+attack = next(palette.item(i) for i in range(palette.count())
+              if palette.item(i).text() == '普攻 2.5秒')
+palette.itemClicked.emit(attack)
+app.processEvents()
+assert page.axis.loop[-1].kind == 'attack'
+assert abs(page.axis.loop[-1].seconds - 2.5) < 1e-6
+
+# The add-to combo changes the target and the palette heading; selecting a
+# step in the other section moves the target back.
+page.section_combo.setCurrentIndex(page.section_combo.findData('opening'))
+app.processEvents()
+assert page._target == 'opening'
+assert '启动' in page.palette_title.text()
+skill = next(palette.item(i) for i in range(palette.count())
+             if palette.item(i).text() == '技能')
+palette.itemClicked.emit(skill)
+app.processEvents()
+assert page.axis.opening[-1].kind == 'skill'
+page.lists['loop'].setCurrentRow(1)
+app.processEvents()
+assert page._target == 'loop'
+assert '循环' in page.palette_title.text()
+
+# Precise controls stay available behind the custom-action toggle.
+assert page.custom_panel.isHidden()
+page.custom_toggle.click()
+app.processEvents()
+assert page.custom_panel.isVisible()
+page.kind_combo.setCurrentIndex(page.kind_combo.findData('switch'))
+page.slot_combo.setCurrentIndex(page.slot_combo.findData(2))
+page.add_button.click()
+app.processEvents()
+assert page.axis.loop[-1].kind == 'switch' and page.axis.loop[-1].slot == 2
+
+theme.set_theme(Theme.DARK)
+app.processEvents()
+theme.set_theme(Theme.LIGHT)
+app.processEvents()
+
+# Script axes hide the tile editor but keep the old disabled state contract.
+assert page.import_text('名称: 脚本测试\n队伍: 灰姑娘\n[脚本]\nE, attack(1)\n') is True
+app.processEvents()
+assert page.script_panel.isVisible()
+assert not page.palette_card.isVisible()
+assert not page.add_button.isEnabled()
+assert page.import_text('名称: 普通测试\n队伍: 灰姑娘\n[循环]\n灰姑娘 技能\n') is True
+app.processEvents()
+assert page.palette_card.isVisible()
+assert page.add_button.isEnabled()
+page.close()
+print('AXIS_TILES_OK')
+'''
+
+
+class TestAxisPageTilesOffscreen(unittest.TestCase):
+    def test_tile_palette_targets_and_script_visibility(self):
+        env = os.environ.copy()
+        env['QT_QPA_PLATFORM'] = 'offscreen'
+        env['PYTHONIOENCODING'] = 'utf-8'
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        result = subprocess.run(
+            [sys.executable, '-c', TILE_SCRIPT],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=120,
+        )
+        output = (result.stdout or '') + (result.stderr or '')
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn('AXIS_TILES_OK', output)
+        self.assertNotIn('Traceback', output)
+
+
 if __name__ == '__main__':
     unittest.main()

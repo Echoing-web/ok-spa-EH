@@ -433,9 +433,9 @@ class TestMouseLease(MouseLeaseCase):
 
         thread = threading.Thread(target=release_after_bounded_delay)
         thread.start()
-        started = time.monotonic()
+        started = time.perf_counter()
         notify_release_hooks(self.task.executor)
-        elapsed = time.monotonic() - started
+        elapsed = time.perf_counter() - started
         thread.join(timeout=1)
         self.assertTrue(released.is_set())
         self.assertGreaterEqual(elapsed, 0.02)

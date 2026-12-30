@@ -11,13 +11,131 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from tests.TestDaily import *  # noqa: F401,F403
 
+from src.daily_plan import (
+    ACTIVITY_CONFIG_KEY, LEGACY_MASTER_KEY, ORDER_KEY, STEP_BY_ID, VERSION_KEY, migrate_plan,
+)
 from src.daily_queue import (
     QUEUE_KEY, QUEUE_VERSION, QUEUE_VERSION_KEY, TASK_OPTIONS, builtin_row, task_row,
+    load_rows, save_rows,
 )
 from src.daily_rewards import RewardsReport
 from src.tasks.AutoDailyTask import AutoDailyTask
+
+
+class TestDailyQueuePersistence(unittest.TestCase):
+    def setUp(self):
+        self.folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("ok.util.config.Config.config_folder", self.folder))
+
+    def load_task(self):
+        task = AutoDailyTask(Mock(), None)
+        task.after_init()
+        return task
+
+    def test_explicit_queue_survives_task_reload_including_an_empty_queue(self):
+        task = self.load_task()
+        rows = [builtin_row("signin"), task_row("AutoCoffeeTask"), builtin_row("roam", False)]
+        for queue in (rows, []):
+            with self.subTest(queue=queue):
+                self.assertIsNone(save_rows(task.config, queue))
+                task = self.load_task()
+                self.assertEqual(load_rows(task.config), (queue, ""))
+                self.assertEqual(task.config[QUEUE_VERSION_KEY], QUEUE_VERSION)
+                for key in (QUEUE_VERSION_KEY, QUEUE_KEY):
+                    self.assertTrue(task.config_type[key]["hidden"])
+
+    def test_legacy_switches_still_apply_before_the_first_queue_edit(self):
+        path = Path(self.folder) / "AutoDailyTask.json"
+        path.write_text(json.dumps({STEP_BY_ID["signin"].config_key: True}), encoding="utf-8")
+        task = self.load_task()
+        rows, error = load_rows(task.config)
+        self.assertFalse(error)
+        self.assertIn(builtin_row("signin"), rows)
+        self.assertEqual(task.config.get(QUEUE_VERSION_KEY, 0), 0)
+
+    def test_saved_activity_row_splits_in_place_only_when_reading_old_queues(self):
+        path = Path(self.folder) / "AutoDailyTask.json"
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                merged = {"key": "builtin:activity", "kind": "builtin",
+                          "target": "activity", "enabled": enabled}
+                before, after = task_row("AutoCoffeeTask", False), builtin_row("mail")
+                old = [before, merged, after]
+                path.write_text(json.dumps({QUEUE_VERSION_KEY: 1, QUEUE_KEY: old}), encoding="utf-8")
+                task = self.load_task()
+                expected = [before, builtin_row("signin", enabled),
+                            builtin_row("forecast", enabled), after]
+                self.assertEqual(load_rows(task.config), (expected, ""))
+                self.assertEqual(task.config[QUEUE_KEY], old)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))[QUEUE_KEY], old)
+                self.assertIsNone(save_rows(task.config, expected))
+                self.assertEqual(load_rows(self.load_task().config), (expected, ""))
+
+    def test_saved_activity_row_rejects_invalid_or_ambiguous_input(self):
+        merged = {"key": "builtin:activity", "kind": "builtin", "target": "activity", "enabled": True}
+        for rows in ([merged, merged], [merged, builtin_row("signin")],
+                     [builtin_row("forecast", False), merged], [dict(merged, enabled=1)],
+                     [dict(merged, extra=True)], [dict(merged, kind="task")],
+                     [dict(merged, key="builtin:signin")]):
+            with self.subTest(rows=rows):
+                loaded, error = load_rows({QUEUE_VERSION_KEY: 1, QUEUE_KEY: rows})
+                self.assertEqual(loaded, [])
+                self.assertTrue(error)
+
+    def test_legacy_activity_preview_matches_execution_before_an_unrelated_edit(self):
+        old_order = ["training", "estate", "gifts", "roam", "pass", "plan", "activity", "mail"]
+        for version, enabled in ((0, True), (8, True), (8, False)):
+            with self.subTest(version=version, enabled=enabled):
+                config = {VERSION_KEY: version, ORDER_KEY: old_order, ACTIVITY_CONFIG_KEY: enabled,
+                          STEP_BY_ID["signin"].config_key: False, STEP_BY_ID["forecast"].config_key: False}
+                before = json.dumps(config)
+                rows, error = load_rows(config)
+                self.assertFalse(error)
+                self.assertEqual(json.dumps(config), before)
+                runtime = dict(config)
+                migrate_plan(runtime)
+                self.assertEqual(load_rows(runtime), (rows, ""))
+                for target in ("signin", "forecast"):
+                    self.assertIn(builtin_row(target, enabled), rows)
+                for row in rows:
+                    if row["target"] == "mail":
+                        row["enabled"] = True
+                self.assertIsNone(save_rows(config, rows))
+                self.assertEqual(load_rows(config), (rows, ""))
+
+    def test_disabled_legacy_master_still_disables_activity(self):
+        task = self.load_task()
+        config = dict(task.default_config)
+        config.update({VERSION_KEY: 0, ACTIVITY_CONFIG_KEY: True, LEGACY_MASTER_KEY: False})
+        preview = load_rows(config)
+        migrate_plan(config)
+        self.assertEqual(load_rows(config), preview)
+        for target in ("signin", "forecast"):
+            self.assertIn(builtin_row(target, False), preview[0])
+
+    def test_invalid_version_or_incomplete_save_cannot_fall_back_to_defaults(self):
+        for version, saved in ((-1, []), (0, [builtin_row("mail", False)])):
+            with self.subTest(version=version):
+                config = {QUEUE_VERSION_KEY: version, QUEUE_KEY: saved}
+                before = json.dumps(config)
+                rows, error = load_rows(config)
+                self.assertTrue(error)
+                self.assertEqual(rows, [])
+                self.assertEqual(json.dumps(config), before)
+
+    def test_raw_false_switches_cannot_enable_split_activity_rows(self):
+        for merged, master, version in (("false", True, 8), (True, "false", 0)):
+            with self.subTest(merged=merged, master=master, version=version):
+                config = {VERSION_KEY: version, ACTIVITY_CONFIG_KEY: merged,
+                          LEGACY_MASTER_KEY: master}
+                rows, error = load_rows(config)
+                self.assertFalse(error)
+                for target in ("signin", "forecast"):
+                    self.assertIn(builtin_row(target, False), rows)
 
 
 class _RegisteredManualTask:
@@ -45,6 +163,7 @@ class TestBlockedExternalQueueReportIntegration(unittest.TestCase):
         task = AutoDailyTask(Mock(), None)
         task._enabled = True
         task.config = dict(task.default_config)
+        task.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
         task.config.update({
             QUEUE_VERSION_KEY: QUEUE_VERSION,
             QUEUE_KEY: rows,

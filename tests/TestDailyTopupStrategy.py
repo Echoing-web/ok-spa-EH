@@ -181,9 +181,12 @@ class TestPeakBillParsing(unittest.TestCase):
                 self.assertIsNone(self.good(**bad))
         receipt = RewardView("paid", 83, 300, 20, 20000)
         self.assertTrue(verify_peak_receipt(bill, receipt))
+        # One idle-stamina point can recover while the claim is settling.
+        self.assertTrue(verify_peak_receipt(bill, RewardView("paid", 84, 300, 20, 20000)))
         for bad_receipt in (
             None,
             RewardView("paid", 82, 300, 20, 20000),
+            RewardView("paid", 85, 300, 20, 20000),
             RewardView("paid", 83, 301, 20, 20000),
             RewardView("paid", 83, 300, 18, 20000),
             RewardView("ready", 83, 300, 20, 20000),

@@ -44,13 +44,17 @@ class TestLauncherTrust(unittest.TestCase):
             ql.verify_launcher_exe(self.launcher)
         query.assert_called_once_with(os.path.abspath(self.launcher))
 
-    def test_accepts_cn_and_global_official_publishers(self):
-        for subject in (OFFICIAL_SUBJECT, GLOBAL_SUBJECT):
-            with self.subTest(subject=subject):
+    def test_accepts_cn_and_global_official_identities(self):
+        cases = (
+            (OFFICIAL_SUBJECT, 'SilverPalace Launcher'),
+            (GLOBAL_SUBJECT, 'SilverPalaceGlobal Launcher'),
+        )
+        for subject, product in cases:
+            with self.subTest(subject=subject, product=product):
                 ql._launcher_trust_cache.clear()
                 with patch.object(
                     ql, '_query_launcher_trust',
-                    return_value=self.trust(subject=subject),
+                    return_value=self.trust(subject=subject, product=product),
                 ):
                     ql.verify_launcher_exe(self.launcher)
 
