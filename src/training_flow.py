@@ -125,6 +125,12 @@ _WEEKLY_ATTEMPTS = re.compile(r"本周可收取奖励次数:?(\d+)/(\d+)")
 # target card, and every post-click check remain strict.
 _HEADING_SCORE = .86
 _TAB_SCORE = .73
+# On a real 1920x1080 normalized frame the training list card scored .852 for
+# the price and .851 for 「前往」 (live .868/.860), while every other list
+# criterion passed.  Lower only these two evidence cutoffs; the card title,
+# selected marker, price/button alignment and white-pixel check stay in place.
+_CATALOG_PRICE_SCORE = .82
+_CATALOG_GO_SCORE = .80
 # On a real 1600x900 WGC frame normalized to 1920x1080, the unselected
 # 「历练」 tab inside the F2 to-do panel scored 0.879 while the selected
 # 「城中漫游」 tab and the bottom-left foot glyph scored 0.922 and 0.983.
@@ -459,8 +465,9 @@ def _list_target(frame, hit, target):
     if not 360 <= button_y <= 804:
         return None
     point = find("go" if group == "日常筹备" else "potential_go",
-                 x - 52, button_y - 29, x + 53, button_y + 29, .83)
-    price = find("catalog_price", x - 133, button_y - 27, x - 53, button_y + 27)
+                 x - 52, button_y - 29, x + 53, button_y + 29, _CATALOG_GO_SCORE)
+    price = find("catalog_price", x - 133, button_y - 27, x - 53, button_y + 27,
+                 _CATALOG_PRICE_SCORE)
     if (point and price and abs(point[1] - price[1]) <= 6
             and 80 <= point[0] - price[0] <= 104
             and (frame[point[1] - 9:point[1] + 9, x - 50:x - 28, :3].min(axis=2) > 155).mean() > .75):

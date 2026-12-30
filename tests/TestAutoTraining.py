@@ -45,6 +45,7 @@ from src.training_flow import (EXERCISE, Scene, TrainingExhausted, TrainingSkip,
                                _battle_finished,
                                _difficulty, _energy, _goal_choice, _goal_layout,
                                _goal_shift, _goal_scroll_step, _goal_words,
+                               _list_target,
                                _reward_marker,
                                _same_view, _stamina_cost, _turn_anchor_x,
                                _weekly_attempts, _weekly_list_target, _weekly_party,
@@ -400,6 +401,44 @@ class TestTrainingFlowRecognition(unittest.TestCase):
         height, width = text.shape[:2]
         frame[546:546 + height, 1055:1055 + width] = text
         return frame
+
+    def test_list_card_uses_the_measured_go_and_price_cutoffs_without_dropping_guards(self):
+        frame = np.full((1080, 1920, 3), 220, np.uint8)
+        scores = {
+            "training_heading": (.882, (650, 230)),
+            "training_prep_entry": (.764, (300, 320)),
+            "training_catalog_active": (.865, (270, 310)),
+            "training_book": (.888, (800, 364)),
+            "training_go": (.851, (880, 499)),
+            "training_catalog_price": (.852, (780, 499)),
+        }
+
+        def hit(name, left, top, right, bottom, threshold=.86):
+            if name not in scores:
+                return None
+            score, point = scores[name]
+            return point if score >= threshold else None
+
+        self.assertEqual(_list_target(frame, hit, "实战锻炼"), ("list", (880, 499)))
+        # Pin the wider margin needed for normalized frames: .81/.83 sit just
+        # above the new cutoffs and below the old .83/.86 ones.
+        scores["training_go"] = (.81, (880, 499))
+        scores["training_catalog_price"] = (.83, (780, 499))
+        self.assertEqual(_list_target(frame, hit, "实战锻炼"), ("list", (880, 499)))
+        scores["training_go"] = (.851, (880, 499))
+        scores["training_catalog_price"] = (.852, (780, 499))
+        # The notice, price/button alignment and white-pixel guards stay strict.
+        scores["training_notice"] = (.95, (950, 400))
+        self.assertIsNone(_list_target(frame, hit, "实战锻炼"))
+        del scores["training_notice"]
+        scores["training_catalog_price"] = (.852, (680, 499))
+        self.assertIsNone(_list_target(frame, hit, "实战锻炼"))
+        scores["training_catalog_price"] = (.852, (780, 499))
+        dark = frame.copy()
+        dark[490:508, 821:843] = 0
+        self.assertIsNone(_list_target(dark, hit, "实战锻炼"))
+        scores["training_go"] = (.79, (880, 499))
+        self.assertIsNone(_list_target(frame, hit, "实战锻炼"))
 
     def test_faded_reward_needs_the_exact_interaction_on_the_same_line(self):
         frame = self.interaction_frame()
