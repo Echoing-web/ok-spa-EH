@@ -267,7 +267,7 @@ class TestTemplateGroupLocalization(unittest.TestCase):
         self.assertEqual(_group_error_text(translate_en, too_long), str(too_long))
         self.assertEqual(_group_error_text(translate_zh, OSError('disk full')), 'disk full')
 
-    def test_translator_only_handles_project_contexts_in_simplified_chinese(self):
+    def test_translator_only_handles_project_contexts_in_chinese(self):
         from ok.ui.qt.common.config import Language, cfg
         from src.template_groups_ui import _GroupUiTranslator
 
@@ -284,7 +284,9 @@ class TestTemplateGroupLocalization(unittest.TestCase):
             cfg.language = Language.ENGLISH
             self.assertIsNone(translator.translate('GroupedTemplateTab', 'Group'))
             cfg.language = Language.CHINESE_TRADITIONAL
-            self.assertIsNone(translator.translate('GroupedTemplateTab', 'Group'))
+            self.assertEqual(translator.translate('GroupedTemplateTab', 'Group'), '分組')
+            self.assertEqual(translator.translate('_GroupNameDialog', 'Delete'), '刪除')
+            self.assertIsNone(translator.translate('TemplateTab', 'Group'))
             cfg.language = Language.CHINESE_SIMPLIFIED
             self.assertFalse(translator.isEmpty())
         finally:
