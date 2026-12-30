@@ -98,6 +98,9 @@ LAUNCHER_UPDATE_CLICK_RETRY = 10.0
 LAUNCHER_UPDATE_MAX_CLICKS = 2
 LAUNCHER_RESTART_GRACE = 15.0
 LAUNCHER_MAX_RESTARTS = 2
+LAUNCHER_WAKE_SHOW_GRACE = 10.0
+LAUNCHER_REUSE_WAKE_DELAY = 5.0
+LAUNCHER_MAX_WAKEUPS = 1
 LAUNCH_CONFIRM_TIMEOUT = 30.0
 LAUNCH_CONFIRM_POLL_INTERVAL = 0.25
 
@@ -358,6 +361,21 @@ def find_game_window(pid: int | None = None) -> int:
     except Exception as e:
         logger.debug(f'failed to enumerate game windows: {e}')
     return min(candidates) if candidates else 0
+
+
+def _is_hidden_window(hwnd) -> bool:
+    """Return True when ``hwnd`` is an existing Win32 window that is currently hidden."""
+    if os.name != 'nt' or not hwnd:
+        return False
+    try:
+        import win32gui
+        is_window = getattr(win32gui, 'IsWindow', None)
+        if callable(is_window) and not is_window(hwnd):
+            return False
+        return not bool(win32gui.IsWindowVisible(hwnd))
+    except Exception as e:
+        logger.debug(f'failed to check visibility of window {hwnd}: {e}')
+        return False
 
 
 def _ensure_window_visible(hwnd) -> None:
@@ -1272,7 +1290,10 @@ def _click_update_button(hwnd) -> None:
 
 def _wait_for_start_button(timeout: float | None = None, update_timeout: float | None = None,
                            launcher_exe: str | None = None,
-                           channel: str | None = None) -> tuple[int, LauncherButton]:
+                           channel: str | None = None,
+                           *,
+                           wake_pending: bool = False,
+                           wake_on_unreadable: bool | None = None) -> tuple[int, LauncherButton]:
     """Wait until the launcher is ready to start, driving its update flow if needed."""
     timeout = LAUNCHER_BUTTON_TIMEOUT if timeout is None else timeout
     update_timeout = LAUNCHER_UPDATE_TIMEOUT if update_timeout is None else update_timeout
@@ -1288,6 +1309,13 @@ def _wait_for_start_button(timeout: float | None = None, update_timeout: float |
     missing_since = None
     launcher_restarts = 0
     status_hwnd = None
+    allow_reuse_wake = (
+        not _active_launch.get('launcher_owned')
+        if wake_on_unreadable is None else bool(wake_on_unreadable)
+    )
+    wake_started = started if wake_pending else None
+    wake_attempts = 1 if wake_pending else 0
+    unreadable_since = None
     while True:
         _raise_if_cancelled()
         now = time.monotonic()
@@ -1297,12 +1325,17 @@ def _wait_for_start_button(timeout: float | None = None, update_timeout: float |
             if hwnd != status_hwnd:
                 status_hwnd = hwnd
                 _active_launch['launcher_pid'] = _window_pid(hwnd)
-            try:
-                _ensure_window_visible(hwnd)
-            except Exception as e:
-                logger.debug(f'failed to show official launcher window: {e}')
+            hidden = _is_hidden_window(hwnd)
+            if not hidden or wake_started is None or now - wake_started >= LAUNCHER_WAKE_SHOW_GRACE:
+                if not hidden:
+                    wake_started = None
+                try:
+                    _ensure_window_visible(hwnd)
+                except Exception as e:
+                    logger.debug(f'failed to show official launcher window: {e}')
             button = launcher_status(hwnd)
             if button:
+                unreadable_since = None
                 last_text = button.text
                 kind = _classify_launcher_status(button.text)
                 if kind == 'start':
@@ -1353,6 +1386,20 @@ def _wait_for_start_button(timeout: float | None = None, update_timeout: float |
                     _report_launch_progress('starting_game', '官方启动器显示游戏正在运行，正在等待游戏窗口')
                 else:
                     _report_launch_progress('waiting_start', '正在等待官方启动器就绪')
+            elif (allow_reuse_wake and not update_started and launcher_exe
+                  and wake_attempts < LAUNCHER_MAX_WAKEUPS):
+                if unreadable_since is None:
+                    unreadable_since = now
+                elif now - unreadable_since >= LAUNCHER_REUSE_WAKE_DELAY:
+                    _raise_if_cancelled()
+                    logger.info(
+                        'reused official launcher status button is unreadable; '
+                        'waking launcher through its single-instance executable')
+                    _report_launch_progress('launcher', '正在唤醒官方启动器界面')
+                    launch_launcher(launcher_exe)
+                    wake_attempts += 1
+                    wake_started = time.monotonic()
+                    unreadable_since = None
         elif update_started and launcher_exe:
             if missing_since is None:
                 missing_since = now
@@ -1365,6 +1412,7 @@ def _wait_for_start_button(timeout: float | None = None, update_timeout: float |
                 launcher_restarts += 1
                 missing_since = None
         if not hwnd:
+            unreadable_since = None
             _report_launch_progress('launcher', '正在等待官方启动器窗口出现')
         now = time.monotonic()
         if update_started:
@@ -1483,8 +1531,22 @@ def _launch_via_official_launcher_locked(
     _active_launch['launcher_owned'] = False
     channel_kwargs = {'channel': channel} if channel != CHANNEL_AUTO else {}
     hwnd = find_launcher_window(**channel_kwargs)
+    woke_hidden = False
     if hwnd:
-        logger.info('official Silver Palace launcher is already running, reusing its window')
+        if _is_hidden_window(hwnd):
+            # A Qt launcher minimized to the system tray hides its window with
+            # QWidget::hide(); raw Win32 ShowWindow(SW_SHOW) shows the native
+            # HWND without restoring Qt's widget/UIA tree.  Re-invoking the
+            # official bootstrap exe triggers the running launcher's own
+            # single-instance wakeup IPC (AppWakeup) so Qt shows itself cleanly.
+            logger.info(
+                'official Silver Palace launcher is running hidden in the tray; '
+                'waking it through the official launcher executable')
+            _report_launch_progress('launcher', '正在唤醒托盘中的官方启动器')
+            launch_launcher(launcher_exe)
+            woke_hidden = True
+        else:
+            logger.info('official Silver Palace launcher is already running, reusing its window')
     else:
         _report_launch_progress('launcher', '正在打开官方启动器')
         launch_launcher(launcher_exe)
@@ -1493,7 +1555,11 @@ def _launch_via_official_launcher_locked(
         hwnd = _wait_for_launcher_window(**channel_kwargs)
         if not hwnd:
             raise QuickLaunchError('官方启动器已启动，但没有找到启动器窗口。请手动打开官方启动器后重试。')
-    hwnd, _button = _wait_for_start_button(launcher_exe=launcher_exe, **channel_kwargs)
+    if woke_hidden:
+        hwnd, _button = _wait_for_start_button(
+            launcher_exe=launcher_exe, wake_pending=True, **channel_kwargs)
+    else:
+        hwnd, _button = _wait_for_start_button(launcher_exe=launcher_exe, **channel_kwargs)
     _raise_if_cancelled()
     _report_launch_progress('starting_game', f'正在点击官方启动器的「{START_BUTTON_TEXT}」')
     clicked = click_start_button(hwnd)
