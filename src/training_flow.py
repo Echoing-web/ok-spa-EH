@@ -137,7 +137,14 @@ _CATALOG_GO_SCORE = .80
 # Unrelated screens stay below 0.34, and the brightness checks below still
 # have to pass, so .85 keeps a wide margin without accepting a wrong tab.
 _NAV_TAB_SCORE = .85
-# Camera deltas live in camera_control and are re-exported above for callers
+# The detail-page 「消耗」 fee template scored .739-.753 on the reported frames
+# and at most .26 on fifteen unrelated frames.  The difficulty rows and
+# subsequent update/enter recognition still gate every click.
+_FEE_SCORE = .65
+# The roam tab scored .866-.883 on the reported frames (reference .922) while
+# the other navigation-tab and brightness checks below passed; unrelated
+# screens stayed below .34.
+_ROAM_SCORE = .85
 # Reward-multiplier dialog: confirm copy scored .671, x1 .823 and x2 .791 on
 # real frames.  Selection markers, dot counts, balance and brightness remain
 # strict; the weekly dialog keeps the stricter x2 rejection cutoff because it
@@ -146,6 +153,7 @@ _PAYOUT_CONFIRM_TEXT_SCORE = .55
 _PAYOUT_X1_SCORE = .72
 _PAYOUT_X2_SCORE = .70
 _WEEKLY_PAYOUT_X2_REJECT_SCORE = .85
+# Camera deltas live in camera_control and are re-exported above for callers
 # and tests that calibrate the training reward search.
 _TURNS = {"reward_" + name: name
           for name in ("left", "right", "left_small", "right_small")}
@@ -1312,7 +1320,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
         party = _weekly_party(task, frame)
         if party and not key:
             return Scene("party", party)
-    if mark("fee", 1553, 877, 1808, 964):
+    if mark("fee", 1553, 877, 1808, 964, _FEE_SCORE):
         enter = mark("enter", 1525, 950, 1817, 1035, .83)
         return _difficulty(frame, task, hit, target, enter) if enter else unknown
     if _locked_detail(frame, hit):
@@ -1332,7 +1340,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
 
 def navigation_scene(frame, task, hit):
     """Recognise world/menu/roam/todo pages from the same 1920x1080 frame."""
-    if hit("roam", 290, 191, 497, 281, .90):
+    if hit("roam", 290, 191, 497, 281, _ROAM_SCORE):
         point = hit("training_nav_tab", 547, 200, 775, 276, _NAV_TAB_SCORE)
         if (point and hit("foot", 215, 732, 352, 880, .90)
                 and frame[225:255, 251:295, :3].mean() > 135

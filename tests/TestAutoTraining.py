@@ -440,6 +440,41 @@ class TestTrainingFlowRecognition(unittest.TestCase):
         scores["training_go"] = (.79, (880, 499))
         self.assertIsNone(_list_target(frame, hit, "实战锻炼"))
 
+    def test_dim_fee_detail_still_uses_difficulty_if_the_enter_button_matches(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        scores = {"training_fee": (.7385, (1700, 920)),
+                  "training_enter": (.9368, (1650, 990))}
+
+        def hit(name, left, top, right, bottom, threshold=.90):
+            if name not in scores:
+                return None
+            score, point = scores[name]
+            return point if score >= threshold else None
+
+        with patch("src.training_flow._difficulty",
+                   return_value=Scene("difficulty", (210, 257))) as difficulty:
+            view = recognize(frame, object(), hit, target=EXERCISE)
+        self.assertEqual(view, Scene("difficulty", (210, 257)))
+        difficulty.assert_called_once()
+
+    def test_dim_roam_icon_is_accepted_when_the_training_tab_and_masks_pass(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[225:255, 251:295] = 180
+        scores = {"roam": (.8664, (390, 236)),
+                  "training_nav_tab": (.9481, (660, 238)),
+                  "foot": (.9908, (280, 800))}
+
+        def hit(name, left, top, right, bottom, threshold=.90):
+            if name not in scores:
+                return None
+            score, point = scores[name]
+            return point if score >= threshold else None
+
+        self.assertEqual(navigation_scene(frame, object(), hit), Scene("roam", (660, 238)))
+        dark = frame.copy()
+        dark[225:255, 251:295] = 0
+        self.assertEqual(navigation_scene(dark, object(), hit).page, "unknown")
+
     def test_faded_reward_needs_the_exact_interaction_on_the_same_line(self):
         frame = self.interaction_frame()
         hit = make_hit(frame)
