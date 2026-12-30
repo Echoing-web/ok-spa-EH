@@ -1126,6 +1126,105 @@ class TestQuickLaunch(unittest.TestCase):
                 launch.assert_not_called()
 
     @unittest.skipUnless(os.name == 'nt', 'Windows window APIs')
+    def test_launch_via_official_launcher_wakes_tray_hidden_launcher_via_exe(self):
+        fake_gui = SimpleNamespace(
+            IsWindow=lambda hwnd: hwnd == 404,
+            IsWindowVisible=lambda hwnd: False,
+        )
+        launcher = r'D:\SilverPalace\SilverPalaceLauncherGlobal\Launcher.exe'
+        with patch.dict(sys.modules, {'win32gui': fake_gui}), \
+                patch.object(ql, 'resolve_launcher_exe', return_value=launcher), \
+                patch.object(ql, 'find_launcher_window', return_value=404), \
+                patch.object(ql, 'launch_launcher') as launch, \
+                patch.object(ql, '_wait_for_start_button', return_value=(
+                        404, ql.LauncherButton('开始游戏', 1, 1, 2, 2))) as wait_button, \
+                patch.object(ql, 'click_start_button', return_value=True), \
+                patch.object(ql, '_wait_for_game_process', return_value=True), \
+                patch.object(ql, '_game_process_ids', return_value=set()):
+            self.assertEqual(ql.launch_via_official_launcher(), 404)
+            launch.assert_called_once_with(launcher)
+            wait_button.assert_called_once_with(launcher_exe=launcher, wake_pending=True)
+            self.assertFalse(ql._active_launch['launcher_owned'])
+
+    @patch.object(ql, 'find_launcher_window', return_value=404)
+    @patch.object(ql, '_is_hidden_window', side_effect=[True, False])
+    @patch.object(ql, '_ensure_window_visible')
+    @patch.object(ql, 'launcher_status', side_effect=[
+        None,
+        ql.LauncherButton('开始游戏', 10, 20, 110, 60),
+    ])
+    @patch.object(ql, 'launch_launcher')
+    @patch.object(ql.time, 'sleep')
+    def test_wait_for_start_button_waits_for_qt_wakeup_instead_of_win32_show(
+            self, sleep, launch, status, visible, hidden, find):
+        hwnd, button = ql._wait_for_start_button(
+            timeout=10, launcher_exe='X:/Launcher.exe', wake_pending=True)
+        self.assertEqual(hwnd, 404)
+        self.assertEqual(button.text, '开始游戏')
+        visible.assert_called_once_with(404)
+        launch.assert_not_called()
+        sleep.assert_called_once()
+
+    @patch.object(ql, 'find_launcher_window', return_value=404)
+    @patch.object(ql, '_is_hidden_window', return_value=False)
+    @patch.object(ql, '_ensure_window_visible')
+    @patch.object(ql, 'launcher_status', side_effect=[
+        None,
+        None,
+        None,
+        ql.LauncherButton('开始游戏', 10, 20, 110, 60),
+    ])
+    @patch.object(ql, 'launch_launcher')
+    @patch.object(ql.time, 'sleep')
+    def test_wait_for_start_button_wakes_reused_launcher_once_when_button_unreadable(
+            self, sleep, launch, status, visible, hidden, find):
+        with patch.object(ql, 'LAUNCHER_REUSE_WAKE_DELAY', 0), \
+             patch.object(ql, 'LAUNCHER_MAX_WAKEUPS', 1):
+            hwnd, button = ql._wait_for_start_button(
+                timeout=10, launcher_exe='X:/Launcher.exe', wake_on_unreadable=True)
+        self.assertEqual(hwnd, 404)
+        self.assertEqual(button.text, '开始游戏')
+        launch.assert_called_once_with('X:/Launcher.exe')
+
+    @patch.object(ql, 'find_launcher_window', return_value=404)
+    @patch.object(ql, '_is_hidden_window', return_value=True)
+    @patch.object(ql, '_ensure_window_visible')
+    @patch.object(ql, 'launcher_status', side_effect=[
+        None,
+        ql.LauncherButton('开始游戏', 10, 20, 110, 60),
+    ])
+    @patch.object(ql, 'launch_launcher')
+    @patch.object(ql.time, 'sleep')
+    def test_wait_for_start_button_falls_back_to_win32_show_after_wake_grace(
+            self, sleep, launch, status, visible, hidden, find):
+        with patch.object(ql, 'LAUNCHER_WAKE_SHOW_GRACE', 0):
+            hwnd, button = ql._wait_for_start_button(
+                timeout=10, launcher_exe='X:/Launcher.exe', wake_pending=True)
+        self.assertEqual(hwnd, 404)
+        self.assertEqual(button.text, '开始游戏')
+        self.assertGreaterEqual(visible.call_count, 1)
+        launch.assert_not_called()
+
+    @patch.object(ql, 'find_launcher_window', return_value=404)
+    @patch.object(ql, '_is_hidden_window', return_value=False)
+    @patch.object(ql, '_ensure_window_visible')
+    @patch.object(ql, 'launcher_status', side_effect=[
+        None,
+        None,
+        ql.LauncherButton('开始游戏', 10, 20, 110, 60),
+    ])
+    @patch.object(ql, 'launch_launcher')
+    @patch.object(ql.time, 'sleep')
+    def test_wait_for_start_button_does_not_relaunch_fresh_launcher_while_booting(
+            self, sleep, launch, status, visible, hidden, find):
+        with patch.object(ql, 'LAUNCHER_REUSE_WAKE_DELAY', 0):
+            hwnd, button = ql._wait_for_start_button(
+                timeout=10, launcher_exe='X:/Launcher.exe', wake_on_unreadable=False)
+        self.assertEqual(hwnd, 404)
+        self.assertEqual(button.text, '开始游戏')
+        launch.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows window APIs')
     def test_restore_game_window_restores_minimized_window(self):
         calls = []
         foreground = {'hwnd': 0}
