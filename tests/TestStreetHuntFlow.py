@@ -6,7 +6,6 @@ result accounting are the production classes.
 """
 from __future__ import annotations
 
-import math
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -16,7 +15,6 @@ from src.street_hunt import street_vision as sv
 from src.street_hunt import turn_rate
 from src.street_hunt.claim import StreetClaim
 from src.street_hunt import marker_walk
-from src.street_hunt import flow as flow_mod
 from src.street_hunt.flow import EXHAUSTED_REASON, StreetHuntFlow
 from src.street_hunt.model import HuntExit, HuntResult
 from src.street_hunt.settings import parse_hunt_settings
@@ -88,8 +86,8 @@ class FlowSession:
         self.result_calls = 0
         self.claim_point = (1000, 700)
         self.give_up_point = (1100, 700)
-        self.alarm_after_turns = 1
-        self.turns = 0
+        self.alarm_after_walks = 1
+        self.walks = 0
         self.holds = []
         self.calibrations = 0
         self.observing = False
@@ -135,11 +133,7 @@ class FlowSession:
     def _turn(self, units, guard, observing):
         guard()
         self.events.append(("view_turn", units, observing))
-        if self.mode == "world_plain":
-            self.turns += 1
-            if self.turns >= self.alarm_after_turns:
-                self.mode = "alarmed"
-        elif self.mode == "offset_ring":
+        if self.mode == "offset_ring":
             self.mode = "aligned_ring"
 
     def activity_keys(self, keys, seconds, guard, release_when=None, while_held=None):
@@ -150,9 +144,14 @@ class FlowSession:
         held = 0.0
         limit = float(seconds)
         observing_target = self.observing and self.mode in ("close_ring", "observe_offset")
+        if self.mode == "world_plain":
+            self.walks += 1
         reveal_at = (
-            0.35 if callable(while_held)
-            and (self.mode in ("world_marker", "world_roam") or observing_target)
+            0.35 if (callable(while_held) or callable(release_when))
+            and (
+                (self.mode in ("world_marker", "world_roam") or observing_target)
+                or (self.mode == "world_plain" and self.walks >= self.alarm_after_walks)
+            )
             else None
         )
         while held < limit - 1e-9:
@@ -164,7 +163,7 @@ class FlowSession:
             self.clock.now += dt
             held += dt
             if (reveal_at is not None and held >= reveal_at - 1e-9
-                    and self.mode in ("world_marker", "world_roam")):
+                    and self.mode in ("world_marker", "world_roam", "world_plain")):
                 # Moving into range reveals the red wanted ring while W is held.
                 self.mode = "alarmed"
             if (reveal_at is not None and held >= reveal_at - 1e-9
@@ -376,24 +375,23 @@ class TestStreetHuntFlow(unittest.TestCase):
             "the visible marker must be approached before any roam steering",
         )
 
-    def test_roam_circle_stays_tight_around_the_patrol_point(self):
-        """Each steer step keeps the walking circle inside the patrol area."""
+    def test_roam_walks_straight_back_and_forth_without_turning(self):
+        """Roaming alternates straight W/S legs and leaves the camera still."""
         flow, session, vision, nav, combat, _ = self._build(start="world_plain")
-        session.alarm_after_turns = 1000
+        session.alarm_after_walks = 1000
         result = flow.run()
 
         self.assertEqual(result.caught, 0)
-        steps = [event[1] for event in session.events if event[0] == "view_turn"]
-        self.assertGreater(len(steps), 3)
-        self.assertTrue(all(units > 0 for units in steps), "the circle turns to the right")
-        for units in steps:
-            degrees_per_second = units * turn_rate.TURN.value / 0.08
-            radius = flow_mod.ROAM_WALK_SPEED / math.radians(degrees_per_second)
-            self.assertLessEqual(
-                radius, flow_mod.ROAM_CIRCLE_RADIUS * 1.3,
-                "each step must keep the circle close to ROAM_CIRCLE_RADIUS",
-            )
-            self.assertGreater(radius, flow_mod.ROAM_CIRCLE_RADIUS * 0.5)
+        legs = [event for event in session.events if event[0] == "activity_keys"]
+        self.assertEqual(
+            [event[1:] for event in legs[:4]],
+            [(('w',), 1.2), (('s',), 1.2), (('w',), 1.0), (('s',), 1.0)],
+            "same-length forward/backward pairs keep the character near the point",
+        )
+        self.assertFalse(
+            any(event[0] == "view_turn" for event in session.events),
+            "roaming must keep the camera still instead of spinning it",
+        )
 
     def test_no_ring_roams_on_foot_and_releases_w_when_red_ring_appears(self):
         """Teleport arrival must not stand still; W stops early once RED appears."""
@@ -414,38 +412,29 @@ class TestStreetHuntFlow(unittest.TestCase):
             if event[0] == "hold_end" and event[1] == ("w",)
         )
         self.assertTrue(
-            any(event[0] == "view_turn" for event in session.events[start:end]),
-            "camera steering must happen while W is still held",
+            not any(event[0] == "view_turn" for event in session.events[start:end]),
+            "the leg must walk straight without steering the camera",
         )
         self.assertFalse(
-            any(event[0] == "view_turn" for event in session.events[end:]),
-            "steering must stop together with W when the red ring appears",
+            any(event[0] == "view_turn" for event in session.events),
+            "RED ends the leg and hands over without any roaming camera turn",
         )
 
     def test_no_ring_keeps_roaming_in_short_legs_instead_of_standing_still(self):
-        """Without RED every walking leg steers continuously while W stays down."""
+        """Without RED the hunt keeps walking back and forth in straight legs."""
         flow, session, vision, nav, combat, _ = self._build(start="world_plain")
-        session.alarm_after_turns = 1000
+        session.alarm_after_walks = 1000
         result = flow.run()
 
         self.assertEqual(result.caught, 0)
-        self.assertEqual(session.holds[:3], [1.2, 1.5, 1.0])
-        hold_spans = []
-        start = None
-        for index, event in enumerate(session.events):
-            if event[0] == "hold_start":
-                start = index
-            elif event[0] == "hold_end" and start is not None:
-                hold_spans.append((start, index))
-                start = None
-        self.assertGreaterEqual(len(hold_spans), 3)
-        turns = [index for index, event in enumerate(session.events)
-                 if event[0] == "view_turn"]
-        for start, end in hold_spans[:3]:
-            self.assertTrue(any(start < index < end for index in turns))
-        self.assertTrue(all(
-            any(start < index < end for start, end in hold_spans) for index in turns
-        ), "all roam steering must happen while W is held")
+        self.assertEqual(session.holds[:4], [1.2, 1.2, 1.0, 1.0])
+        held = [event[1] for event in session.events if event[0] == "hold_start"]
+        self.assertEqual(held[:4], [("w",), ("s",), ("w",), ("s",)])
+        self.assertTrue(all(held_seconds > 0.1 for held_seconds in session.holds))
+        self.assertFalse(
+            any(event[0] == "view_turn" for event in session.events),
+            "roaming must never steer the camera in a circle again",
+        )
 
     def test_red_ring_tip_steers_camera_while_walking_toward_target(self):
         """The chase starts on foot and corrects toward the red pointer with W held."""
