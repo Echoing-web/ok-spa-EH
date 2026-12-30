@@ -13,10 +13,11 @@ from src.accounts import mask_uid
 from src.click_timing import click_task_relative
 from src.daily_rewards import STOPPED_MESSAGE, DailyRewardsRunner, RewardsError
 from src.daily_rewards_reader import HEIGHT, WIDTH, gray
-from src.frame_geometry import geometry_of, map_reference_point
+from src.frame_geometry import REFERENCE_SIZE, geometry_of, map_reference_point, resize_reference
 from src.pending_charges import PendingChargeError
 from src.runtime_clock import clock_of, timing_paused
 from src.training_energy import STABILIZER_ENERGY, USE_STABILIZER, StabilizerReceipt
+from src.training_flow import RefillView
 
 _KIND = "training_stabilizer"
 _PLUS = (1121, 41)
@@ -151,12 +152,13 @@ def _offer(reader, image):
     inspect_only = Offer(count, cancel=back)
     confirm = [(x, y) for t, x, y in buttons
                if t == "确认" and abs(x - right) <= dx and abs(y - level) <= dy]
-    if not count or not selected or len(confirm) != 1 or len(buttons) != 2:
+    # The larger dialog has no verified stamina region. Inventory alone is
+    # still useful for receipts, but a natural tick can remove the deficit.
+    if not compact or not count or not selected or len(confirm) != 1 or len(buttons) != 2:
         return inspect_only
     # The compact panel shows a second row for natural recovery at y=463.
     # Read the full quote and any quantity controls above that row together.
-    box = (306, 367, 973, 445) if compact else (237, 374, 1045, 534)
-    rows = reader.words(image, *box, .83, 3 if compact else 2)
+    rows = reader.words(image, 306, 367, 973, 445, .83, 3)
     if len(rows) != 1 or not re.fullmatch(
             r"(?:消耗|使用)1(?:个|瓶)?稳定剂[,，]?(?:可)?(?:补充|恢复)60(?:点)?精力[。.]?", rows[0][0]):
         return inspect_only
@@ -164,17 +166,14 @@ def _offer(reader, image):
     text = gray(image[y - 13:y + 14, x - 27:x + 28])
     if text.mean() < 145 or (text < 105).mean() < .04:
         return inspect_only
-    balance = None
-    if compact:
-        # Opening the compact dialog shifts stamina to the right of the plus.
-        wallet = reader.words(image, 1050, 19, 1158, 61, .86, 3)
-        if len(wallet) != 1:
-            return inspect_only
-        value = re.fullmatch(r"(0|[1-9][0-9]{0,2})/240", wallet[0][0])
-        if not value or int(value[1]) > 240:
-            return inspect_only
-        balance = int(value[1])
-    return Offer(count, (x, y), back, balance)
+    # Opening the compact dialog shifts stamina to the right of the plus.
+    wallet = reader.words(image, 1050, 19, 1158, 61, .86, 3)
+    if len(wallet) != 1:
+        return inspect_only
+    value = re.fullmatch(r"(0|[1-9][0-9]{0,2})/240", wallet[0][0])
+    if not value or int(value[1]) > 240:
+        return inspect_only
+    return Offer(count, (x, y), back, int(value[1]))
 
 
 def _day_start():
@@ -225,11 +224,12 @@ class _BeforePressVeto(RewardsError):
 class DailyStabilizer(DailyRewardsRunner):
     """Revisit Roam and re-read the bill before each item. Never retry Confirm."""
 
-    def __init__(self, session, ledger, energy, *, daily_limit=None, authorized=None):
+    def __init__(self, session, ledger, energy, *, daily_limit=None, authorized=None, read_refill=None):
         super().__init__(session, sections=("roam",), ledger=ledger)
         self.energy = energy
         self.daily_limit = energy.stabilizer_max if daily_limit is None else daily_limit
         self._authorized = authorized
+        self._read_refill = read_refill
         self.day = _day_start()
         self.role = None
         self._actor = None
@@ -399,10 +399,10 @@ class DailyStabilizer(DailyRewardsRunner):
                 raise RewardsError("补充后的历练余额未确认，未进入下一场。")
         return view
 
-    def _checked_click(self, point, verify):
+    def _checked_click(self, point, verify, *, reference_size=(WIDTH, HEIGHT)):
         self._check()
         geometry = geometry_of(self._last_frame)
-        x, y = map_reference_point(*point, (WIDTH, HEIGHT), geometry)
+        x, y = map_reference_point(*point, reference_size, geometry)
 
         def recheck():
             image = self._capture()
@@ -486,13 +486,13 @@ class DailyStabilizer(DailyRewardsRunner):
                     and current.bottles == offer.bottles and self.session.foreground())
 
     def _send(self, offer, plan):
-        """One verified hover and one durable dispatch. Never retry a missing receipt."""
-        dispatch = None
+        """Stage once and bind any quantity check to that original dispatch."""
+        dispatch = followup_guard = None
 
         def recheck(image):
-            nonlocal dispatch
+            nonlocal dispatch, followup_guard
             if (self._dialog(image) != offer or not self._within_limit()
-                    or (offer.cancel and offer.balance != plan.energy_before)):
+                    or type(offer.balance) is not int or offer.balance != plan.energy_before):
                 raise RewardsError("稳定剂选项、数量、角色或日期已变化，未点击确认。")
             self._check()
             role, session, task = self.role, self.session, self.session.task
@@ -542,30 +542,79 @@ class DailyStabilizer(DailyRewardsRunner):
             dispatch = ledger.stage_stabilizer(prepare, verified)
             if not dispatch:
                 raise veto or PendingChargeError("未保存稳定剂发送记录。")
-            # The ledger read-back can itself take time. Never press after a late stop.
-            require_owner()
-            if self.day != _day_start() or timing_paused(task):
-                raise RewardsError("窗口或游戏日已变化，已停止操作。")
-            self._check()
-            require_owner()
-            if (session.stopped() or timing_paused(task) or self.day != _day_start()
-                    or verified_stamp != self._pause_stamp()):
-                raise RewardsError("窗口或游戏日已变化，已停止操作。")
-            dispatch.before_press()
+
+            # The quantity dialog, when present, belongs to this dispatch.
+            # Keep the same owner, pause history and ledger revision for it.
+            def before_press():
+                require_owner()
+                if self.day != _day_start() or timing_paused(task):
+                    raise RewardsError("窗口或游戏日已变化，已停止操作。")
+                self._check()
+                require_owner()
+                if (session.stopped() or timing_paused(task) or self.day != _day_start()
+                        or verified_stamp != self._pause_stamp()
+                        or geometry_of(self._last_frame) != geometry_of(image)):
+                    raise RewardsError("窗口或游戏日已变化，已停止操作。")
+                dispatch.before_press()
+
+            followup_guard = before_press
+            before_press()
 
         self._checked_click(offer.confirm, recheck)
-        return dispatch
+        return dispatch, followup_guard
 
-    def _receipt(self, plan):
+    def _receipt(self, plan, followup_guard=None):
+        # Some versions go straight to a receipt. A quantity page may only
+        # extend this live request, never a resumed or unrecognized one.
+        can_confirm = followup_guard is not None and self._read_refill is not None
+        can_dismiss = can_confirm
+
+        def followup(image):
+            page = self._read_refill(resize_reference(image))
+            if page.followup_point is None:
+                return None
+            if (_role(self.session.task, image) != self.role or self.day != _day_start()
+                    or (page.page == "amount" and (
+                        type(page.owned) is not int or page.owned != plan.bottles_before
+                        or type(page.energy) is not int or page.energy != plan.energy_before))):
+                raise RewardsError("未确认原角色的稳定剂数量或精力，保留待核记录。")
+            return page
+
         def read(image):
+            nonlocal can_confirm, can_dismiss
             dialog = self._dialog(image)
-            if dialog is None:
-                return self._wallet(image)
-            if dialog.bottles == plan.expected_bottles_after:
-                return dialog
-            return None
+            if dialog is not None:
+                if dialog.bottles == plan.expected_bottles_after:
+                    can_confirm = False
+                    return dialog
+                if (dialog.bottles != plan.bottles_before or dialog.balance != plan.energy_before
+                        or not dialog.confirm):
+                    can_confirm = can_dismiss = False
+                return None
+            if can_confirm or can_dismiss:
+                page = followup(image)
+                if page and page.page == "amount":
+                    return page if can_confirm else None
+                can_confirm = False
+                if page and can_dismiss:
+                    return page
+                can_dismiss = False
+            return self._wallet(image)
 
-        state = self._stable(read, "未确认稳定剂扣除，保留待核记录，不重试。")
+        def recheck(image):
+            if self._dialog(image) is not None or followup(image) != state:
+                raise RewardsError("稳定剂复核页已变化，未继续操作。")
+            followup_guard()
+
+        reason = "未确认稳定剂扣除，保留待核记录，不重试。"
+        state = self._stable(read, reason)
+        while isinstance(state, RefillView):
+            # At most one quantity confirmation and one receipt dismissal.
+            can_confirm = False
+            if state.page == "obtained":
+                can_dismiss = False
+            self._checked_click(state.followup_point, recheck, reference_size=REFERENCE_SIZE)
+            state = self._stable(read, reason)
         if isinstance(state, Offer):
             count = state.bottles
         else:
@@ -587,7 +636,7 @@ class DailyStabilizer(DailyRewardsRunner):
                 or budget.preview(available + STABILIZER_ENERGY) is None):
             return False
         offer = self._open(available)
-        if not offer.confirm or (offer.cancel and offer.balance != available):
+        if not offer.confirm or type(offer.balance) is not int or offer.balance != available:
             self._close(offer)
             self._note("未确认可用的背包稳定剂，未购买或使用。")
             return False
@@ -596,8 +645,8 @@ class DailyStabilizer(DailyRewardsRunner):
             self._close(offer)
             return False
         ledger = self.ledger
-        dispatch = self._send(offer, step.use)
-        receipt = self._receipt(step.use)
+        dispatch, followup_guard = self._send(offer, step.use)
+        receipt = self._receipt(step.use, followup_guard)
         self.energy.confirm_stabilizer(receipt)
         if self.ledger is not ledger or not dispatch.settle():
             raise RewardsError("稳定剂回执无法入账，请核对。", code="pending_review")

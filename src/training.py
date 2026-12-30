@@ -208,12 +208,6 @@ class TrainingRunner(DailyRewardsRunner):
         # policy, so settled battle receipts reduce the shared spend cap.
         self.budget = self.energy.budget
         self.journal = journal if journal is not None else default_ledger()
-        self.stabilizer = None
-        if self._daily_training and self._energy_use_allowed():
-            self.stabilizer = DailyStabilizer(
-                session, self.journal, self.energy, daily_limit=daily_stabilizer_limit,
-                authorized=daily_authorized,
-            )
         self.combat_timeout = float(combat_timeout)
         self.poll = float(poll)
         self.skip_unavailable = bool(skip_unavailable)
@@ -224,6 +218,12 @@ class TrainingRunner(DailyRewardsRunner):
             combat_guard=self._combat_guard, clock=self._clock,
             goal_material=self.goal_material,
         )
+        self.stabilizer = None
+        if self._daily_training and self._energy_use_allowed():
+            self.stabilizer = DailyStabilizer(
+                session, self.journal, self.energy, daily_limit=daily_stabilizer_limit,
+                authorized=daily_authorized, read_refill=self.flow.read_refill_dialog,
+            )
 
     def _needs_stabilizer_check(self, available):
         if self.stabilizer is None:

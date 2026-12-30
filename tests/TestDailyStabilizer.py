@@ -21,6 +21,7 @@ from src.tasks.AutoDailyTask import AutoDailyTask
 from src.tasks.AutoTrainingTask import AutoTrainingTask
 from src.training import TrainingRunner
 from src.training_energy import StabilizerReceipt, TrainingEnergy, TrainingEnergyError
+from src.training_flow import RefillView
 from tests.TestAutoTraining import _FakeTrainingFlow
 from tests.TestDailyQueueRuntime import Host
 from tests.TestDailyRewards import FakeSession, blank, world
@@ -138,7 +139,7 @@ class TestDailyStabilizer(TestCase):
                 item = runner.stabilizer
                 item.role, item.spent = "1100000011", 120
                 item._last_frame = item._capture()
-                item._open = Mock(return_value=Offer(2, (796, 580)))
+                item._open = Mock(return_value=Offer(2, (754, 508), (525, 508), 0))
                 save = item.ledger.mark_dispatched
 
                 def revoke(*args, **kwargs):
@@ -256,7 +257,7 @@ class TestDailyStabilizer(TestCase):
         runner.flow = _FakeTrainingFlow([0, 0, 60])
         item, actor = runner.stabilizer, "1100000011"
         item._last_frame = item._capture()
-        item._open = Mock(return_value=Offer(2, (796, 580)))
+        item._open = Mock(return_value=Offer(2, (754, 508), (525, 508), 0))
         item._stable = Mock(side_effect=[(actor, 0), True, 30])
         item._collect_roam_rows = Mock(return_value=0)
         item._collect_tiers = Mock(return_value=(False, 0))
@@ -501,34 +502,38 @@ class TestDailyStabilizer(TestCase):
         self.assertEqual(item.session.task.click_relative.call_count, 1)
         self.assertEqual(len(item.ledger.snapshot().archives), 1)
 
-    def test_modal_requires_item_name_amount_selection_and_enabled_confirm(self):
-        # OCR contract, not a screenshot of a usable dialog.
-        def read(label="消耗1瓶稳定剂,恢复60点精力", count="3", selected=True, enabled=True):
-            reader = Mock()
-            reader.words.side_effect = [
-                [("补充精力", 196, 116)], [("取消", 453, 580), ("确认", 794, 580)],
-                [(count, 557, 345)], [(label, 591, 411)],
-            ]
-            values = np.full((27, 55), 230, np.uint8)
-            if enabled:
-                values[4:11] = 30
-            with patch("src.daily_stabilizer._selected", return_value=selected), \
-                    patch("src.daily_stabilizer.gray", return_value=values):
-                return _offer(reader, blank())
+    def test_large_dialog_without_a_verified_balance_only_reads_inventory(self):
+        reader = Mock()
+        reader.words.side_effect = [
+            [("补充精力", 196, 116)], [("取消", 453, 580), ("确认", 794, 580)],
+            [("3", 557, 345)], [("消耗1瓶稳定剂,恢复60点精力", 591, 411)],
+        ]
+        with patch("src.daily_stabilizer._selected", return_value=True), \
+                patch("src.daily_stabilizer.gray", return_value=np.full((27, 55), 230, np.uint8)) as shade:
+            shade.return_value[4:11] = 30
+            self.assertEqual(_offer(reader, blank()), Offer(3))
 
-        self.assertEqual(read(), Offer(3, (794, 580)))
-        for title in ("消耗60反应釜晶体,恢复60点精力", "使用1瓶限时稳定剂恢复60点精力",
-                      "消耗1瓶稳定剂恢复30点精力", "消耗2瓶稳定剂恢复60点精力",
-                      "使用1瓶稳定剂恢复60点精力购买", "+60"):
-            self.assertIsNone(read(title).confirm)
-        for kwargs in [dict(selected=False), dict(enabled=False), dict(count="0"),
-                       dict(count="6/8"), dict(count="1.0"), dict(count="3O")]:
-            self.assertIsNone(read(**kwargs).confirm)
+    def test_missing_or_changed_balance_never_authorizes_a_bottle_without_cancel(self):
+        for balance in (None, False, 0.0, 30):
+            with self.subTest(balance=balance):
+                item = self.make_refill()
+                item._open.return_value = Offer(2, (794, 580), balance=balance)
+                self.assertFalse(self.use(item))
+                item._close.assert_called_once_with(item._open.return_value)
+                item.session.task.click_relative.assert_not_called()
+                self.assertFalse(item.ledger.snapshot().blocked)
+
+    def test_natural_tick_makes_the_next_run_affordable_after_opening(self):
+        item = self.make_refill()
+        item._open.return_value = Offer(2, (754, 508), (525, 508), 30)
+        self.assertFalse(item.refill(29))
+        item.session.task.click_relative.assert_not_called()
+        self.assertFalse(item.ledger.snapshot().blocked)
 
     def test_compact_quote_keeps_timer_and_currency_separate(self):
         # OCR geometry only. No game image, actor data or input.
         def read(*, label="消耗1稳定剂补充60精力", selected=True, stock="7", balance="12/240",
-                 title=(364, 194), confirm=(754, 508), extra=()):
+                 title=(364, 194), confirm=(754, 508), extra=(), enabled=True):
             terms = [(balance, 1121, 41), ("精力补充", *title), ("选择精力补充方式", 427, 232),
                      (stock, 590, 346), ("2500", 690, 346),
                      (label, 639, 392), ("下次恢复00:03:21|完全恢复00:45:21", 626, 463),
@@ -540,7 +545,8 @@ class TestDailyStabilizer(TestCase):
             reader = Mock()
             reader.words.side_effect = words
             shade = np.full((27, 55), 230, np.uint8)
-            shade[4:11] = 30
+            if enabled:
+                shade[4:11] = 30
             with patch("src.daily_stabilizer._selected", return_value=selected), \
                     patch("src.daily_stabilizer.gray", return_value=shade):
                 return _offer(reader, blank())
@@ -553,6 +559,8 @@ class TestDailyStabilizer(TestCase):
                        dict(label="消耗60反应釜晶体补充60精力"), dict(label="消耗2稳定剂补充60精力"),
                        dict(label="消耗1限时稳定剂补充30精力"), dict(label="下次恢复00:01:00"),
                        dict(stock="0"), dict(selected=False), dict(confirm=(794, 580)),
+                       dict(enabled=False), dict(stock="6/8"), dict(stock="1.0"), dict(stock="3O"),
+                       dict(label="消耗1瓶稳定剂恢复30点精力"), dict(label="使用1瓶稳定剂恢复60点精力购买"),
                        dict(title=(196, 116)), dict(extra=[("精力补充", 196, 116)]),
                        dict(extra=[("已达上限", 638, 422)]), dict(extra=[("购买", 639, 405)])):
             denied = read(**kwargs)
@@ -644,7 +652,7 @@ class TestDailyStabilizer(TestCase):
         item.role = "1100000011"
         item.spent = 120
         item._last_frame = item._capture()
-        item._open = Mock(return_value=Offer(2, (796, 580)))
+        item._open = Mock(return_value=Offer(2, (754, 508), (525, 508), 0))
         item._close = Mock(return_value=60)
         return item
 
@@ -653,6 +661,129 @@ class TestDailyStabilizer(TestCase):
         with patch("src.daily_stabilizer._offer", return_value=current or item._open.return_value), \
                 patch("src.daily_stabilizer._role", return_value=role):
             return item.refill(0)
+
+    def run_dialog(self, item, pages, *, fault=None, native=False):
+        # One captured offer, the optional amount and obtained screens, and
+        # the inventory read-back. The last page stays visible until timeout.
+        clock = iter(range(100))
+        item._clock = lambda: next(clock)
+        item.timeout = 6
+        task = item.session.task
+        allowed = True
+        item._authorized = lambda: allowed
+
+        def page():
+            return pages[min(task.click_relative.call_count, len(pages) - 1)]
+
+        native_reader = item._read_refill
+        reads = []
+
+        def read(image):
+            self.assertEqual(image.shape[:2], (1080, 1920))
+            reads.append(page())
+            if fault == "unknown" and len(reads) == 1:
+                return RefillView()
+            return native_reader(image) if native else page()
+
+        def hover(*args):
+            nonlocal allowed
+            if task.click_relative.call_count != 1:
+                return
+            if fault == "revoke":
+                allowed = False
+            elif fault == "day":
+                item.day -= 86400
+            elif fault == "pause":
+                item.session.foreground_waits = 1
+            elif fault == "stop":
+                item.session.stopped_flag = True
+            elif fault == "ledger":
+                item.ledger.archive_manually(item.ledger.snapshot().pending[0]["id"])
+            elif fault == "changed":
+                pages[1] = RefillView("amount", 2, 30)
+
+        def role(*_):
+            if fault == "role" and task.move_relative.call_count > 1:
+                return "2200000022"
+            return item.role
+
+        task.move_relative.side_effect = hover
+        item._read_refill = read
+        item._wallet = Mock(return_value=None)
+        with patch("src.daily_stabilizer._offer", side_effect=lambda *_: page() if isinstance(page(), Offer) else None), \
+                patch("src.daily_stabilizer._role", side_effect=role):
+            return item.refill(0)
+
+    def test_optional_amount_and_obtained_pages_share_one_dispatch(self):
+        amount, obtained = RefillView("amount", 2, 0), RefillView("obtained")
+        for pages in ([], [amount], [obtained], [amount, obtained]):
+            with self.subTest(pages=pages):
+                item = self.make_refill()
+                self.assertTrue(self.run_dialog(item, [item._open.return_value, *pages, Offer(1)]))
+                clicks = item.session.task.click_relative.call_args_list
+                self.assertEqual(len(clicks), 1 + len(pages))
+                if amount in pages:
+                    self.assertEqual(clicks[1].args, (1131 / 1920, 719 / 1080))
+                if obtained in pages:
+                    self.assertEqual(clicks[-1].args, (960 / 1920, 900 / 1080))
+                self.assertEqual(item.ledger.snapshot().confirmed_count("training_stabilizer"), 1)
+                self.assertEqual(item.energy.stabilizers_used, 1)
+                self.assertFalse(self.use(self.make_refill(item.ledger)))
+
+    def test_daily_quantity_uses_the_training_reader_and_exact_item_quote(self):
+        from types import SimpleNamespace
+
+        boxes = {
+            (565, 312, 732, 362): "精力补充", (830, 486, 892, 518): "1/2",
+            (790, 524, 890, 556): "稳定剂", (870, 574, 1050, 612): "兑换次数:1",
+            (1060, 694, 1204, 746): "确认", (1788, 36, 1880, 86): "0/240",
+        }
+        for wrong in (None, "2/2", "反应釜晶体", "兑换次数:2", "购买", "30/240", "0/24"):
+            with self.subTest(wrong=wrong):
+                item = self.make_refill()
+                terms = boxes.copy()
+                if wrong:
+                    target = {"2/2": "1/2", "反应釜晶体": "稳定剂", "兑换次数:2": "兑换次数:1",
+                              "购买": "确认"}.get(wrong, "0/240")
+                    terms[next(key for key, value in boxes.items() if value == target)] = wrong
+
+                def words(task, frame, box):
+                    return [SimpleNamespace(text=terms[box], x=.95, y=.05)] if box in terms else []
+
+                pages = [item._open.return_value, RefillView("amount"), Offer(1)]
+                with patch("src.training_flow._read", side_effect=words):
+                    if wrong:
+                        with self.assertRaises(RewardsError):
+                            self.run_dialog(item, pages, native=True)
+                    else:
+                        self.assertTrue(self.run_dialog(item, pages, native=True))
+                self.assertEqual(item.session.task.click_relative.call_count, 1 if wrong else 2)
+                self.assertEqual(item.ledger.snapshot().blocked, bool(wrong))
+
+    def test_quantity_page_requires_original_quote_role_and_dispatch(self):
+        for fault in ("missing", "changed", "stock", "role", "ledger", "revoke",
+                      "day", "pause", "stop", "unknown"):
+            with self.subTest(fault=fault):
+                item = self.make_refill()
+                amount = RefillView("amount", 3 if fault == "stock" else 2, None if fault == "missing" else 0)
+                with self.assertRaises((RewardsError, PendingChargeError)):
+                    self.run_dialog(item, [item._open.return_value, amount, Offer(1)], fault=fault)
+                self.assertEqual(item.session.task.click_relative.call_count, 1)
+                self.assertEqual(item.energy.stabilizers_used, 0)
+                self.assertFalse(self.use(self.make_refill(item.ledger)))
+                self.assertEqual(item.ledger.snapshot().blocked, fault != "ledger")
+
+    def test_unrecognized_or_repeated_page_never_replays_a_confirm(self):
+        amount, obtained = RefillView("amount", 2, 0), RefillView("obtained")
+        for extra, count in [([RefillView()], 1), ([amount], 2), ([amount, obtained], 3),
+                             ([obtained, amount], 2)]:
+            with self.subTest(pages=extra):
+                item = self.make_refill()
+                with self.assertRaises(RewardsError):
+                    self.run_dialog(item, [item._open.return_value, *extra])
+                self.assertEqual(item.session.task.click_relative.call_count, count)
+                self.assertTrue(item.ledger.snapshot().blocked)
+                self.assertFalse(self.use(self.make_refill(item.ledger)))
 
     def test_one_durable_dispatch_then_verify_inventory_and_stamina(self):
         item = self.make_refill()
@@ -698,7 +829,7 @@ class TestDailyStabilizer(TestCase):
             item.session.task.move_relative.side_effect = hover
             with self.assertRaises(RewardsError):
                 self.use(item, role="other" if reason == "role" else item.role,
-                         current={"paid": Offer(2), "changed": Offer(1, (796, 580))}.get(reason))
+                         current={"paid": Offer(2), "changed": Offer(1, (754, 508), (525, 508), 0)}.get(reason))
             item.session.task.click_relative.assert_not_called()
             self.assertFalse(item.ledger.snapshot().pending)
 
@@ -706,7 +837,7 @@ class TestDailyStabilizer(TestCase):
         for identity in (None, "2200000022"):
             item = self.make_refill()
             with patch("src.daily_stabilizer._role", return_value=identity), \
-                    patch("src.daily_stabilizer._offer", return_value=Offer(2, (796, 580))):
+                    patch("src.daily_stabilizer._offer", return_value=Offer(2, (754, 508), (525, 508), 0)):
                 with self.assertRaises(RewardsError):
                     item._dialog(item._last_frame)
             with self.assertRaises(RewardsError):
@@ -783,7 +914,7 @@ class TestDailyStabilizer(TestCase):
     def test_last_bottle_must_actually_read_zero(self):
         for count in (None, 0):
             item = self.make_refill()
-            item._open.return_value = Offer(1, (796, 580))
+            item._open.return_value = Offer(1, (754, 508), (525, 508), 0)
             if count is None:
                 with self.assertRaises(TrainingEnergyError):
                     self.use(item, receipt=StabilizerReceipt(count, 60))
@@ -1051,7 +1182,7 @@ class TestDailyStabilizer(TestCase):
                             replace()
                         return stopped()
 
-                    def receipt(_):
+                    def receipt(_, _guard):
                         if when == "receipt":
                             replace()
                         return StabilizerReceipt(1, 60)
