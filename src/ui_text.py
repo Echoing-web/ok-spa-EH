@@ -29,3 +29,21 @@ def uses_simplified_chinese_ui() -> bool:
 def tr(zh: str, en: str) -> str:
     """Pick Simplified Chinese or English for a short inline UI string."""
     return zh if uses_simplified_chinese_ui() else en
+
+
+def queue_save_warning(error) -> str | None:
+    """Use the same message for queue edits, profile imports and named profiles."""
+    from src.daily_queue import SAVE_FAILED, SAVE_REJECTED
+
+    if str(error) == SAVE_REJECTED:
+        return tr(
+            "队列设置未通过校验，原有任务的启用状态未变。请检查队列设置后重试。",
+            "Validation failed. Task selections are unchanged. Check the queue settings and try again.",
+        )
+    if str(error) == SAVE_FAILED:
+        return tr(
+            "队列未保存，原有任务的启用状态未变。请检查写入权限和磁盘空间后重试。",
+            "Queue not saved. Task selections are unchanged. "
+            "Check write permissions and free space, then try again.",
+        )
+    return None

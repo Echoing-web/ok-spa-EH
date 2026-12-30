@@ -26,6 +26,7 @@ from ok.ui.qt.kit import Button, ComboBox, Label, NumberBox
 from ok.ui.qt.kit.switch import Switch
 from src.daily_training_panel import DailyTrainingOptions, _tr
 from src.hover_help import HelpCue, merge_help
+from src.ui_text import queue_save_warning
 
 
 def _field(
@@ -1032,7 +1033,7 @@ class CompactTaskSettings(QWidget):
                 text = stream.read()
             self._task.apply_import(text)
         except Exception as exc:
-            QMessageBox.warning(self, _tr("导入失败", "Import failed"), str(exc))
+            QMessageBox.warning(self, _tr("导入失败", "Import failed"), queue_save_warning(exc) or str(exc))
             return
         self.update_config()
         self.value_changed.emit()
@@ -1089,7 +1090,7 @@ class CompactTaskSettings(QWidget):
         try:
             self._task.apply_named_profile(name)
         except Exception as exc:
-            QMessageBox.warning(self, _tr("应用失败", "Apply failed"), str(exc))
+            QMessageBox.warning(self, _tr("应用失败", "Apply failed"), queue_save_warning(exc) or str(exc))
             return
         self.update_config()
         self.value_changed.emit()

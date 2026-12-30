@@ -40,6 +40,7 @@ from src.queue_policy import (
 from src.task_icons import task_icon
 from src.ui_dialogs import confirm_dialog as _confirm_dialog
 from src.ui_polish import config_has_changes
+from src.ui_text import queue_save_warning
 
 
 _PLAN_KEYS = (*STEP_CONFIG_KEYS, ORDER_KEY)
@@ -1317,13 +1318,20 @@ class DailyTasksPage(CustomTab):
         self._drag_target_index = None
 
     def _update_error_label(self) -> None:
-        if self._queue_error:
+        if self._queue_error == daily_queue.INCOMPLETE_SAVE:
+            text = _tr(
+                "上次保存未完成，队列无法运行。请应用已保存的方案或选择「恢复默认」。",
+                "The last save was interrupted. This queue cannot run. Apply a saved profile or select Reset.",
+            )
+        elif self._queue_error:
             text = _tr(
                 "任务队列配置无效，未更改已保存设置：{reason}",
                 "The task queue configuration is invalid; saved settings were not changed: {reason}",
             ).format(reason=self._queue_error)
         else:
             text = self._save_error
+        if self._queue_error and self._save_error:
+            text += "\n" + self._save_error
         _sync_text(self.queue_error_label, text)
         _sync_visible(self.queue_error_label, bool(text))
         self.queue_error_label.setToolTip(text)
@@ -1335,7 +1343,7 @@ class DailyTasksPage(CustomTab):
         except (TypeError, ValueError, KeyError) as exc:
             error = str(exc)
         if error:
-            self._save_error = _tr(
+            self._save_error = queue_save_warning(error) or _tr(
                 "无法保存任务队列，配置未更改：{reason}",
                 "Could not save the task queue; the configuration was not changed: {reason}",
             ).format(reason=error)
@@ -2123,7 +2131,7 @@ class DailyTasksPage(CustomTab):
         try:
             profile_task.apply_daily_profile(name, daily_task=task)
         except Exception as exc:
-            self._save_error = str(exc)
+            self._save_error = queue_save_warning(exc) or str(exc)
             self._update_error_label()
             return
         self._save_error = ""
