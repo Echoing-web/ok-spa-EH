@@ -1430,6 +1430,15 @@ ZH_TW_TEXT: dict[tuple[str, str], str] = {
     ('队伍', 'Team'): '隊伍',
     ('队伍和动作卡片会显示在这里', 'Team and action cards appear here'): '隊伍和動作卡片會顯示在這裡',
     ('（按游戏里 1～4 的顺序）', '(Game slots 1-4)'): '（按遊戲裡 1～4 的順序）',
+    ('上次保存未完成，队列无法运行。请应用已保存的方案或选择「恢复默认」。', 'The last save was interrupted. This queue cannot run. Apply a saved profile or select Reset.'): '上次保存未完成，隊列無法運行。請應用已保存的方案或選擇「恢復默認」。',
+    ('开启任务消费和道具使用后，本次和每日上限都须大于 0。仅在日常精力目标未完成且不足单场 30 点时使用背包稳定剂。每日 04:00（UTC+8）重置。', 'Enable task spending and stamina items, then set both limits above zero. Only use owned bottles for an unfinished daily stamina objective below 30 stamina. Resets at 04:00 UTC+8.'): '開啟任務消費和道具使用後，本次和每日上限都須大於 0。僅在日常精力目標未完成且不足單場 30 點時使用揹包穩定劑。每日 04:00（UTC+8）重置。',
+    ('本次上限', 'Per run'): '本次上限',
+    ('每日上限', 'Per day'): '每日上限',
+    ('每日稳定剂上限', 'Daily stabilizer limit'): '每日穩定劑上限',
+    ('稳定剂补充精力', 'Use a stabilizer'): '穩定劑補充精力',
+    ('自动日常（历练）', 'Auto Daily (training)'): '自動日常（歷練）',
+    ('队列未保存，原有任务的启用状态未变。请检查写入权限和磁盘空间后重试。', 'Queue not saved. Task selections are unchanged. Check write permissions and free space, then try again.'): '隊列未保存，原有任務的啟用狀態未變。請檢查寫入權限和磁盤空間後重試。',
+    ('队列设置未通过校验，原有任务的启用状态未变。请检查队列设置后重试。', 'Validation failed. Task selections are unchanged. Check the queue settings and try again.'): '隊列設置未通過校驗，原有任務的啟用狀態未變。請檢查隊列設置後重試。',
 }
 
 # Display text for stored Simplified Chinese option values (training

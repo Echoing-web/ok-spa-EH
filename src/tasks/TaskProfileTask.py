@@ -180,6 +180,8 @@ class TaskProfileTask(ForegroundGuard, MyBaseTask):
                 saved = settings_snapshot.get(task_name, {})
                 if saved:
                     settings[step].update(deepcopy(saved))
+                if step == "daily":
+                    settings[step].update(queue_policy.daily_item_overrides(saved))
                 if step == "daily" and daily_snapshot is not None:
                     settings[step][daily_queue.QUEUE_KEY] = deepcopy(
                         daily_snapshot["rows"])
@@ -189,6 +191,10 @@ class TaskProfileTask(ForegroundGuard, MyBaseTask):
             # Resuming an interrupted plan is never a new spending authorization.
             allow_spending = False
         run_settings = deepcopy(settings)
+        # A scheduled profile has no daily item grant. Apply its zero cap
+        # only to this run's daily child, leaving other tasks unchanged.
+        if "daily" in run_settings and self.config.get("Daily Stabilizer Limit") == 0:
+            run_settings["daily"]["Daily Stabilizer Limit"] = 0
         if action in ("Start", "Resume") and not allow_spending:
             for step in steps:
                 task_name = TASKS[step]
@@ -229,6 +235,17 @@ class TaskProfileTask(ForegroundGuard, MyBaseTask):
                 @property
                 def enabled(self):
                     return parent.enabled and parent.executor.method is method
+
+                def _profile_allows_daily_items(self):
+                    # A saved profile cannot override a live revocation. Check
+                    # both sources again immediately before each confirmation.
+                    live = original.config
+                    return (allow_spending and parent.config.get(ALLOW_SPENDING_KEY) is True
+                            and live.get(ALLOW_SPENDING_KEY) is True
+                            and live.get("Read Only (No Claim)") is False
+                            and live.get("Allow Stamina Item Use") is True
+                            and all(type(live.get(k)) is int and live[k] >= self.config[k]
+                                    for k in ("Training Stabilizer Limit", "Daily Stabilizer Limit")))
 
             child = Step(self.executor, app_of(self))
             child.config = deepcopy(run_settings[step])
@@ -324,8 +341,16 @@ class TaskProfileTask(ForegroundGuard, MyBaseTask):
     def _apply_atomic(self, entries):
         """Apply several config updates, rolling every write back on failure."""
         plans = []
+        pending_queue = None
         for config, values in entries:
             values = deepcopy(dict(values))
+            # A profile carries one daily queue. Commit it last so rollback
+            # cannot publish unconfirmed rows under an already saved version.
+            if (daily_queue.QUEUE_KEY in values
+                    and values.get(daily_queue.QUEUE_VERSION_KEY) == daily_queue.QUEUE_VERSION
+                    and daily_queue.has_queue_storage(config)):
+                pending_queue = config, values.pop(daily_queue.QUEUE_KEY)
+                del values[daily_queue.QUEUE_VERSION_KEY]
             previous = {
                 key: (key in config, config.get(key))
                 for key in values
@@ -341,6 +366,10 @@ class TaskProfileTask(ForegroundGuard, MyBaseTask):
                 raise ProfileError(
                     "These settings were refused by the task: " + ", ".join(stuck) + "."
                 )
+            if pending_queue is not None:
+                error = daily_queue.save_rows(*pending_queue)
+                if error:
+                    raise ProfileError(error)
         except Exception as exc:
             for config, _, previous in reversed(plans):
                 for key, (existed, old) in previous.items():
@@ -490,6 +519,7 @@ class TaskProfileTask(ForegroundGuard, MyBaseTask):
                     safe_spending_overrides(task_name, defaults.get(task_name, {}))
                 )
             if task_name == "AutoDailyTask":
+                updates.update(queue_policy.daily_item_overrides(updates))
                 updates.update({
                     ALLOW_SPENDING_KEY: False,
                     "Skip Coffee Reward on Handoff": False,

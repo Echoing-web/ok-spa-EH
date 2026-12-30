@@ -60,6 +60,9 @@ SAFE_SPENDING_DEFAULTS: dict[str, dict[str, Any]] = {
         "Final Reward": "Decline (Free)",
     },
     "AutoDailyTask": {
+        "Allow Stamina Item Use": False,
+        "Training Stabilizer Limit": 0,
+        "Daily Stabilizer Limit": 0,
         ALLOW_SPENDING_KEY: False,
         SKIP_COFFEE_REWARD_KEY: False,
         SKIP_RED_VINE_LOSS_KEY: False,
@@ -183,6 +186,13 @@ def row_spending_plan(row: Mapping[str, Any], config: Mapping[str, Any] | None) 
     if row.get("kind") == "builtin":
         return builtin_spending_plan(str(row.get("target", "")), config)
     return task_spending_plan(str(row.get("target", "")), config)
+
+
+def daily_item_overrides(saved: Mapping[str, Any]) -> dict[str, int]:
+    """A partial or older snapshot cannot borrow a bottle allowance from the live task."""
+    required = (ALLOW_SPENDING_KEY, "Read Only (No Claim)", "Allow Stamina Item Use",
+                "Training Stabilizer Limit", "Daily Stabilizer Limit")
+    return {} if all(key in saved for key in required) else {"Daily Stabilizer Limit": 0}
 
 
 def safe_spending_overrides(task_name: str, defaults: Mapping[str, Any]) -> dict[str, Any]:

@@ -26,6 +26,7 @@ _KIND_LABELS = {
     "partner_gift": ("同谋赠礼", "Partner gift"),
     "gift_purchase": ("礼物补买", "Gift restock"),
     "training": ("历练领奖", "Training claim"),
+    "training_stabilizer": ("稳定剂补充精力", "Use a stabilizer"),
     "activity_reward": ("活动领奖", "Activity claim"),
     "coffee": ("咖啡领取", "Coffee claim"),
     "red_vine": ("红藤领奖", "Red vine claim"),
@@ -44,6 +45,7 @@ _KIND_LABELS = {
 }
 _TASK_LABELS = {
     "training": ("自动日常（历练步骤）、自动历练", "Auto Daily (training step), Auto Training"),
+    "training_stabilizer": ("自动日常（历练）", "Auto Daily (training)"),
     "daily_roam": ("自动日常（城中漫游）", "Auto Daily (roam activity)"),
     "daily_pass": ("自动日常（侦探行令）", "Auto Daily (battle pass)"),
     "daily_plan": ("自动日常（阶段计划）", "Auto Daily (stage plan)"),
@@ -105,6 +107,10 @@ def charge_summary(record: dict) -> str:
     """One-line human summary of the planned charge (no secrets involved)."""
     detail = _detail_dict(record)
     parts: list[str] = []
+    if record.get("kind") == "training_stabilizer":
+        count, before = detail.get("bottles", "—"), detail.get("energy", "—")
+        parts.append(_pick(f"稳定剂 × 1，使用前 {count} 瓶，精力 {before}/240",
+                           f"1 stabilizer, before use: {count} bottles, {before}/240 stamina"))
     if record.get("kind") in {"partner_gift", "gift_purchase"}:
         parts.append(f"{detail.get('partner', '—')} · {detail.get('item', '—')} × 1")
         if detail.get("price"):

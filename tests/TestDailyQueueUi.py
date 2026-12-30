@@ -443,6 +443,23 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert page._rows == original_rows
                 assert list(page._row_widgets) == [row['key'] for row in original_rows]
 
+                for language, write_hint, validation_hint, unchanged in (
+                    (Language.CHINESE_SIMPLIFIED, '写入权限', '检查队列设置', '启用状态未变'),
+                    (Language.ENGLISH, 'write permissions', 'Check the queue settings', 'Task selections are unchanged'),
+                ):
+                    cfg.language = language
+                    for error, hint in ((daily_queue.SAVE_FAILED, write_hint),
+                                        (daily_queue.SAVE_REJECTED, validation_hint)):
+                        with patch.object(daily_queue, 'save_rows', return_value=error), \
+                                patch.object(page_module, 'start_task') as start:
+                            page._row_widgets['builtin:estate'].remove_button.click()
+                            app.processEvents()
+                        assert hint in page.queue_error_label.text()
+                        assert unchanged in page.queue_error_label.text()
+                        assert page._rows == original_rows
+                        start.assert_not_called()
+                cfg.language = Language.CHINESE_SIMPLIFIED
+
                 # A later successful save clears the stale error and persists through Config.
                 page._row_widgets['builtin:gifts'].remove_button.click()
                 app.processEvents()
@@ -450,6 +467,17 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert all(row['key'] != 'builtin:gifts'
                            for row in task.config[daily_queue.QUEUE_KEY])
                 assert task.config[daily_queue.QUEUE_VERSION_KEY] == daily_queue.QUEUE_VERSION
+
+                # A failed recovery keeps both the invalid state and the reason visible.
+                task.config[daily_queue.QUEUE_VERSION_KEY] = 0
+                page._refresh()
+                assert '无法运行' in page.queue_error_label.text()
+                with patch.object(daily_queue, 'save_rows', return_value=daily_queue.SAVE_FAILED):
+                    assert not page._reset_queue_to_defaults()
+                assert '无法运行' in page.queue_error_label.text()
+                assert '写入权限' in page.queue_error_label.text()
+                assert not page.run_button.isEnabled()
+                task.config[daily_queue.QUEUE_VERSION_KEY] = daily_queue.QUEUE_VERSION
 
                 # Unknown/invalid saved data is reported, blocks running, and is never rewritten by the page.
                 task.config[daily_queue.QUEUE_KEY] = 'not a queue'
@@ -680,6 +708,31 @@ class TestDailyQueueUi(unittest.TestCase):
                 page._refresh()
                 app.processEvents()
                 assert page.add_open_button.isEnabled()
+            finally:
+                page.dispose()
+        ''')
+
+    def test_stabilizer_choice_is_daily_only_and_disabled_in_training_queue(self):
+        self._run_body(r'''
+            from src import training_options as options
+            from src.daily_training_panel import DailyTrainingOptions
+            task, executor = make_task()
+            task.config.update({options.TRAINING_DUNGEON_CATEGORY: "日常筹备", "日常筹备": "实战锻炼",
+                                "Read Only (No Claim)": False})
+            page = open_page(executor)
+            try:
+                page._on_row_picked("builtin:training")
+                app.processEvents()
+                panel = page.training_panel
+                combo = panel.stabilizers
+                assert combo.isVisible() and combo.isEnabled() and combo.currentData() == 0
+                combo.setCurrentIndex(3)
+                app.processEvents()
+                assert task.config[options.DAILY_STABILIZER_LIMIT] == 3
+                panel.queue_checkbox.click()
+                app.processEvents()
+                assert not combo.isEnabled()
+                assert not hasattr(DailyTrainingOptions(task.config), "stabilizers")
             finally:
                 page.dispose()
         ''')

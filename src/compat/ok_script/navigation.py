@@ -96,15 +96,28 @@ def _same_owner(held_owner, claimant):
     return _owner_of(held_owner) is _owner_of(claimant)
 
 
-def press_navigation_key(task, key, message):
+def press_navigation_key(task, key, message, *, after_activation=None, before_press=None):
     """切回真实前台后按住 ``key``，直到 ``release_navigation_key`` 释放。"""
+    if before_press is not None:
+        window = getattr(task, "hwnd", None)
+        handle = getattr(window, "hwnd", None)
     ensure_navigation_foreground(task, message)
+    if after_activation is not None:
+        # The task guard may wait for a resume. Never block release under the lock.
+        after_activation()
     normalized = _normalize(key)
     pressed = False
     with _held_lock:
         if normalized in _held_keys:
             return
-        _controller().press(key)
+        controller = _controller()
+        if before_press is not None:
+            # A background session's task guard does not require OS foreground.
+            if (task.hwnd is not window or not handle or window.hwnd != handle
+                    or not window.is_foreground()):
+                raise RuntimeError(message)
+            before_press()  # Non-blocking deadline check only.
+        controller.press(key)
         _held_keys.add(normalized)
         _held_owners[normalized] = _owner_of(task)
         pressed = True
@@ -137,9 +150,9 @@ def release_navigation_key(key, owner=None):
         return True
 
 
-def hold_navigation_key(task, key, seconds, message, after_sleep=0.0):
+def hold_navigation_key(task, key, seconds, message, after_sleep=0.0, *, after_activation=None, before_press=None):
     """切回真实前台后真实按住 ``key`` 约 ``seconds`` 秒并释放。"""
-    press_navigation_key(task, key, message)
+    press_navigation_key(task, key, message, after_activation=after_activation, before_press=before_press)
     try:
         time.sleep(max(0.0, float(seconds)))
     finally:

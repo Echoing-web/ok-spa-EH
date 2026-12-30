@@ -632,7 +632,7 @@ class PatrolRoutesPage(CustomTab):
                 "Start Note": note,
             })
         except (TypeError, ValueError) as exc:
-            self._set_status(_tr(f"无法保存录制设置：{exc}", f"Could not save recording settings: {exc}", f"無法保存錄制設置：{exc}"))
+            self._set_status(_tr(f"无法保存录制设置：{exc}", f"Could not save recording settings: {exc}", f"無法保存錄製設置：{exc}"))
             return False
         try:
             start_task(task, self)

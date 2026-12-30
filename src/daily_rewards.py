@@ -43,7 +43,7 @@ from src.daily_rewards_reader import (HEIGHT, PASS, WIDTH, RewardsReader,
                                       gray, normalize_frame)
 from src.estate import HOME
 from src.input_timing import KEY_HOLD_SECONDS
-from src.runtime_clock import active_monotonic, wait_while_paused
+from src.runtime_clock import active_monotonic, timing_paused, wait_while_paused
 from src.task_control import is_task_cancel, task_is_disabled
 from src.frame_geometry import geometry_of, map_reference_point
 from src.pending_charges import PendingChargeError, default_ledger
@@ -115,6 +115,7 @@ class TaskRewardsSession:
     def __init__(self, task):
         self.task = task
         self._frame_geometry = None
+        self.foreground_waits = 0
 
     def set_frame_geometry(self, geometry):
         self._frame_geometry = geometry
@@ -163,8 +164,10 @@ class TaskRewardsSession:
     def foreground(self):
         # A focus pause is temporary.  Do not turn it into a terminal claim
         # error: wait until the controller resumes (or the task is stopped).
-        if not wait_while_paused(self.task):
-            return False
+        if timing_paused(self.task):
+            self.foreground_waits += 1
+            if not wait_while_paused(self.task):
+                return False
         return bool(self.task._is_foreground())
 
     def input_ready(self, *, owned_controls=()):

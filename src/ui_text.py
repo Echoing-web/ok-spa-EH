@@ -62,10 +62,9 @@ def uses_traditional_chinese_ui() -> bool:
 
 def ui_language() -> str:
     """Return ``zh_CN``, ``zh_TW`` or ``en`` for the configured UI language."""
-    locale = _configured_locale()
-    if uses_simplified_chinese(locale):
+    if uses_simplified_chinese_ui():
         return "zh_CN"
-    if uses_traditional_chinese(locale):
+    if uses_traditional_chinese_ui():
         return "zh_TW"
     return "en"
 
@@ -110,3 +109,21 @@ def tr(zh: str, en: str, zh_tw: str | None = None) -> str:
     if language == "zh_TW":
         return zh_tw if zh_tw is not None else traditional_chinese_text(zh, en)
     return en
+
+
+def queue_save_warning(error) -> str | None:
+    """Use the same message for queue edits, profile imports and named profiles."""
+    from src.daily_queue import SAVE_FAILED, SAVE_REJECTED
+
+    if str(error) == SAVE_REJECTED:
+        return tr(
+            "队列设置未通过校验，原有任务的启用状态未变。请检查队列设置后重试。",
+            "Validation failed. Task selections are unchanged. Check the queue settings and try again.",
+        )
+    if str(error) == SAVE_FAILED:
+        return tr(
+            "队列未保存，原有任务的启用状态未变。请检查写入权限和磁盘空间后重试。",
+            "Queue not saved. Task selections are unchanged. "
+            "Check write permissions and free space, then try again.",
+        )
+    return None

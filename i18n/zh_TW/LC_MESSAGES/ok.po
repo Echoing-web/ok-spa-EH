@@ -5440,3 +5440,15 @@ msgstr "這裡還沒有作品。"
 
 msgid "配对码 {code} · 请在浏览器中登录 GitHub 并核对相同配对码，5 分钟内有效。"
 msgstr "配對碼 {code} · 請在瀏覽器中登錄 GitHub 並核對相同配對碼，5 分鐘內有效。"
+
+msgid "Daily Stabilizer Limit"
+msgstr "每日穩定劑上限"
+
+msgid "Daily Stabilizer Limit must be an integer from 0 to 3."
+msgstr "每日穩定劑上限必須是 0 到 3 的整數。"
+
+msgid ""
+"Daily Training only. Use at most this many inventory stabilizers per day "
+"when a single run is unaffordable and the stamina objective is incomplete. 0"
+" disables use. Never buys stamina."
+msgstr "僅限日常歷練。精力不夠單次且精力消耗任務未完成時，每天最多使用指定數量的揹包穩定劑。0 表示關閉。不會購買精力。"

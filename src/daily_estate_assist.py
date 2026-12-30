@@ -13,16 +13,23 @@ an injected stub reader so no live game/OCR/input is required.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import re
+from threading import Event
 
 import cv2
 import numpy as np
 
 from src import keybindings
+from src.blocking_dialogs import MODE_SWITCH, detect_blocking_dialog
 from src.daily_extras_reader import button_state, words_1920
-from src.daily_rewards import DailyRewardsRunner, RewardsError
-from src.daily_rewards_reader import RewardsReader, gray
+from src.daily_rewards import DailyRewardsRunner, RewardsError, TaskRewardsSession
+from src.daily_rewards_reader import HEIGHT, WIDTH, RewardsReader, gray
+from src.frame_geometry import geometry_of
+from src.held_inputs import register_pause_listener
+from src.pending_charges import PendingChargeError
+from src.runtime_clock import timing_paused
 
 
 OVERVIEW, PICK, REPORT = "overview", "pick", "report"
@@ -77,7 +84,8 @@ def alike(one, other):
     if one is None or other is None:
         return False
     if isinstance(one, np.ndarray) and isinstance(other, np.ndarray):
-        if one.size == 0 or other.size == 0 or other.ndim < 2 or one.shape[:2] == (0, 0):
+        if (not one.size or not other.size or one.ndim < 2 or other.ndim < 2
+                or one.shape[2:] != other.shape[2:]):
             return False
         if min(one.shape[:2] + other.shape[:2]) < 12:
             return False
@@ -85,6 +93,13 @@ def alike(one, other):
             return False
         inner = other[4:-4, 4:-4]
         if inner.size == 0 or inner.shape[0] > one.shape[0] or inner.shape[1] > one.shape[1]:
+            return False
+        # A border or different channel values can inflate std() even though
+        # the cropped template is constant, giving every position a perfect score.
+        if not np.any(inner != inner[0, 0]):
+            return False
+        if (inner.ndim == 3 and inner.shape[2] == 4
+                and not (inner[..., 3].any() and one[..., 3].any())):
             return False
         result = cv2.matchTemplate(one, inner, cv2.TM_CCOEFF_NORMED)
         np.nan_to_num(result, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
@@ -136,6 +151,17 @@ class AssistOverview:
 class AssistReport:
     rows: tuple[AssistDone, ...]
     again_point: tuple[int, int] | None = None
+
+
+def _same_report(expected, current):
+    # AssistDone excludes image crops from dataclass equality. Compare them
+    # explicitly and reject ambiguous names before resending the teams.
+    if (current is None or current.again_point != expected.again_point
+            or len(current.rows) != len(expected.rows)
+            or len({row.name for row in expected.rows}) != len(expected.rows)):
+        return False
+    return all(a.name == b.name and alike(a.reward, b.reward) and same_team(a.faces, b.faces)
+               for a, b in zip(current.rows, expected.rows))
 
 
 @dataclass(frozen=True)
@@ -323,8 +349,44 @@ class EstateAssistReader(RewardsReader):
         return tuple(bonus + plain)
 
     def running(self, view, done):
-        return any(row.state == RUNNING and alike(row.reward, done.reward)
-                   and same_team(row.faces, done.faces) for row in view.rows)
+        matches = [row for row in view.rows if row.name == done.name]
+        return (len(matches) == 1 and matches[0].state == RUNNING
+                and alike(matches[0].reward, done.reward)
+                and same_team(matches[0].faces, done.faces))
+
+
+class _AssistSession(TaskRewardsSession):
+    """Use the shared move/hover/press sequence with a post-hover target check."""
+
+    check_target = None
+    authorize_press = None
+
+    def _recheck_click(self):
+        if self.authorize_press is None:
+            self._validate_target()
+        else:
+            self.authorize_press(self._validate_target)
+
+    def _validate_target(self):
+        if self.check_target is None:
+            raise RewardsError("Missing estate assistance target.", code="assist_changed")
+        interrupted = Event()
+        unregister = register_pause_listener(self.task, interrupted.set)
+        try:
+            # The foreground guard itself can wait for resume. Refresh the same
+            # target once, without moving the cursor or attempting a second press.
+            for _ in range(2):
+                super()._recheck_click()
+                interrupted.clear()
+                self.check_target()
+                paused = timing_paused(self.task)
+                super()._recheck_click()
+                if not (paused or interrupted.is_set() or timing_paused(self.task)):
+                    return
+        finally:
+            unregister()
+        raise RewardsError("Estate assistance interrupted again; stopped without pressing.",
+                           code="assist_changed")
 
 
 class DailyEstateAssistRunner(DailyRewardsRunner):
@@ -338,6 +400,8 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
     def __init__(self, session, reader=None, stability_timeout=12.0, poll=.35,
                  sections=None, report_unselected=False, clock=None, ledger=None,
                  navigation_timeout=45.0):
+        if type(session) is TaskRewardsSession:
+            session = _AssistSession(session.task)
         super().__init__(
             session, reader=reader if reader is not None else
             EstateAssistReader(task=getattr(session, "task", None)),
@@ -350,6 +414,38 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
         self.dispatch_result = ""
         self._again_done = False
         self._dispatch_names = []
+        self._exit_attempts = set()
+        self._input_failed = False
+
+    @contextmanager
+    def _target(self, page, matches=None, *, dialog=None):
+        """Scope one predicate to one click. On failure even cleanup must not send input."""
+        before = geometry_of(self._last_frame)
+
+        def verify():
+            image = self._capture()
+            prompt = detect_blocking_dialog(getattr(self.session, "task", None), image)
+            if (geometry_of(image) != before or prompt != dialog
+                    or (page is not None and self._page(image) != page)
+                    or (matches is not None and not matches(image))):
+                raise RewardsError(
+                    "Estate assistance target changed during hover; stopped without pressing.",
+                    code="assist_changed")
+
+        live = isinstance(self.session, _AssistSession)
+        try:
+            if live:
+                self.session.check_target = verify
+            else:
+                # Synchronous test sessions have no hover phase.
+                verify()
+            yield
+        except Exception:
+            self._input_failed = True
+            raise
+        finally:
+            if live:
+                self.session.check_target = None
 
     # ---- frame helpers ----------------------------------------------
     def _page(self, image):
@@ -368,17 +464,19 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             return None
         return value
 
-    def _wait_report(self, timeout=None):
+    def _wait_report(self, timeout=None, *, expected=None):
         deadline = self._clock() + (self.timeout if timeout is None else timeout)
         previous = None
         while self._clock() < deadline:
             self._check()
             image = self._capture()
-            if self.reader.scene(image) == "got":
-                self._dismiss_got()
+            if expected is None and self.reader.scene(image) == "got":
+                self._leave_once("got", image)
                 previous = None
                 continue
             value = self._report_value(image)
+            if expected is not None and not _same_report(expected, value):
+                return None
             if value is not None and value.rows:
                 key = (tuple(row.name for row in value.rows),
                        len(value.rows), value.again_point is not None)
@@ -397,7 +495,7 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             self._check()
             image = self._capture()
             if self.reader.scene(image) == "got":
-                self._dismiss_got()
+                self._leave_once("got", image)
                 previous = None
                 continue
             value = self.reader.overview(image)
@@ -420,7 +518,7 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             self._check()
             image = self._capture()
             if self.reader.scene(image) == "got":
-                self._dismiss_got()
+                self._leave_once("got", image)
                 previous = None
                 continue
             value = self.reader.pick(image)
@@ -446,7 +544,7 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             self._check()
             image = self._capture()
             if self.reader.scene(image) == "got":
-                self._dismiss_got()
+                self._leave_once("got", image)
                 previous = None
                 continue
             if self._page(image) == expected:
@@ -459,73 +557,74 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
         return None
 
     # ---- navigation -------------------------------------------------
+    def _leave_once(self, page, image):
+        # Both section recovery and final cleanup can visit the same frame.
+        if page in self._exit_attempts:
+            self._wait(self.poll)
+            return
+        self._exit_attempts.add(page)
+        if page == REPORT:
+            point = self.reader.report_close_point(image)
+            with self._target(REPORT, lambda frame: self.reader.report_close_point(frame) == point):
+                self._click(*point)
+        elif page == "got":
+            with self._target("got"):
+                self._dismiss_got()
+            return
+        else:
+            self._press(keybindings.key_for("back"))
+        self._wait(.6)
+
+    def _cancel_mode_switch(self, image):
+        # Do not use the generic dialog helper: it can claim an unrelated login reward.
+        if MODE_SWITCH in self._exit_attempts:
+            return False
+        prompt = detect_blocking_dialog(getattr(self.session, "task", None), image)
+        if prompt is None or prompt.kind != MODE_SWITCH:
+            return False
+        self._exit_attempts.add(MODE_SWITCH)
+        with self._target(None, dialog=prompt):
+            self._click(prompt.x * WIDTH, prompt.y * HEIGHT)
+        self._wait(.45)
+        return True
+
     def _open_estate(self):
         deadline = self._clock() + self.navigation_timeout
-        back_actions = 0
         clicked = set()
         while self._clock() < deadline:
             self._check()
             image = self._capture()
             if self.reader.scene(image) == "got":
-                self._dismiss_got()
+                self._leave_once("got", image)
                 continue
             page = self._page(image)
             if page == "estate":
                 return
-            if page == REPORT:
-                point = self.reader.report_close_point(image)
-                self._click(*point)
-                self._wait(.6)
+            if page in (REPORT, OVERVIEW, PICK, "world"):
+                self._leave_once(page, image)
                 continue
-            if page in (OVERVIEW, PICK, "world", "menu", "city"):
-                if page == "menu":
-                    if "menu_entry" in clicked:
-                        self._wait(self.poll)
-                        continue
-                    point = self.reader.entry_button(image, "menu", "城中动向")
-                    if point is None:
+            if page in ("menu", "city"):
+                if page in clicked:
+                    self._wait(self.poll)
+                    continue
+                label = "城中动向" if page == "menu" else "地产"
+                point = self.reader.entry_button(image, page, label)
+                if point is None:
+                    if page == "menu":
                         raise RewardsError(
                             "The 主菜单 opened but the 城中动向 entry was not unambiguous; stopped.",
                             code="assist_menu")
+                    self._wait(self.poll)  # The city sub-panel may still be loading.
+                    continue
+                with self._target(page, lambda frame: self.reader.entry_button(
+                        frame, page, label) == point):
                     self._click(*point)
-                    clicked.add("menu_entry")
-                    self._wait(.6)
-                    continue
-                if page == "city":
-                    if "city_entry" in clicked:
-                        self._wait(self.poll)
-                        continue
-                    point = self.reader.entry_button(image, "city", "地产")
-                    if point is None:
-                        # Loading sub-panel: wait briefly once rather than pressing back blindly.
-                        self._wait(self.poll)
-                        continue
-                    self._click(*point)
-                    clicked.add("city_entry")
-                    self._wait(.6)
-                    continue
-                if page == "world" and back_actions == 0 and "world_back" not in clicked:
-                    self._press(keybindings.key_for("back"))
-                    clicked.add("world_back")
-                    back_actions += 1
-                    self._wait(.65)
-                    continue
-                if page in (OVERVIEW, PICK, "menu") and back_actions < 8:
-                    self._press(keybindings.key_for("back"))
-                    back_actions += 1
-                    self._wait(.6)
-                    continue
-                if page == "world":
-                    self._wait(self.poll)
-                    continue
-            if self._dismiss_blocking_dialog(image) is not None:
+                clicked.add(page)
+                self._wait(.6)
                 continue
-            # Unknown page: one recovery back, then observe; never spam Esc.
-            if back_actions < 3:
-                self._press(keybindings.key_for("back"))
-                back_actions += 1
-                self._wait(.65)
+            if self._cancel_mode_switch(image):
                 continue
+            # Observe unknown/loading pages without a blind Back action.
             self._wait(self.poll)
         raise RewardsError(
             "Could not open 城市地产 for estate assistance; stopped without claiming.",
@@ -549,7 +648,7 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
                 raise RewardsError(
                     f"Expected 城市地产 before opening 协助总览, found {page}; stopped.",
                     code="assist_overview")
-            state, _ = self.reader.entrance(image)
+            state, count = self.reader.entrance(image)
             if state == CLAIMABLE:
                 return None, None
             if state not in (FREE, FULL):
@@ -557,14 +656,16 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
                     "The estate assistance badge was not confirmed; stopped without clicking.",
                     code="assist_badge")
             point = self.reader.icon_point(image)
-            self._click(*point)
+            with self._target("estate", lambda frame: self.reader.entrance(frame) == (state, count)
+                              and self.reader.icon_point(frame) == point):
+                self._click(*point)
             self._wait(.6)
             deadline = self._clock() + max(self.timeout, 8.0)
             while self._clock() < deadline:
                 self._check()
                 image = self._capture()
                 if self.reader.scene(image) == "got":
-                    self._dismiss_got()
+                    self._leave_once("got", image)
                     continue
                 page = self._page(image)
                 if page == OVERVIEW:
@@ -587,9 +688,12 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
 
     # ---- flow -------------------------------------------------------
     def _assist(self):
+        self._input_failed = False
+        self._exit_attempts.clear()
         self._check_pending("assist")
         self._note("Estate assistance · 地产协助")
         self._open_estate()
+        self._exit_attempts.clear()  # A new report may appear after the claim.
         state, count = self._read_entrance()
         self.report.sections.setdefault("assist", "nothing_ready")
         if state == CLAIMABLE:
@@ -636,7 +740,7 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             self._check()
             image = self._capture()
             if self.reader.scene(image) == "got":
-                self._dismiss_got()
+                self._leave_once("got", image)
                 previous = None
                 continue
             if self._page(image) != "estate":
@@ -656,6 +760,53 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             "The estate assistance hint/badge was not confirmed twice; stopped without input.",
             code="assist_state")
 
+    def _commit_assist(self, label, point):
+        # A new, guarded action can produce a new reward overlay.
+        self._exit_attempts.discard("got")
+        if not isinstance(self.session, _AssistSession):
+            # Synchronous sessions have already verified the target in _target.
+            return self._claim("assist", label, *point)
+
+        self._check()
+        kind = self._check_pending("assist")
+        try:
+            record = self.ledger.begin(
+                kind, task="AutoDailyTask", group=kind,
+                detail={"section": "assist", "label": label, "point": list(point)},
+                expected={"evidence": self.CLAIM_EVIDENCE["assist"]})
+        except (PendingChargeError, OSError) as exc:
+            self._check_pending("assist")
+            raise RewardsError(
+                f"无法保存待核记录（{type(exc).__name__}）；未点击。", code="pending_store") from exc
+
+        record_id = record["id"]
+        self._active_claim = {"section": "assist", "label": label, "record_id": record_id}
+
+        def authorize(validate):
+            # Only this callback runs between hover and press. A click error or
+            # missing receipt outside it must never withdraw a dispatched record.
+            try:
+                validate()
+            except RewardsError:
+                self._discard_prepared(record_id)
+                raise
+            try:
+                marked = self.ledger.mark_dispatched(record_id)
+            except (PendingChargeError, OSError) as exc:
+                raise RewardsError(self._discard_prepared(record_id), code="pending_store") from exc
+            if not marked:
+                self._active_claim = None
+                raise RewardsError(
+                    f"待核记录 {record_id} 在发送前已不在待核列表；未点击。", code="pending_store")
+            # A slow ledger write can outlive the frame. Keep the mark if this last check fails.
+            validate()
+
+        self.session.authorize_press = authorize
+        try:
+            self.session.click(*point)
+        finally:
+            self.session.authorize_press = None
+
     def _claim_and_again(self):
         image = self._capture()
         state, _ = self.reader.entrance(image)
@@ -663,7 +814,9 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             raise RewardsError("The 协助完成 hint changed before claiming; stopped.",
                                code="assist_state")
         point = self.reader.icon_point(image)
-        self._claim("assist", "领取协助奖励", *point)
+        with self._target("estate", lambda frame: self.reader.entrance(frame)[0] == CLAIMABLE
+                          and self.reader.icon_point(frame) == point):
+            self._commit_assist("领取协助奖励", point)
         report = self._wait_report(timeout=max(self.timeout, 12.0))
         if report is None:
             raise RewardsError(
@@ -684,15 +837,23 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
                 "The 协助报告 did not show one exact 一键协助 button; stopped without clicking.",
                 code="assist_again")
         self._check()
-        fresh = self._wait_report(timeout=max(self.timeout, 6.0))
-        if fresh is None or fresh.again_point is None:
+        fresh = self._wait_report(timeout=max(self.timeout, 6.0), expected=report)
+        if fresh is None:
+            self._input_failed = True
             raise RewardsError("The 协助报告 changed before 一键协助; stopped.",
                                code="assist_again")
-        if fresh.rows and tuple(r.name for r in fresh.rows) != tuple(r.name for r in report.rows):
-            report = fresh
-            self.claim_result = "已领取" + "、".join(row.name for row in report.rows)
-        self._claim("assist", "一键协助", *fresh.again_point)
-        view = self._verify_again(report)
+
+        def same_report(frame):
+            nonlocal fresh
+            now = self.reader.report(frame)
+            if not _same_report(report, now):
+                return False
+            fresh = now
+            return True
+
+        with self._target(REPORT, same_report):
+            self._commit_assist("一键协助", fresh.again_point)
+        view = self._verify_again(fresh)
         self._again_done = True
         self.claim_result += "，原来的人接着去了"
         return view
@@ -703,12 +864,11 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             self._check()
             image = self._capture()
             if self.reader.scene(image) == "got":
-                self._dismiss_got()
+                self._leave_once("got", image)
                 continue
             page = self._page(image)
             if page == "world":
-                self._ensure_home()
-                return None
+                break  # The HUD alone cannot prove the original team is running.
             if page == "estate":
                 state, _ = self.reader.entrance(image)
                 if state == CLAIMABLE:
@@ -762,8 +922,16 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
 
     def _send(self, row, before):
         point = row.point
-        self._check()
-        self._click(*point)
+
+        def same_slot(frame):
+            now = self.reader.overview(frame)
+            if now is None or now.count != before.count:
+                return False
+            hits = [item for item in now.rows if item.point == point]
+            return len(hits) == 1 and hits[0] == row and alike(hits[0].reward, row.reward)
+
+        with self._target(OVERVIEW, same_slot):
+            self._click(*point)
         team = self._wait_pick(timeout=max(self.timeout, 10.0), expected_reward=row.reward)
         if team is None:
             raise RewardsError(
@@ -790,15 +958,26 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
         # Re-read once right before dispatch; state must still match.
         image = self._capture()
         again = self.reader.pick(image)
-        if (again is None or again.filled != team.filled or not again.ready
-                or not again.free_of_charge or again.start_point is None
-                or not same_team(again.faces, team.faces)):
+
+        def same_start(current):
+            return (current is not None and current.filled == team.filled and current.ready
+                    and current.free_of_charge and current.price_clear and current.start_label_ok
+                    and current.start_point == team.start_point and alike(current.reward, row.reward)
+                    and same_team(current.faces, team.faces))
+
+        if not same_start(again):
             raise RewardsError(
                 f"「{row.name}」的选人页在点击前发生变化；未派出。",
                 code="assist_changed")
-        team = again
-        self._claim("assist", f"开始协助 {row.name}", *team.start_point)
-        view = self._verify_start(row, before, team)
+
+        def verify_start(frame):
+            nonlocal again
+            again = self.reader.pick(frame)
+            return same_start(again)
+
+        with self._target(PICK, verify_start):
+            self._commit_assist(f"开始协助 {row.name}", again.start_point)
+        view = self._verify_start(row, before, again)
         self._dispatch_names.append(row.name)
         self._note(f"地产协助 · 开始协助「{row.name}」→ 总览中两人计时")
         return view
@@ -826,8 +1005,15 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
                     code="assist_cards")
             tried.add(choice)
             before_filled = current.filled
-            faces_before = current.faces
-            self._click(*choice)
+
+            def same_card(frame):
+                now = self.reader.pick(frame)
+                return (now is not None and now.filled == before_filled and now.free_of_charge
+                        and now.price_clear and alike(now.reward, team.reward)
+                        and choice in self.reader.cards(frame))
+
+            with self._target(PICK, same_card):
+                self._click(*choice)
             wait_until = self._clock() + 2.5
             changed = False
             while self._clock() < wait_until:
@@ -866,7 +1052,7 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             self._check()
             image = self._capture()
             if self.reader.scene(image) == "got":
-                self._dismiss_got()
+                self._leave_once("got", image)
                 continue
             page = self._page(image)
             if page == OVERVIEW:
@@ -884,6 +1070,7 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
                             code="assist_start_receipt")
                     if view is not None:
                         return self._finish_start(view, row, before, team)
+                self._wait(self.poll)
                 continue
             if page == PICK:
                 self._wait(self.poll)
@@ -894,9 +1081,8 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             code="assist_start_receipt")
 
     def _finish_start(self, view, row, before, team):
-        now = next((item for item in view.rows if item.name == row.name), None)
-        if not (now is not None and now.state == RUNNING
-                and same_team(now.faces, team.faces)
+        expected = AssistDone(row.name, team.reward, team.faces)
+        if not (self.reader.running(view, expected)
                 and view.busy == before.busy + 1 and view.total == before.total):
             raise RewardsError(
                 f"协助总览未确认「{row.name}」的两人计时或次数未正好+1；待核记录保持待核，未重试。",
@@ -907,28 +1093,22 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
 
     # ---- return home ------------------------------------------------
     def _home(self):
+        if (self._input_failed or "assist" not in self.enabled_sections or self.session.stopped()
+                or self.report.sections.get("assist") in ("blocked", "stopped")
+                or self.ledger.snapshot().blocked_for(self._claim_kind("assist"))):
+            return False
         for _ in range(16):
             image = self._capture()
             if self._is_world(image):
                 return True
-            state = self.reader.scene(image)
-            if state == "got":
-                self._dismiss_got()
+            if self.reader.scene(image) == "got":
+                self._leave_once("got", image)
                 continue
             page = self._page(image)
-            if page == REPORT:
-                self._click(*self.reader.report_close_point(image))
-                self._wait(.55)
+            if page in (REPORT, OVERVIEW, PICK, "estate", "city", "menu"):
+                self._leave_once(page, image)
                 continue
-            if page in (OVERVIEW, PICK, "estate", "city", "menu"):
-                self._press(keybindings.key_for("back"))
-                self._wait(.55)
-                continue
-            if self._dismiss_blocking_dialog(image) is not None:
-                continue
-            if not page or page == "other":
-                self._press(keybindings.key_for("back"))
-                self._wait(.55)
+            if self._cancel_mode_switch(image):
                 continue
             self._wait(.25)
         return self._is_world(self._capture())

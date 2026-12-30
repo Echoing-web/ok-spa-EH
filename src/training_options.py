@@ -108,7 +108,11 @@ TRAINING_ENERGY_DEFAULTS = {
 # Shared by the standalone task and the built-in daily training step.  The
 # runner reads these keys, so the daily page exposes the same controls; the
 # training queue always disables stabilizer use.
+# The daily objective and the per-run budget have independent limits.
+DAILY_STABILIZER_LIMIT = "Daily Stabilizer Limit"
+DAILY_STABILIZER_MAX = 3
 TRAINING_DEFAULTS = {
+    DAILY_STABILIZER_LIMIT: 0,
     "Training Mode": TRAINING_MODE_UNTIL_EMPTY,
     "Training Runs": TRAINING_RUNS_DEFAULT,
     "Training Claim Multiplier": "Auto",

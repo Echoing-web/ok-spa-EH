@@ -13,7 +13,6 @@ readable balance.
 """
 from __future__ import annotations
 
-import math
 from typing import Optional, Tuple
 
 from . import street_ui, street_vision, turn_rate
@@ -28,10 +27,8 @@ from .model import (
     WORTH,
 )
 
-ROAM_LEG_SECONDS = (1.2, 1.5, 1.0, 1.4, 1.1)
-ROAM_WALK_SPEED = 4.2
-ROAM_CIRCLE_RADIUS = 1.5
-ROAM_TURN_DEGREES_PER_SECOND = math.degrees(ROAM_WALK_SPEED / ROAM_CIRCLE_RADIUS)
+ROAM_LEG_SECONDS = (1.2, 1.0, 1.1, 0.9)
+ROAM_PAUSE_SECONDS = 0.12
 APPROACH_ARRIVE_METRES = 5.0
 ROAM_ALARM_POLL_SECONDS = 0.08
 CATCH_STEP_SECONDS = 0.5
@@ -75,7 +72,6 @@ class StreetHuntFlow:
         self.task = task if task is not None else getattr(vision, "task", None)
         self._paused = getattr(session, "sleep", None)
         self._roam_leg = 0
-        self._roam_alarm = None
         self._turn_checked = False
         self.balance: Optional[int] = None
 
@@ -203,49 +199,46 @@ class StreetHuntFlow:
         return "none"
 
     def _roam_once(self, deadline):
-        """Walk one leg while steering in small steps and watching for RED.
+        """Walk one straight leg without turning the camera, watching for RED.
 
-        W stays held for the whole leg.  Every poll sends a right turn sized by
-        the time since the previous poll so the character walks a circle of
-        about ``ROAM_CIRCLE_RADIUS`` metres around the patrol point instead of
-        drifting out of the patrol area.  The minimap is checked while both the
-        key and camera input are active and RED stops the leg at once.
+        Legs alternate forward (``W``) and backward (``S``) with matching
+        lengths, so the character searches a short stretch around the patrol
+        point and never drifts away.  The camera stays still while the key is
+        held: continuous steering while walking used to spin both the view and
+        the character in a tight circle.  The minimap is checked during the
+        leg and RED stops it at once.
         """
         remaining = float(deadline) - self._now()
         if remaining <= 0:
             return None
-        leg = ROAM_LEG_SECONDS[self._roam_leg % len(ROAM_LEG_SECONDS)]
+        index = self._roam_leg // 2
+        leg = ROAM_LEG_SECONDS[index % len(ROAM_LEG_SECONDS)]
+        key = "w" if self._roam_leg % 2 == 0 else "s"
         last_check = None
-        last_steer = None
+        alarm = None
 
-        def watch_and_steer():
-            nonlocal last_check, last_steer
+        def watch():
+            nonlocal last_check, alarm
             now = self._now()
-            if last_check is None or now - last_check >= ROAM_ALARM_POLL_SECONDS:
-                last_check = now
-                self._guard()
-                frame = self.session.screen()
-                if self.vision.alarmed(frame):
-                    self._roam_alarm = frame
-                    return True
-                elapsed = ROAM_ALARM_POLL_SECONDS if last_steer is None else now - last_steer
-                last_steer = now
-                units = turn_rate.TURN.units(ROAM_TURN_DEGREES_PER_SECOND * max(elapsed, 0.0))
-                if units:
-                    # The shared camera wrapper accepts at most one full sweep.
-                    units = max(-1800, min(1800, int(units)))
-                    self.session.steer_turn(units, self._guard)
+            if last_check is not None and now - last_check < ROAM_ALARM_POLL_SECONDS:
+                return False
+            last_check = now
+            self._guard()
+            frame = self.session.screen()
+            if self.vision.alarmed(frame):
+                alarm = frame
+                return True
             return False
 
         self.session.activity_keys(
-            ("w",), min(leg, remaining), self._guard, while_held=watch_and_steer,
+            (key,), min(leg, remaining), self._guard, release_when=watch,
         )
-        if self._roam_alarm is not None:
-            frame, self._roam_alarm = self._roam_alarm, None
-            return frame
-        if self._now() >= deadline:
-            return None
         self._roam_leg += 1
+        if alarm is not None:
+            return alarm
+        remaining = float(deadline) - self._now()
+        if remaining > 0:
+            self._sleep(min(ROAM_PAUSE_SECONDS, remaining))
         return None
 
     def _approach_marker(self, deadline) -> bool:

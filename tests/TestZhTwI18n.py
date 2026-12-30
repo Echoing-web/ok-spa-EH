@@ -213,6 +213,16 @@ class TestZhTwInlineText(unittest.TestCase):
         ):
             return ui_text.tr(*args)
 
+    def test_tr_honors_the_simplified_ui_hook_in_an_english_locale(self):
+        with (
+            patch.object(ui_text, "_configured_locale", return_value=QLocale("en_US")),
+            patch.object(ui_text, "uses_simplified_chinese_ui", return_value=True),
+        ):
+            self.assertEqual(
+                ui_text.tr("抓屏正在等待新画面", "Waiting for a fresh capture frame"),
+                "抓屏正在等待新画面",
+            )
+
     def test_tr_three_states_and_fallback(self):
         pair = ("城市地产收益", "City Estate Income")
         self.assertIn(pair, ZH_TW_TEXT)

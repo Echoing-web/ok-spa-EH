@@ -227,6 +227,11 @@ class AutoDailyTask(AutoEstateTask):
                                          "single 60-stamina reward.",
             "Training Combat Timeout (s)": "Maximum seconds per fight before releasing the "
                                            "held mouse button and stopping (30–900).",
+            training_options.DAILY_STABILIZER_LIMIT: (
+                "Daily Training only. Use at most this many inventory stabilizers per day "
+                "when a single run is unaffordable and the stamina objective is incomplete. "
+                "0 disables use. Never buys stamina."
+            ),
             "Training Reserved Stamina": "Stamina kept aside for other activities (0–240, "
                                          "default 0). When above zero, Training never uses the "
                                          "result page's Retry button: after each verified "
@@ -292,7 +297,7 @@ class AutoDailyTask(AutoEstateTask):
                     "Training Mode", "Training Runs", "Training Claim Multiplier",
                     training_options.TRAINING_RESERVED_STAMINA,
                     "Training Combat Timeout (s)", *training_queue.QUEUE_KEYS,
-                    *training_options.TRAINING_ENERGY_DEFAULTS):
+                    training_options.DAILY_STABILIZER_LIMIT, *training_options.TRAINING_ENERGY_DEFAULTS):
             self.config_type.setdefault(key, {})["hidden"] = True
         self._last_estate_run = None
 
@@ -396,6 +401,10 @@ class AutoDailyTask(AutoEstateTask):
                     <= value
                     <= training_options.TRAINING_RUNS_MAX):
                 return "Training Runs must be an integer from 1 to 99."
+            return None
+        if key == training_options.DAILY_STABILIZER_LIMIT:
+            if type(value) is not int or not 0 <= value <= training_options.DAILY_STABILIZER_MAX:
+                return "Daily Stabilizer Limit must be an integer from 0 to 3."
             return None
         if key == training_options.TRAINING_RESERVED_STAMINA:
             if (isinstance(value, bool) or not isinstance(value, int)
@@ -550,12 +559,21 @@ class AutoDailyTask(AutoEstateTask):
 
     def _run_assist(self, sections=None):
         selected = list(sections or ["assist"])
-        return self._run_section_runner(
+        # The queue uses "estate_assist", but the runner names the section "assist".
+        queue_step = selected == ["estate_assist"]
+        if queue_step:
+            selected = ["assist"]
+        result = self._run_section_runner(
             "daily_estate_assist",
             DailyEstateAssistRunner(TaskRewardsSession(self), sections=selected,
                                     report_unselected=False),
             selected,
         )
+        if queue_step:
+            for values in (result.steps, result.reasons):
+                if "assist" in values:
+                    values["estate_assist"] = values.pop("assist")
+        return result
 
     def _run_topup(self, sections=None):
         selected = list(sections or [step_id for step_id in ("coffee_topup", "consumable_topup")
@@ -581,6 +599,10 @@ class AutoDailyTask(AutoEstateTask):
             else:
                 states[name] = "completed"
         return states
+
+    def _profile_allows_daily_items(self):
+        """Profile children additionally check their live parent and original task."""
+        return True
 
     def _run_training(self):
         mode = (
@@ -626,6 +648,32 @@ class AutoDailyTask(AutoEstateTask):
                 ), None
             kind, value = selection
             dungeon, goal_material = (value, None) if kind == "dungeon" else (None, value)
+            daily = {}
+            key = training_options.DAILY_STABILIZER_LIMIT
+            if key in self.default_config:
+                # This shared entry also serves standalone training. An explicit
+                # zero keeps a daily run off the generic refill path.
+                source = self.config
+                limit = source.get(key, 0)
+                fixed = ("Training Mode", "Training Runs", "Training Claim Multiplier",
+                         training_options.TRAINING_RESERVED_STAMINA)
+                original = {k: source.get(k) for k in fixed}
+
+                def authorized():
+                    return (self.config is source
+                            and source.get("Read Only (No Claim)") is False
+                            and option_enabled(source, ALLOW_SPENDING_KEY)
+                            and not training_queue.enabled(source)
+                            and type(source.get(key)) is int and source.get(key) == limit and limit > 0
+                            and energy["allow_energy_use"] is True and energy["stabilizer_max"] > 0
+                            and self._profile_allows_daily_items()
+                            and energy == training_options.energy_kwargs(source)
+                            and training_options.selection(source) == selection
+                            and all(type(source.get(k)) is type(v) and source.get(k) == v
+                                    for k, v in original.items()))
+
+                daily["daily_stabilizer_limit"] = limit if authorized() else 0
+                daily["daily_authorized"] = authorized
             runner = TrainingRunner(
                 TaskRewardsSession(self), mode=mode,
                 limit_runs=int(self.config.get(
@@ -635,7 +683,7 @@ class AutoDailyTask(AutoEstateTask):
                 goal_material=goal_material,
                 total_budget=energy["total_budget"],
                 allow_energy_use=energy["allow_energy_use"],
-                stabilizer_max=energy["stabilizer_max"],
+                stabilizer_max=energy["stabilizer_max"], **daily,
             )
         report = runner.run()
         record_training_details(self, report)

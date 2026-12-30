@@ -176,12 +176,14 @@ class TestCoffeeRewardReading(unittest.TestCase):
             )
         )
 
-    def test_verify_paid_requires_exact_cost_and_cap(self):
+    def test_verify_paid_accepts_natural_recovery_and_rejects_drift(self):
         before = ready(50, 300, 20)
         self.assertTrue(verify_paid(before, paid(30, 300, 20)))
+        # One idle-stamina point can recover while the claim is settling.
+        self.assertTrue(verify_paid(before, paid(31, 300, 20)))
         for after in (
             paid(29, 300, 20),
-            paid(31, 300, 20),
+            paid(32, 300, 20),
             paid(30, 350, 20),
             ready(30, 300, 20),
         ):
@@ -779,6 +781,28 @@ class TestCoffeeIdleEngineAndTask(unittest.TestCase):
             nav.assert_not_called()
             engine_cls.assert_not_called()
             self.assertIn("待核记录", task2.info_set.call_args.args[1])
+
+    def test_idle_receipt_accepts_one_point_natural_recovery(self):
+        with TemporaryDirectory() as tmp:
+            ledger = PendingChargeLedger(Path(tmp) / "pending.json")
+            session = RewardFastSession(
+                energy=50, cap=300, cost=20,
+                after_view=paid(31, 300, 20),
+                refill_after_rechallenge=False,
+            )
+            task = make_coffee_task(
+                AutoCoffeeIdleTask,
+                {"Consumption Mode": "Partial", "Partial Claim Limit": 1},
+            )
+            with patch("src.tasks.AutoCoffeeTask.CoffeeSession", return_value=session), \
+                    patch("src.tasks.AutoCoffeeTask.ensure_ready"), \
+                    patch("src.claim_budget.default_ledger", return_value=ledger), \
+                    patch_vision(session):
+                result = task.run()
+            self.assertTrue(result)
+            self.assertEqual(session.clicks.count((1298, 988)), 1)
+            self.assertEqual(ledger.snapshot().confirmed_count("coffee"), 1)
+            self.assertFalse(ledger.snapshot().blocked_for("coffee"))
 
     def test_idle_total_timeout_uses_config(self):
         session = RuleSession("front", jump_after=2, jump_by=61.0)
