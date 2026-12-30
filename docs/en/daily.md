@@ -43,7 +43,7 @@ If you switch windows, pause or stop the task, or the game screen stops updating
 
 Before sending any input, the task checks, without changing any settings or state, that it has not been stopped, the game window is valid, and the executor is not paused. When the game is actually in the foreground, it also confirms that you are not physically holding `Ctrl`, `Alt`, `Shift`, `Win`, or a mouse button. If that cannot be confirmed it refuses input and ends the run instead of trying again. If a claim click fails, the receipt times out, or readings are inconsistent, that step is not clicked again automatically and the next run is not affected; check the actual in-game rewards and stamina before deciding to run again.
 
-Estate assistance rechecks the target after hovering. Before sending a team, it checks the free slot, reward, team and absence of a charge. It withdraws a prepared record only when it can rule out a press. Once marked for dispatch, the record stays pending until verified. Returning to the world alone does not confirm that the original team was sent again.
+Estate assistance rechecks the target after hovering. If the estate, reward or team in the report changes, it stops before resending the team. Before starting a new assignment, it also checks the free slot and absence of a charge. After dispatch, the overview must show exactly one matching estate with a running timer and the same reward and team as at the last check before the click. The task withdraws a prepared record only when it can rule out a press. Once marked for dispatch, the record stays pending until verified. Returning to the world alone does not confirm that the original team was sent again.
 
 ## Free queue and safe exit {#queue-recovery}
 

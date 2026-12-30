@@ -978,6 +978,142 @@ class TestDailyEstateAssistRunner(ExtrasRunnerBase):
         self.assertEqual(snapshot.confirmed_count("daily_estate_assist"), 1)
         self.assertEqual(len(snapshot.pending), 1)
 
+    def test_resend_rejects_changes_between_claim_and_hover(self):
+        from dataclasses import replace
+
+        done = AssistDone("A", "r", ("a", "b"))
+        initial = AssistReport((done,), (809, 659))
+        for change, changed in (
+                ("team", replace(initial, rows=(replace(done, faces=("c", "d")),))),
+                ("estate", replace(initial, rows=(replace(done, name="B"),))),
+                ("reward", replace(initial, rows=(replace(done, reward="other"),))),
+                ("button", replace(initial, again_point=(855, 659))),
+                ("missing", replace(initial, again_point=None)),
+                ("empty", replace(initial, rows=())),
+                ("transient", replace(initial, rows=(replace(done, faces=("c", "d")),))),
+                ("duplicate", replace(initial, rows=(done, done)))):
+            with self.subTest(change=change):
+                state = {"page": "estate", "estate_state": CLAIMABLE}
+
+                def on_click(session, x, y):
+                    if (x, y) == (1225, 107):
+                        state["_set_page"]("report")
+
+                state["on_click"] = on_click
+                runner, session = self.make_assist(state)
+                runner.ledger = PendingChargeLedger(self.tmp / f"{change}.json")
+                # Even a single changed frame after the claim must stop dispatch.
+                first = changed if change == "duplicate" else initial
+                reports = iter((first, first, changed))
+                last = initial if change == "transient" else changed
+                runner.reader.report = lambda image: next(reports, last)
+                self.assertEqual(runner.run().outcome, "partial")
+                self.assertEqual(session.clicks, [(1225, 107)])
+                self.assertEqual(session.keys, [])
+                snapshot = runner.ledger.snapshot()
+                self.assertEqual(snapshot.confirmed_count("daily_estate_assist"), 1)
+                self.assertEqual(snapshot.pending, ())
+
+    def test_resend_requires_one_matching_running_estate_per_team(self):
+        from dataclasses import replace
+
+        done = AssistDone("A", "r", ("a", "b"))
+        report = AssistReport((done,), (809, 659))
+        running = AssistRow("A", "召回", True, (1000, 200), done.reward, done.faces)
+        other = replace(running, name="B", point=(1000, 350))
+        for change, rows, confirmed in (
+                ("other_estate", (other,), False),
+                ("other_team", (replace(running, faces=("c", "d")),), False),
+                ("other_reward", (replace(running, reward="other"),), False),
+                ("ambiguous", (running, replace(other, name="A")), False),
+                ("reordered", (other, running), True)):
+            with self.subTest(change=change):
+                state = {"page": "estate", "estate_state": CLAIMABLE, "report": report,
+                         "overview": AssistOverview(len(rows), len(rows), rows)}
+
+                def on_click(session, x, y):
+                    state["_set_page"]("report" if (x, y) == (1225, 107) else "overview")
+
+                state["on_click"] = on_click
+                runner, session = self.make_assist(state)
+                runner.ledger = PendingChargeLedger(self.tmp / f"{change}.json")
+                result = runner.run()
+                self.assertEqual(result.outcome, "completed" if confirmed else "partial")
+                self.assertEqual(session.clicks, [(1225, 107), report.again_point])
+                snapshot = runner.ledger.snapshot()
+                self.assertEqual(snapshot.confirmed_count("daily_estate_assist"), 2 if confirmed else 1)
+                self.assertEqual([p["phase"] for p in snapshot.pending],
+                                 [] if confirmed else ["dispatched"])
+
+    def test_running_team_needs_detail_inside_the_matched_portrait(self):
+        reader = EstateAssistReader(task=FakeOcrTask([]))
+        rng = np.random.default_rng(9)
+        face = rng.integers(20, 220, (24, 24, 3), dtype=np.uint8)
+        flat = np.full_like(face, (255, 120, 0))
+        border = face.copy()
+        border[4:-4, 4:-4] = 0
+        transparent = np.dstack((face, np.zeros(face.shape[:2], dtype=np.uint8)))
+        for case, expected, actual, matches in (
+                ("solid", flat, face, False),
+                ("border_only", border, face, False),
+                ("transparent", transparent, transparent, False),
+                ("too_small", face[:11], face[:11], False),
+                ("brighter", face, face + 15, True),
+                ("minor_noise", face, face + rng.integers(0, 5, face.shape, dtype=np.uint8), True)):
+            with self.subTest(case=case):
+                done = AssistDone("A", "r", (expected, "b"))
+                row = AssistRow("A", "召回", True, (1000, 200), "r", (actual, "b"))
+                self.assertEqual(reader.running(AssistOverview(1, 1, (row,)), done), matches)
+
+    def test_resend_checks_receipt_against_the_last_confirmed_crop(self):
+        # Each 3px shift is within the reader's tolerance, the combined 6px is not.
+        strip = np.random.default_rng(7).integers(0, 256, (24, 30, 3), dtype=np.uint8)
+        faces = ("a", "b")
+        point = (809, 659)
+        initial = AssistReport((AssistDone("A", strip[:, :24], faces),), point)
+        hovered = AssistReport((AssistDone("A", strip[:, 3:27], faces),), point)
+        running = AssistRow("A", "召回", True, (1000, 200), strip[:, 6:], faces)
+        state = {"page": "estate", "estate_state": CLAIMABLE,
+                 "overview": AssistOverview(1, 1, (running,))}
+
+        def on_click(session, x, y):
+            state["_set_page"]("report" if (x, y) == (1225, 107) else "overview")
+
+        state["on_click"] = on_click
+        runner, session = self.make_assist(state)
+        reports = iter((initial,) * 4)
+        runner.reader.report = lambda image: next(reports, hovered)
+        self.assertEqual(runner.run().outcome, "completed")
+        self.assertEqual(session.clicks, [(1225, 107), point])
+        self.assertEqual(self.ledger.snapshot().confirmed_count("daily_estate_assist"), 2)
+
+    def test_start_needs_a_unique_running_estate_with_the_same_reward(self):
+        from dataclasses import replace
+
+        slot, start = (1131, 213), (1083, 659)
+        free = AssistRow("A", "协助", False, slot, "r")
+        team = AssistTeam(2, True, "r", ("a", "b"), start, True, True)
+        running = replace(free, button="召回", timed=True, faces=team.faces)
+        for change, rows in (("reward", (replace(running, reward="other"),)),
+                             ("duplicate", (running, replace(free, point=(1131, 350))))):
+            with self.subTest(change=change):
+                state = {"page": "estate", "estate_state": FREE, "team": team,
+                         "overview": AssistOverview(0, 1, (free,))}
+
+                def on_click(session, x, y):
+                    if (x, y) == start:
+                        state["overview"] = AssistOverview(1, 1, rows)
+                    state["_set_page"]("pick" if (x, y) == slot else "overview")
+
+                state["on_click"] = on_click
+                runner, session = self.make_assist(state)
+                runner.ledger = PendingChargeLedger(self.tmp / f"{change}.json")
+                self.assertEqual(runner.run().outcome, "failed")
+                self.assertEqual(session.clicks, [(1225, 107), slot, start])
+                snapshot = runner.ledger.snapshot()
+                self.assertEqual([p["phase"] for p in snapshot.pending], ["dispatched"])
+                self.assertEqual(snapshot.confirmed_count("daily_estate_assist"), 0)
+
     def test_start_rechecks_target_after_hover_and_does_not_retry(self):
         from dataclasses import replace
 
@@ -990,7 +1126,7 @@ class TestDailyEstateAssistRunner(ExtrasRunnerBase):
         row = AssistRow("A", "协助", False, slot, "r")
         team = AssistTeam(2, True, "r", ("a", "b"), start, True, True)
         for change in ("price", "reward", "team", "loading", "login",
-                       "input_error", "no_receipt", "late_price", "late_stop",
+                       "input_error", "no_receipt", "late_price", "late_team", "late_stop",
                        "resume_price", "late_resume_login", "resume_same", "resume_twice"):
             with self.subTest(change=change):
                 attempted = change in ("input_error", "no_receipt", "resume_same")
@@ -1067,6 +1203,8 @@ class TestDailyEstateAssistRunner(ExtrasRunnerBase):
                         order.append("mark")
                         if change == "late_price":
                             state["team"] = replace(team, free_of_charge=False, price_clear=False)
+                        elif change == "late_team":
+                            state["team"] = replace(team, faces=("c", "d"))
                         elif change == "late_stop":
                             task.enabled = False
                         return result

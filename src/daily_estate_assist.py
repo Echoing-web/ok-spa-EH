@@ -84,7 +84,8 @@ def alike(one, other):
     if one is None or other is None:
         return False
     if isinstance(one, np.ndarray) and isinstance(other, np.ndarray):
-        if one.size == 0 or other.size == 0 or other.ndim < 2 or one.shape[:2] == (0, 0):
+        if (not one.size or not other.size or one.ndim < 2 or other.ndim < 2
+                or one.shape[2:] != other.shape[2:]):
             return False
         if min(one.shape[:2] + other.shape[:2]) < 12:
             return False
@@ -92,6 +93,13 @@ def alike(one, other):
             return False
         inner = other[4:-4, 4:-4]
         if inner.size == 0 or inner.shape[0] > one.shape[0] or inner.shape[1] > one.shape[1]:
+            return False
+        # A border or different channel values can inflate std() even though
+        # the cropped template is constant, giving every position a perfect score.
+        if not np.any(inner != inner[0, 0]):
+            return False
+        if (inner.ndim == 3 and inner.shape[2] == 4
+                and not (inner[..., 3].any() and one[..., 3].any())):
             return False
         result = cv2.matchTemplate(one, inner, cv2.TM_CCOEFF_NORMED)
         np.nan_to_num(result, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
@@ -143,6 +151,17 @@ class AssistOverview:
 class AssistReport:
     rows: tuple[AssistDone, ...]
     again_point: tuple[int, int] | None = None
+
+
+def _same_report(expected, current):
+    # AssistDone excludes image crops from dataclass equality. Compare them
+    # explicitly and reject ambiguous names before resending the teams.
+    if (current is None or current.again_point != expected.again_point
+            or len(current.rows) != len(expected.rows)
+            or len({row.name for row in expected.rows}) != len(expected.rows)):
+        return False
+    return all(a.name == b.name and alike(a.reward, b.reward) and same_team(a.faces, b.faces)
+               for a, b in zip(current.rows, expected.rows))
 
 
 @dataclass(frozen=True)
@@ -330,8 +349,10 @@ class EstateAssistReader(RewardsReader):
         return tuple(bonus + plain)
 
     def running(self, view, done):
-        return any(row.state == RUNNING and alike(row.reward, done.reward)
-                   and same_team(row.faces, done.faces) for row in view.rows)
+        matches = [row for row in view.rows if row.name == done.name]
+        return (len(matches) == 1 and matches[0].state == RUNNING
+                and alike(matches[0].reward, done.reward)
+                and same_team(matches[0].faces, done.faces))
 
 
 class _AssistSession(TaskRewardsSession):
@@ -443,17 +464,19 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             return None
         return value
 
-    def _wait_report(self, timeout=None):
+    def _wait_report(self, timeout=None, *, expected=None):
         deadline = self._clock() + (self.timeout if timeout is None else timeout)
         previous = None
         while self._clock() < deadline:
             self._check()
             image = self._capture()
-            if self.reader.scene(image) == "got":
+            if expected is None and self.reader.scene(image) == "got":
                 self._leave_once("got", image)
                 previous = None
                 continue
             value = self._report_value(image)
+            if expected is not None and not _same_report(expected, value):
+                return None
             if value is not None and value.rows:
                 key = (tuple(row.name for row in value.rows),
                        len(value.rows), value.again_point is not None)
@@ -814,24 +837,23 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
                 "The 协助报告 did not show one exact 一键协助 button; stopped without clicking.",
                 code="assist_again")
         self._check()
-        fresh = self._wait_report(timeout=max(self.timeout, 6.0))
-        if fresh is None or fresh.again_point is None:
+        fresh = self._wait_report(timeout=max(self.timeout, 6.0), expected=report)
+        if fresh is None:
+            self._input_failed = True
             raise RewardsError("The 协助报告 changed before 一键协助; stopped.",
                                code="assist_again")
-        if fresh.rows and tuple(r.name for r in fresh.rows) != tuple(r.name for r in report.rows):
-            report = fresh
-            self.claim_result = "已领取" + "、".join(row.name for row in report.rows)
 
         def same_report(frame):
+            nonlocal fresh
             now = self.reader.report(frame)
-            return (now is not None and now.again_point == fresh.again_point
-                    and len(now.rows) == len(fresh.rows)
-                    and all(a.name == b.name and alike(a.reward, b.reward) and same_team(a.faces, b.faces)
-                            for a, b in zip(now.rows, fresh.rows)))
+            if not _same_report(report, now):
+                return False
+            fresh = now
+            return True
 
         with self._target(REPORT, same_report):
             self._commit_assist("一键协助", fresh.again_point)
-        view = self._verify_again(report)
+        view = self._verify_again(fresh)
         self._again_done = True
         self.claim_result += "，原来的人接着去了"
         return view
@@ -947,10 +969,15 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             raise RewardsError(
                 f"「{row.name}」的选人页在点击前发生变化；未派出。",
                 code="assist_changed")
-        with self._target(PICK, lambda frame: same_start(self.reader.pick(frame))):
+
+        def verify_start(frame):
+            nonlocal again
+            again = self.reader.pick(frame)
+            return same_start(again)
+
+        with self._target(PICK, verify_start):
             self._commit_assist(f"开始协助 {row.name}", again.start_point)
-        team = again
-        view = self._verify_start(row, before, team)
+        view = self._verify_start(row, before, again)
         self._dispatch_names.append(row.name)
         self._note(f"地产协助 · 开始协助「{row.name}」→ 总览中两人计时")
         return view
@@ -1054,9 +1081,8 @@ class DailyEstateAssistRunner(DailyRewardsRunner):
             code="assist_start_receipt")
 
     def _finish_start(self, view, row, before, team):
-        now = next((item for item in view.rows if item.name == row.name), None)
-        if not (now is not None and now.state == RUNNING
-                and same_team(now.faces, team.faces)
+        expected = AssistDone(row.name, team.reward, team.faces)
+        if not (self.reader.running(view, expected)
                 and view.busy == before.busy + 1 and view.total == before.total):
             raise RewardsError(
                 f"协助总览未确认「{row.name}」的两人计时或次数未正好+1；待核记录保持待核，未重试。",
