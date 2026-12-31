@@ -291,6 +291,11 @@ class FakeGame:
                 self.page = "estate"
                 self._apply_fault("click:地产")
             return
+        if page == "todo":
+            if abs(x - 244) <= 3 and abs(y - 160) <= 3:
+                self.page = "roam"
+                self._apply_fault("click:roam_tab")
+            return
         if page in ("pass_tasks", "pass_track"):
             if abs(x - 593) <= 3 and abs(y - 43) <= 3:
                 self.page = "pass_tasks"
@@ -317,8 +322,6 @@ class FakeGame:
         elif role == "training_panel":
             if page == "world":
                 self.page = "todo"
-            elif page == "todo":
-                self.page = "roam"
         self._apply_fault(f"press:{role}")
 
 
@@ -443,11 +446,12 @@ class FullInspectionTests(AutoInspectTestBase):
         # Only navigation: the activity shortcut, back, the training shortcut,
         # one menu click per panel, the two City Trends entries and the pass tab.
         self.assertEqual(session.keys, [
-            ACTIVITY_KEY, BACK_KEY, BACK_KEY, BACK_KEY, TRAINING_KEY, TRAINING_KEY,
+            ACTIVITY_KEY, BACK_KEY, BACK_KEY, BACK_KEY, TRAINING_KEY,
             BACK_KEY, BACK_KEY, BACK_KEY, BACK_KEY,
         ])
         self.assertEqual(session.clicks, [
             game.menu_points["mail"],
+            (244, 160),
             game.menu_points["pass"],
             (532, 43),
             game.menu_points["plan"],
@@ -457,7 +461,7 @@ class FullInspectionTests(AutoInspectTestBase):
         self.assertNotIn((640, 661), session.clicks)
         self.assertNotIn((593, 43), session.clicks[:2])
         self.assertLessEqual(set(session.clicks), {
-            game.menu_points["mail"], game.menu_points["pass"], game.menu_points["plan"],
+            game.menu_points["mail"], (244, 160), game.menu_points["pass"], game.menu_points["plan"],
             (532, 43), (200, 287), (300, 400),
         })
         self.assertEqual(session.unknown_frames, 0)
@@ -668,7 +672,7 @@ class StopAndFocusTests(AutoInspectTestBase):
                 game.page = "gone"
 
         game, session, report = self.run_inspection(faults={
-            "press:training_panel": break_roam,
+            "click:roam_tab": break_roam,
         })
         self.assertEqual(report["outcome"], "unrecognized_page")
         self.assertIn("unrecognized page", report["message"].lower())
@@ -678,14 +682,58 @@ class StopAndFocusTests(AutoInspectTestBase):
             [item["key"] for item in report["not_checked"]],
             ["daily_reward", "pass_tasks", "pass_track", "stage_plan", "estate_income"],
         )
-        # Once the unknown frame appears, the training shortcut has already been
+        # Once the unknown frame appears, the City Roam tab click has already been
         # sent; nothing else may be pressed or clicked while waiting or after abort.
         self.assertEqual(session.keys, [
-            ACTIVITY_KEY, BACK_KEY, BACK_KEY, BACK_KEY, TRAINING_KEY, TRAINING_KEY,
+            ACTIVITY_KEY, BACK_KEY, BACK_KEY, BACK_KEY, TRAINING_KEY,
         ])
-        self.assertEqual(session.clicks, [game.menu_points["mail"]])
+        self.assertEqual(session.clicks, [game.menu_points["mail"], (244, 160)])
         self.assert_saved(report)
         self.assert_evidence(report)
+
+    def test_todo_clicks_roam_tab_once_and_times_out_if_stuck(self):
+        game, session, runner = self.build()
+        original_on_click = game.on_click
+
+        def stuck_todo(sess, x, y):
+            if game.page == "todo":
+                return
+            original_on_click(sess, x, y)
+
+        game.on_click = stuck_todo
+        report = runner.run()
+        self.assertEqual(report["outcome"], "timeout")
+        self.assertIn("city roam", report["message"].lower())
+        self.assertEqual(session.keys.count(TRAINING_KEY), 1)
+        self.assertEqual(session.clicks.count((244, 160)), 1)
+        self.assertEqual([item["key"] for item in report["items"]], ["sign_in", "mail"])
+
+    def test_pass_tab_retries_once_when_first_click_is_swallowed(self):
+        game, session, runner = self.build()
+        original_on_click = game.on_click
+        swallowed = {"count": 0}
+        pass_point = game.menu_points["pass"]
+
+        def swallow_first_pass_tab(sess, x, y):
+            if game.page == "menu" and abs(x - pass_point[0]) <= 3 and abs(y - pass_point[1]) <= 3:
+                game.page = "pass_track"
+                game._apply_fault("click:pass")
+                return
+            if (
+                game.page == "pass_track"
+                and abs(x - 593) <= 3
+                and abs(y - 43) <= 3
+                and swallowed["count"] == 0
+            ):
+                swallowed["count"] += 1
+                return
+            original_on_click(sess, x, y)
+
+        game.on_click = swallow_first_pass_tab
+        report = runner.run()
+        self.assertEqual(report["outcome"], "completed")
+        self.assertEqual(swallowed["count"], 1)
+        self.assertEqual(session.clicks.count((593, 43)), 2)
 
     def test_transient_unknown_frames_within_grace_do_not_abort(self):
         game, session, report = self.run_inspection(faults={
@@ -742,7 +790,7 @@ class StopAndFocusTests(AutoInspectTestBase):
         self.assertNotIn((593, 43), session.clicks)
         self.assertNotIn((532, 43), session.clicks)
         self.assertEqual(session.keys, [
-            ACTIVITY_KEY, BACK_KEY, BACK_KEY, BACK_KEY, TRAINING_KEY, TRAINING_KEY, BACK_KEY,
+            ACTIVITY_KEY, BACK_KEY, BACK_KEY, BACK_KEY, TRAINING_KEY, BACK_KEY,
         ])
         self.assert_evidence(report)
 

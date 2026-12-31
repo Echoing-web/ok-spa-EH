@@ -87,6 +87,9 @@ REST_PAGES = (PAGE_WORLD, PAGE_MENU)
 PASS_TABS = (PAGE_PASS_TASKS, PAGE_PASS_TRACK)
 # Tab head centres in the reader's 1280x720 reference frame.
 PASS_TAB_POINTS = {PAGE_PASS_TASKS: (593, 43), PAGE_PASS_TRACK: (532, 43)}
+# First tab (城中漫游) inside 待办事项; matches src/daily_rewards.py:_open_roam
+# and live 1280x720 tab bounds (ui.npz roam box 171..327 x 143..173).
+ROAM_TAB_POINT = (244, 160)
 REST_ACTIONS = {
     PAGE_ACTIVITY: BACK,
     PAGE_MAIL: BACK,
@@ -630,18 +633,28 @@ class InspectRunner:
         if not key:
             raise InspectError("The training shortcut key is not configured.", "key_missing")
         for _ in range(2):
-            if page not in (PAGE_WORLD, PAGE_TODO):
+            if page == PAGE_WORLD:
+                self._press(key)
+                self._sleep(0.6)
+                page, image = self._await_page(
+                    {PAGE_TODO, PAGE_ROAM}, self.step_timeout, "open the training panel",
+                    tolerate={PAGE_WORLD},
+                )
+            elif page == PAGE_TODO:
+                # Pressing training_panel opens 待办事项 -> 历练; switch to the
+                # left-most 城中漫游 tab by clicking it instead of re-pressing.
+                self._click(*ROAM_TAB_POINT)
+                self._sleep(0.45)
+                page, image = self._await_page(
+                    {PAGE_ROAM}, self.step_timeout, "switch to City Roam",
+                    tolerate={PAGE_TODO},
+                )
+            else:
                 raise InspectError(
                     f"Unexpected page '{page}' before opening City Roam; "
                     "no further input was sent.",
                     "unexpected_page", page,
                 )
-            self._press(key)
-            self._sleep(0.6)
-            page, image = self._await_page(
-                {PAGE_TODO, PAGE_ROAM}, self.step_timeout, "open the training panel",
-                tolerate={PAGE_WORLD},
-            )
             if page == PAGE_ROAM:
                 return PAGE_ROAM, image
         raise InspectError(
@@ -689,12 +702,28 @@ class InspectRunner:
             )
         for tab in PASS_TABS:
             if page != tab:
-                self._click(*PASS_TAB_POINTS[tab])
-                self._sleep(0.45)
-                page, image = self._await_page(
-                    {tab}, self.step_timeout, f"open the {PASS_TAB_NAMES[tab]} pass tab",
-                    tolerate={page, tab},
-                )
+                previous_tab = page
+                # Like daily_rewards._pass_page, the pass artwork can render
+                # before tab switching responds; retry once while still safely
+                # on the previous tab (abort immediately on any other error).
+                for attempt in range(2):
+                    self._click(*PASS_TAB_POINTS[tab])
+                    self._sleep(0.45)
+                    wait_seconds = (
+                        min(self.step_timeout, 2.0)
+                        if attempt == 0
+                        else self.step_timeout
+                    )
+                    try:
+                        page, image = self._await_page(
+                            {tab}, wait_seconds, f"open the {PASS_TAB_NAMES[tab]} pass tab",
+                            tolerate={previous_tab, tab},
+                        )
+                        break
+                    except InspectError as error:
+                        if error.code != "timeout" or attempt == 1:
+                            raise
+                        page = previous_tab
             ok, value, reason = self._read_stable(lambda frame, t=tab: self._pass_status(frame, t))
             self._record(items, tab, self._item_status(ok, value, reason), reason)
         self._rest_state()
