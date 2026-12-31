@@ -80,6 +80,20 @@ class BountyVisionMenuTests(unittest.TestCase):
         self.assertFalse(obs.panel.ready)
         self.assertEqual(obs.panel.title, "公司经理马克")
 
+    def test_red_vine_lobby_with_clue_currency_and_progress_is_not_clue_screen(self):
+        # Real 1920x1080 红藤秘弈 lobby has an empty CLUE_AREA, "秘密线索"
+        # currency and "已通关 1/8" progress outside CLUE_AREA.
+        boxes = [
+            _word("红藤秘弈", 110, 42, 120, 32),
+            _word("红蔷薇", 210, 320, 110, 30),
+            _word("秘密线索", 1500, 45, 96, 26),
+            _word("已通关1/8", 220, 740, 110, 28),
+            _word("挑战", 1638, 932, 80, 28),
+        ]
+        obs = _observe(boxes)
+        self.assertNotEqual(obs.page, Page.CLUE)
+        self.assertIsNone(obs.clue_progress)
+
 
 if __name__ == "__main__":
     unittest.main()
