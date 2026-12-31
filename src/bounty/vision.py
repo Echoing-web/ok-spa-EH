@@ -199,13 +199,13 @@ class BountyVision:
 
         has_finish = _find(words, FINISH) is not None
         clue_words = _in_area(words, CLUE_AREA)
-        clue_merged = _merged(clue_words) or merged
+        clue_merged = _merged(clue_words)
         clue_progress = None
         match = re.search(r"(?<!\d)(\d{1,2})\s*[/／]\s*(\d{1,2})(?!\d)", clue_merged)
-        if ("线索" in clue_merged or "线索" in merged) and match:
+        if "线索" in clue_merged and match:
             clue_progress = match.group(0).replace("／", "/")
         is_clue = has_finish or ("点击收集线索" in merged) or (
-            clue_progress is not None and "线索" in clue_merged
+            clue_progress is not None
         )
 
         panel_track = _find(words, TRACK, BUTTON_AREA) is not None
