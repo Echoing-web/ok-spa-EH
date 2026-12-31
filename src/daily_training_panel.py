@@ -11,7 +11,7 @@ from src.hover_help import HelpCue, merge_help
 from src.pending_charges import PendingChargeLedger, default_ledger
 from src.pending_review_ui import PendingReviewDialog
 from src.training_queue_dialog import TrainingQueueDialog
-from src.ui_text import tr as _tr
+from src.ui_text import display_value_text, tr as _tr
 
 
 _MODE_OPTIONS = (
@@ -172,7 +172,8 @@ class DailyTrainingOptions(QWidget):
         self.category_combo.setObjectName("trainingDungeonCategory")
         self.category_combo.setAccessibleName(_tr("历练副本分类", "Training dungeon category"))
         categories = list(training_options.TRAINING_DUNGEON_CATEGORIES)
-        self.category_combo.addItems(categories)
+        for category in categories:
+            self.category_combo.addItem(display_value_text(category), category)
         _set_option_notes(self.category_combo, categories)
         self.category_combo.currentIndexChanged.connect(self._on_category_changed)
         self._add_help_row(form, _tr("副本分类", "Category"), self.category_combo)
@@ -299,7 +300,7 @@ class DailyTrainingOptions(QWidget):
             self.stabilizers.setAccessibleName(_tr("每日稳定剂上限", "Daily stabilizer limit"))
             self.stabilizers.addItem(_tr("关闭", "Off"), 0)
             for count in range(1, training_options.DAILY_STABILIZER_MAX + 1):
-                self.stabilizers.addItem(_tr(f"每天最多 {count} 瓶", f"Up to {count} per day"), count)
+                self.stabilizers.addItem(_tr(f"每天最多 {count} 瓶", f"Up to {count} per day", f"每天最多 {count} 瓶"), count)
             self.stabilizers.currentIndexChanged.connect(self._on_stabilizers_changed)
             self._add_help_row(form, _tr("每日上限", "Per day"), self.stabilizers)
 
@@ -350,10 +351,10 @@ class DailyTrainingOptions(QWidget):
             self.pending_label.setText(_tr(
                 f"{count} 条待核记录，历练领取已暂停；请进入游戏核对后逐条归档。",
                 f"{count} pending record(s); training claims are paused. "
-                "Check in game and archive each one.",
+                "Check in game and archive each one.", f"{count} 條待核記錄，歷練領取已暫停；請進入遊戲核對後逐條歸檔。",
             ))
             self.pending_button.setText(_tr(
-                f"查看并归档（{count}）…", f"Review and archive ({count})…"))
+                f"查看并归档（{count}）…", f"Review and archive ({count})…", f"查看並歸檔（{count}）…"))
             pending_help = _tr(
                 "查看待核扣费记录，并在核对游戏内精力与奖励后逐条归档。"
                 "归档只解除阻断，不会补记或恢复预算。",
@@ -409,7 +410,7 @@ class DailyTrainingOptions(QWidget):
         self._help_tips.append((cue, tip))
 
     def _sync_help_tips(self) -> None:
-        follow = self.category_combo.currentText() == training_options.FOLLOW_GOAL
+        follow = self.category_combo.currentData() == training_options.FOLLOW_GOAL
         for cue, field_tip in self._help_tips:
             if follow and cue is self._cues.get(self.dungeon_combo):
                 field_tip = _tr(*_GOAL_MATERIAL_HELP)
@@ -441,7 +442,7 @@ class DailyTrainingOptions(QWidget):
                                   training_options.NOT_SELECTED)
             if category not in training_options.TRAINING_DUNGEON_CATEGORIES:
                 category = training_options.NOT_SELECTED
-            category_index = max(0, self.category_combo.findText(category))
+            category_index = max(0, self.category_combo.findData(category))
             if self.category_combo.currentIndex() != category_index:
                 self.category_combo.setCurrentIndex(category_index)
 
@@ -458,18 +459,19 @@ class DailyTrainingOptions(QWidget):
                 placeholder = training_options.CHOOSE
             desired_dungeons = list(dungeons)
             current_dungeons = [
-                self.dungeon_combo.itemText(index)
+                self.dungeon_combo.itemData(index)
                 for index in range(self.dungeon_combo.count())
             ]
             # Reload also runs after every field edit.  Rebuilding an unchanged
             # combo would close its popup and make the form flicker.
             if current_dungeons != desired_dungeons:
                 self.dungeon_combo.clear()
-                self.dungeon_combo.addItems(desired_dungeons)
+                for dungeon in desired_dungeons:
+                    self.dungeon_combo.addItem(display_value_text(dungeon), dungeon)
                 _set_option_notes(self.dungeon_combo, desired_dungeons)
             selected_dungeon = (config.get(field_key, placeholder)
                                 if follow or supported else placeholder)
-            dungeon_index = self.dungeon_combo.findText(str(selected_dungeon))
+            dungeon_index = self.dungeon_combo.findData(str(selected_dungeon))
             dungeon_index = max(0, dungeon_index)
             if self.dungeon_combo.currentIndex() != dungeon_index:
                 self.dungeon_combo.setCurrentIndex(dungeon_index)
@@ -572,14 +574,14 @@ class DailyTrainingOptions(QWidget):
 
     def _on_category_changed(self, _index: int) -> None:
         self._commit(training_options.TRAINING_DUNGEON_CATEGORY,
-                     str(self.category_combo.currentText()))
+                     str(self.category_combo.currentData()))
 
     def _on_dungeon_changed(self, _index: int) -> None:
-        category = self.category_combo.currentText()
+        category = self.category_combo.currentData()
         if category in training_options.PICKER_CATEGORIES:
-            self._commit(category, str(self.dungeon_combo.currentText()))
+            self._commit(category, str(self.dungeon_combo.currentData()))
         elif category == training_options.FOLLOW_GOAL:
-            self._commit(training_options.FOLLOW_GOAL, str(self.dungeon_combo.currentText()))
+            self._commit(training_options.FOLLOW_GOAL, str(self.dungeon_combo.currentData()))
 
     def _on_mode_changed(self, _index: int) -> None:
         value = self.mode_combo.currentData()

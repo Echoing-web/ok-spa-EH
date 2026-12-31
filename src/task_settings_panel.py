@@ -803,7 +803,7 @@ class CompactTaskSettings(QWidget):
         self.setObjectName("scrollContents")
         self._task = task
         self._schema = schema
-        self.summary = schema["summary_zh"] if self._is_zh() else schema["summary_en"]
+        self.summary = _tr(schema["summary_zh"], schema["summary_en"])
         self._loading = True
         self.is_empty = False
         self.config_widgets: list[QWidget] = []
@@ -904,7 +904,7 @@ class CompactTaskSettings(QWidget):
                 if kind == "enum":
                     widget = ComboBox(parent=self)
                     for value, zh, en in spec["options"]:
-                        widget.addItem(zh if self._is_zh() else en, value)
+                        widget.addItem(_tr(zh, en), value)
                     widget.currentIndexChanged.connect(
                         lambda _index, key=key, widget=widget: self._commit(
                             key, widget.currentData()
@@ -951,7 +951,7 @@ class CompactTaskSettings(QWidget):
                 self._help_cues[key] = cue
             self.controls[key] = widget
 
-        note = self._schema["note_zh"] if self._is_zh() else self._schema["note_en"]
+        note = _tr(self._schema["note_zh"], self._schema["note_en"])
         self.note_label = Label(note, "secondary", self, word_wrap=True)
         self.note_label.setObjectName("compactTaskSettingsNote")
         root.addWidget(self.note_label)
@@ -1111,7 +1111,7 @@ class CompactTaskSettings(QWidget):
             return
         if QMessageBox.question(
             self, _tr("删除命名方案", "Delete named profile"),
-            _tr(f"删除方案「{name}」？", f"Delete profile “{name}”?"),
+            _tr(f"删除方案「{name}」？", f"Delete profile “{name}”?", f"刪除方案「{name}」？"),
         ) != QMessageBox.StandardButton.Yes:
             return
         try:
@@ -1131,18 +1131,14 @@ class CompactTaskSettings(QWidget):
     def _object_name(key: str) -> str:
         return "taskSetting_" + "".join(char.lower() if char.isalnum() else "_" for char in key)
 
-    @staticmethod
-    def _is_zh() -> bool:
-        return _tr("", "en") == ""
-
     def _label(self, spec: dict) -> str:
-        return spec["zh"] if self._is_zh() else spec["en"]
+        return _tr(spec["zh"], spec["en"])
 
     def _help_text(self, spec: dict) -> str:
-        return spec["tip_zh"] if self._is_zh() else spec["tip_en"]
+        return _tr(spec["tip_zh"], spec["tip_en"])
 
     def _disabled_reason(self, spec: dict) -> str:
-        return spec["disabled_zh"] if self._is_zh() else spec["disabled_en"]
+        return _tr(spec["disabled_zh"], spec["disabled_en"])
 
     def _requirement_met(self, spec: dict) -> bool:
         requirement = spec.get("requires")
@@ -1269,7 +1265,11 @@ class TrainingTaskSettings(QWidget):
         super().__init__(parent)
         self.setObjectName("scrollContents")
         self._task = task
-        self.summary = TRAINING_SUMMARY_ZH if _tr("", "en") == "" else TRAINING_SUMMARY_EN
+        self.summary = _tr(
+            TRAINING_SUMMARY_ZH,
+            TRAINING_SUMMARY_EN,
+            "選擇並挑戰歷練副本，通關後領取計劃中的獎勵；啟動前需選好副本分類和具體副本。",
+        )
         self.is_empty = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

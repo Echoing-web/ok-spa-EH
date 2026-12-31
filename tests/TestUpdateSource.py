@@ -63,7 +63,7 @@ class TestUpdateSource(unittest.TestCase):
         self.fake = FakeConfig({us.STORAGE_KEY: us.SOURCE_AUTO})
         us._storage = self.fake
         us.clear_last_flow()
-        patcher = patch('src.ui_text.tr', side_effect=lambda zh, en: en)
+        patcher = patch('src.ui_text.tr', side_effect=lambda zh, en, zh_tw=None: en)
         patcher.start()
         self.addCleanup(patcher.stop)
 

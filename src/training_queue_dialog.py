@@ -17,7 +17,7 @@ from ok.ui.qt.kit import Button, Label, NumberBox
 from ok.ui.qt.kit.theme import theme
 from src import training_options, training_queue
 from src.annotated_combo import AnnotatedComboBox
-from src.ui_text import tr as _tr
+from src.ui_text import display_value_text, tr as _tr
 
 
 def _set_option_notes(combo: AnnotatedComboBox, values) -> None:
@@ -145,7 +145,8 @@ class QueueEntryRow(QWidget):
         self.category_combo.setObjectName("trainingQueueEntryCategory")
         self.category_combo.setAccessibleName(_tr("队列条目的副本分类", "Queue entry category"))
         categories = list(training_options.SUPPORTED_CATEGORIES)
-        self.category_combo.addItems(categories)
+        for category in categories:
+            self.category_combo.addItem(display_value_text(category), category)
         _set_option_notes(self.category_combo, categories)
         self.category_combo.currentIndexChanged.connect(self._on_category_changed)
         layout.addWidget(self.category_combo, 1)
@@ -191,7 +192,7 @@ class QueueEntryRow(QWidget):
         return button
 
     def _select_category(self, category: str) -> None:
-        index = self.category_combo.findText(category)
+        index = self.category_combo.findData(category)
         if index < 0:
             index = 0
         self.category_combo.blockSignals(True)
@@ -201,15 +202,16 @@ class QueueEntryRow(QWidget):
             self.category_combo.blockSignals(False)
 
     def _populate_dungeons(self, selected: str = "") -> None:
-        category = str(self.category_combo.currentText())
+        category = str(self.category_combo.currentData())
         dungeons = training_options.dungeons_in(category)
         self.dungeon_combo.blockSignals(True)
         try:
             self.dungeon_combo.clear()
             dungeons = list(dungeons)
-            self.dungeon_combo.addItems(dungeons)
+            for dungeon in dungeons:
+                self.dungeon_combo.addItem(display_value_text(dungeon), dungeon)
             _set_option_notes(self.dungeon_combo, dungeons)
-            index = self.dungeon_combo.findText(selected)
+            index = self.dungeon_combo.findData(selected)
             if index < 0:
                 index = 0
             self.dungeon_combo.setCurrentIndex(index)
@@ -222,13 +224,13 @@ class QueueEntryRow(QWidget):
     def set_position(self, index: int, total: int) -> None:
         self.position_label.setText(str(index + 1))
         self.drag_handle.setAccessibleName(_tr(
-            f"拖动排序：第 {index + 1} 条", f"Reorder handle: entry {index + 1}",
+            f"拖动排序：第 {index + 1} 条", f"Reorder handle: entry {index + 1}", f"拖動排序：第 {index + 1} 條",
         ))
 
     def item(self) -> training_queue.QueueItem:
         return training_queue.QueueItem(
-            category=str(self.category_combo.currentText()),
-            dungeon=str(self.dungeon_combo.currentText()),
+            category=str(self.category_combo.currentData()),
+            dungeon=str(self.dungeon_combo.currentData()),
             rounds=int(self.rounds_input.value()),
         )
 

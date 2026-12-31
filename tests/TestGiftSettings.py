@@ -372,6 +372,11 @@ class GiftSummaryTests(unittest.TestCase):
         self.assertNotIn("阿芙", only)
         self.assertIn("已关闭", _gift_summary(rules.GiftConfig()))
 
+    def test_traditional_summary_translates_allowlist_scope(self):
+        cfg.language = Language.CHINESE_TRADITIONAL
+        summary = _gift_summary(rules.GiftConfig(enabled=True, only=("阿芙",)))
+        self.assertIn("僅送名單內 1 位", summary)
+
     def test_summary_handles_invalid_values_without_guessing(self):
         for bad in ({"Gift Recipients Per Day": 99}, {"Gift Coin Reserve": -1},
                     {"Gift Only For": "阿芙"}, None, []):

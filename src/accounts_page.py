@@ -390,7 +390,8 @@ class AccountsPage(CustomTab):
         self.table.setVisible(has_entries)
         self.empty_label.setVisible(not has_entries)
         self.list_header.set_count(
-            _tr(f"{len(self._entries)} 个账号", f"{len(self._entries)} account(s)")
+            _tr(f"{len(self._entries)} 个账号", f"{len(self._entries)} account(s)",
+                f"{len(self._entries)} 個賬號")
             if has_entries else ""
         )
         self.table.setRowCount(len(self._entries))
@@ -567,7 +568,7 @@ class AccountsPage(CustomTab):
             self._set_status(str(error))
             return
         except Exception as error:  # noqa: BLE001 - a failed write must stay visible
-            self._set_status(_tr(f"保存失败：{error}", f"Could not save: {error}"))
+            self._set_status(_tr(f"保存失败：{error}", f"Could not save: {error}", f"保存失敗：{error}"))
             return
         self._server = server
         self._schedule = schedule

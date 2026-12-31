@@ -21,7 +21,7 @@ from ok.ui.qt.kit.theme import theme
 from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src.ui_page_parts import PageHeader
-from src.ui_text import tr as _tr
+from src.ui_text import display_value_text, tr as _tr
 
 from . import advice, model, roster
 from .model import EMPTY, KINDS, AxisError, Step
@@ -288,7 +288,8 @@ class AxisPage(CustomTab):
         for i in range(model.TEAM_LIMIT):
             column = QVBoxLayout()
             column.setSpacing(5)
-            column.addWidget(Label(_tr(f'{i + 1} 号', f'Slot {i + 1}'), 'secondary', team_card))
+            column.addWidget(Label(_tr(f'{i + 1} 号', f'Slot {i + 1}', f'{i + 1} 號'),
+                                   'secondary', team_card))
             field = QFrame(team_card)
             field.setObjectName('axisTeamField')
             field.setFixedHeight(38)
@@ -304,7 +305,7 @@ class AxisPage(CustomTab):
             edit = TeamNameEdit(field)
             edit.setObjectName('axisTeamEdit')
             edit.setMaxLength(model.TEAM_NAME_LIMIT)
-            edit.setPlaceholderText(_tr(f'{i + 1} 号位（空）', f'Slot {i + 1} (empty)'))
+            edit.setPlaceholderText(_tr(f'{i + 1} 号位（空）', f'Slot {i + 1} (empty)', f"{i + 1} 號位（空）"))
             completer = QCompleter(known_names, edit)
             completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
             completer.setFilterMode(Qt.MatchFlag.MatchContains)
@@ -413,14 +414,14 @@ class AxisPage(CustomTab):
         cl.addWidget(Label(_tr('类型', 'Kind'), 'secondary', self.custom_panel))
         self.kind_combo = ComboBox(parent=self.custom_panel)
         for kind, info in KINDS.items():
-            label = info.name + (f'（{info.label}）' if info.label else '')
+            label = display_value_text(info.name) + (f'（{display_value_text(info.label)}）' if info.label else '')
             self.kind_combo.addItem(label, kind)
         self.kind_combo.currentIndexChanged.connect(self._sync_add_controls)
         cl.addWidget(self.kind_combo)
         cl.addWidget(Label(_tr('位置', 'Slot'), 'secondary', self.custom_panel))
         self.slot_combo = ComboBox(parent=self.custom_panel)
         for i in range(1, model.TEAM_LIMIT + 1):
-            self.slot_combo.addItem(_tr(f'{i} 号位', f'Slot {i}'), i)
+            self.slot_combo.addItem(_tr(f'{i} 号位', f'Slot {i}', f"{i} 號位"), i)
         cl.addWidget(self.slot_combo)
         self.seconds_box = QDoubleSpinBox(self.custom_panel)
         self.seconds_box.setDecimals(1)
@@ -637,6 +638,7 @@ class AxisPage(CustomTab):
         self.palette_title.setText(_tr(
             f'点一下加到「{name}」的最后',
             f'Click an action card to add to the end of {name}',
+            f'點一下加到「{name}」的最後',
         ))
 
     def _fill_palette(self, team):
@@ -889,7 +891,7 @@ class AxisPage(CustomTab):
         self._show_editor(True)
         self._fill_form()
         self._refresh_state()
-        self._say(_tr(f'已新建「{saved}」。填好队伍和循环步骤后就能用。', f'Created "{saved}". Fill in the team and loop to make it usable.'))
+        self._say(_tr(f'已新建「{saved}」。填好队伍和循环步骤后就能用。', f'Created "{saved}". Fill in the team and loop to make it usable.', f"已新建「{saved}」。填好隊伍和循環步驟後就能用。"))
         return True
 
     def create_sample(self):
@@ -901,7 +903,7 @@ class AxisPage(CustomTab):
         if not self.create(source):
             return False
         self._say(_tr(f'已放好示例「{self.current}」，可以照着队伍和自己的习惯改。',
-                      f'Placed sample "{self.current}"; adjust it for your team.'))
+                      f'Placed sample "{self.current}"; adjust it for your team.', f"已放好示例「{self.current}」，可以照著隊伍和自己的習慣改。"))
         return True
 
     def suggest(self, ask=True):
@@ -941,7 +943,7 @@ class AxisPage(CustomTab):
             return False
         name = self.current
         if ask and not confirm(self, _tr('删除轴', 'Delete axis'),
-                               _tr(f'确定删除「{name}」吗？删除后不能恢复。', f'Delete "{name}"? This cannot be undone.')):
+                               _tr(f'确定删除「{name}」吗？删除后不能恢复。', f'Delete "{name}"? This cannot be undone.', f"確定刪除「{name}」嗎？刪除後不能恢復。")):
             return False
         try:
             self.store.delete(name)
@@ -951,7 +953,7 @@ class AxisPage(CustomTab):
         self.axis = None
         self.current = ''
         self.reload()
-        self._say(_tr(f'已删除「{name}」。', f'Deleted "{name}".'))
+        self._say(_tr(f'已删除「{name}」。', f'Deleted "{name}".', f"已刪除「{name}」。"))
         return True
 
     def rename(self, value=None):
@@ -983,7 +985,7 @@ class AxisPage(CustomTab):
         self._fill_pick(self.store.names(), saved)
         self._fill_form()
         self._refresh_state()
-        self._say(_tr(f'已改名为「{saved}」。', f'Renamed to "{saved}".'))
+        self._say(_tr(f'已改名为「{saved}」。', f'Renamed to "{saved}".', f"已改名為「{saved}」。"))
         return True
 
     def _title_edited(self):
@@ -1065,7 +1067,7 @@ class AxisPage(CustomTab):
         self._show_editor(True)
         self._fill_form()
         self._refresh_state()
-        added = _tr(f'已导入为「{saved}」', f'Imported as "{saved}"')
+        added = _tr(f'已导入为「{saved}」', f'Imported as "{saved}"', f"已導入為「{saved}」")
         self._say(added + (_tr('（原来的名字已有轴，没有覆盖）。', ' (the original name was taken; nothing was overwritten).')
                            if free != axis.name else '。'))
         return True
@@ -1146,8 +1148,11 @@ class AxisPage(CustomTab):
             step = Step(kind, 0, value, bool(optional and info.lit), bool(joined))
         steps = getattr(self.axis, section) + (step,)
         if self._apply(replace(self.axis, **{section: steps}), select=(section, len(steps) - 1)):
-            self._say(_tr(f'已加到「{"启动" if section == "opening" else "循环"}」末尾。',
-                          'Appended to the end of the section.'))
+            self._say(_tr(
+                f'已加到「{"启动" if section == "opening" else "循环"}」末尾。',
+                'Appended to the end of the section.',
+                f'已加到「{"啟動" if section == "opening" else "循環"}」末尾。',
+            ))
             return True
         return False
 
