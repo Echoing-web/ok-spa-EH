@@ -12,6 +12,9 @@ import unicodedata
 
 COSTS = (4, 6, 15, 20)
 CURRENCY_PER_COST = 1000
+BALANCE_REGION = (1735, 29, 1843, 91)
+# Fallback spanning both lobby (1621..1759) and settlement (1738..1868) balance pills.
+BALANCE_WIDE_REGION = (1567, 33, 1878, 87)
 # Idle stamina keeps recovering during the claim click and receipt animation.
 # One point can arrive between the ready and paid OCR reads, so the receipt may
 # show a deduction one point smaller than the displayed cost.  Larger drift is
@@ -160,7 +163,11 @@ def read_reward(frame, read_words, *, two_buttons=False, expected_cost=None,
         return None
     if tuple(frame.shape[:2]) != (1080, 1920):
         return None
-    balance_words = read_words((1735, 29, 1843, 91))
+    balance_words = read_words(BALANCE_REGION)
+    if len(tuple(balance_words or ())) != 1 or parse_balance(tuple(balance_words)[0]) is None:
+        wide = read_words(BALANCE_WIDE_REGION)
+        if wide:
+            balance_words = wide
     if not balance_words:
         return None
     dx = -93 if two_buttons else 0
@@ -190,6 +197,8 @@ def read_reward(frame, read_words, *, two_buttons=False, expected_cost=None,
 
 
 __all__ = [
+    "BALANCE_REGION",
+    "BALANCE_WIDE_REGION",
     "COSTS",
     "CURRENCY_PER_COST",
     "RECEIPT_RECOVERY_TOLERANCE",
