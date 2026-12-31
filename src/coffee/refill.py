@@ -21,6 +21,7 @@ CANCEL_WORDS = ("取消",)
 FORBIDDEN_REFILL_WORDS = (
     "反应釜晶体", "哲人石", "哲石炼取", "¥", "￥",
     "充值", "购买", "付费", "支付", "扣费", "现金",
+    "续费", "续订", "月卡", "购入", "直购", "抽卡", "招募",
 )
 FULL_WORDS = ("已满",)
 INVENTORY_COUNT_PATTERNS = (
@@ -40,7 +41,7 @@ class RefillLayout:
     cancel_region: tuple[int, int, int, int] = (628, 724, 943, 784)
     confirm_region: tuple[int, int, int, int] = (972, 682, 1287, 790)
     inventory_region: tuple[int, int, int, int] = (450, 360, 1350, 680)
-    energy_region: tuple[int, int, int, int] = (1567, 33, 1785, 87)
+    energy_region: tuple[int, int, int, int] = (1567, 33, 1878, 87)
     receipt_region: tuple[int, int, int, int] = (300, 150, 1500, 900)
     after_inventory_region: tuple[int, int, int, int] | None = None
     after_energy_region: tuple[int, int, int, int] | None = None
@@ -162,8 +163,9 @@ def parse_modal_words(*, title_words=(), desc_words=(), cancel_words=(),
         return RefillModalView(
             reason="未识别到「空闲行程补充」弹窗", title=title, desc=desc)
     full_text = title + desc
+    guard_text = full_text + cancel + confirm + _joined(count_words)
     forbidden = tuple(
-        word for word in FORBIDDEN_REFILL_WORDS if word in full_text)
+        word for word in FORBIDDEN_REFILL_WORDS if word in guard_text)
     consume_count = _unique_count(_CONSUME_PATTERN, desc)
     exchange_count = _unique_count(_EXCHANGE_PATTERN, desc)
     return RefillModalView(
@@ -199,9 +201,13 @@ def decide_refill_modal(view, *, energy_before=None):
     if view.screen == "select":
         if view.consume_count != 1:
             return "cancel", "未确认消耗数量为 1 个行程计划表"
+        if view.exchange_count not in (None, 1):
+            return "cancel", "未确认兑换次数为 1"
     elif view.screen == "exchange":
         if view.exchange_count != 1:
             return "cancel", "未确认兑换次数为 1"
+        if view.consume_count not in (None, 1):
+            return "cancel", "未确认消耗数量为 1 个行程计划表"
     else:
         return "cancel", "未确认补体弹窗阶段"
     if view.count_before is None:

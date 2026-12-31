@@ -1044,6 +1044,111 @@ class TestAutoCoffeeTaskSettings(unittest.TestCase):
         self.assertEqual(task.icon, task_icon("coffee_idle"))
         self.assertEqual(task.name, "Coffee Idle Cleanup")
 
+    def test_refill_forbidden_words_checked_in_buttons_and_cross_counts(self):
+        for override in (
+            {"confirm_words": ("确认购买",)},
+            {"cancel_words": ("续订",)},
+            {"count_words": ("拥有1月卡",)},
+            {"desc_words": ("消耗 1 行程计划表 兑换次数:2",)},
+            {"desc_words": ("消耗 2 行程计划表 兑换次数:1",)},
+        ):
+            base = dict(
+                title_words=("空闲行程补充",),
+                desc_words=("消耗 1 行程计划表 补充 60 空闲行程",),
+                cancel_words=("取消",),
+                confirm_words=("确认",),
+                count_words=("拥有2",),
+                energy_words=("50/300",),
+            )
+            base.update(override)
+            action, _why = decide_refill_modal(parse_modal_words(**base))
+            self.assertEqual(action, "cancel", override)
+
+    def test_balance_wide_fallback_reads_unclipped_settlement_and_lobby_balance(self):
+        from src.coffee import bill, reward
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        lobby_reads = {reward.BALANCE_WIDE_REGION: ("204/300",)}
+        got_lobby = reward.read_reward(
+            frame,
+            lambda region: {
+                (864, 372, 1054, 450): ("获得道具",),
+                (1190, 900, 1384, 953): ("消耗：20",),
+                (895, 574, 1026, 657): ("1/1",),
+                (895, 705, 1034, 768): ("20000",),
+                (1228, 958, 1346, 1012): ("领取奖励",),
+                (899, 534, 1026, 648): ("1/1",),
+                **lobby_reads,
+            }.get(tuple(region), ()),
+            expected_cost=20,
+        )
+        self.assertEqual(got_lobby, ready(204, 300, 20))
+        peak = bill.read_peak_bill(
+            frame,
+            lambda region: {
+                bill.PEAK_BALANCE_WIDE_REGION: ("268/300",),
+                bill.PEAK_FRACTION_REGION: ("9/9",),
+                bill.PEAK_COINS_REGION: ("18000",),
+                bill.PEAK_COST_REGION: ("消耗：18",),
+            }.get(tuple(region), ()),
+        )
+        self.assertEqual(peak.energy, 268)
+        self.assertEqual(peak.cap, 300)
+
+
+
+    def test_refill_forbidden_words_checked_in_buttons_and_cross_counts(self):
+        for override in (
+            {"confirm_words": ("确认购买",)},
+            {"cancel_words": ("续订",)},
+            {"count_words": ("拥有1月卡",)},
+            {"desc_words": ("消耗 1 行程计划表 兑换次数:2",)},
+            {"desc_words": ("消耗 2 行程计划表 兑换次数:1",)},
+        ):
+            base = dict(
+                title_words=("空闲行程补充",),
+                desc_words=("消耗 1 行程计划表 补充 60 空闲行程",),
+                cancel_words=("取消",),
+                confirm_words=("确认",),
+                count_words=("拥有2",),
+                energy_words=("50/300",),
+            )
+            base.update(override)
+            action, _why = decide_refill_modal(parse_modal_words(**base))
+            self.assertEqual(action, "cancel", override)
+
+    def test_balance_wide_fallback_reads_unclipped_settlement_and_lobby_balance(self):
+        from src.coffee import bill, reward
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        self.assertGreaterEqual(RefillLayout().energy_region[2], 1868)
+        self.assertLessEqual(RefillLayout().energy_region[0], 1621)
+
+        def wide_reward_reader(region):
+            return {
+                reward.BALANCE_REGION: ("268",),  # simulated clipped tight box
+                reward.BALANCE_WIDE_REGION: ("268/300",),
+                (864, 372, 1054, 450): ("营业完成",),
+                (1190, 900, 1384, 953): ("消耗:20",),
+                (895, 574, 1026, 657): ("1/1", "耗费空闲行程"),
+                (895, 705, 1034, 768): ("20000",),
+                (1228, 958, 1346, 1012): ("领取奖励",),
+            }.get(tuple(region), ())
+
+        self.assertEqual(read_reward(frame, wide_reward_reader), ready(268, 300, 20))
+
+        def wide_bill_reader(region):
+            return {
+                bill.PEAK_BALANCE_REGION: (),
+                bill.PEAK_BALANCE_WIDE_REGION: ("268/300",),
+                bill.PEAK_FRACTION_REGION: ("9/9", "耗费空闲行程"),
+                bill.PEAK_COINS_REGION: ("18000",),
+                bill.PEAK_COST_REGION: ("消耗:18",),
+            }.get(tuple(region), ())
+
+        parsed = bill.read_peak_bill(frame, wide_bill_reader)
+        self.assertEqual(parsed, bill.PeakBill(268, 300, 9, 9, 18, 18000, False))
+
 
 if __name__ == "__main__":
     unittest.main()

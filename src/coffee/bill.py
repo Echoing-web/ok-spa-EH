@@ -21,6 +21,7 @@ CURRENCY_PER_COST = 1000
 PEAK_MINUS_POINT = (795, 525)  # 1920x1080 canonical, scaled from 720p (530, 350)
 PEAK_MINUS_REGION = (720, 470, 880, 580)
 PEAK_BALANCE_REGION = (1735, 29, 1843, 91)
+PEAK_BALANCE_WIDE_REGION = (1567, 33, 1878, 87)
 PEAK_FRACTION_REGION = (895, 574, 1026, 657)
 PEAK_COINS_REGION = (890, 710, 1040, 765)
 PEAK_COST_REGION = (1190, 900, 1384, 953)
@@ -112,8 +113,13 @@ def read_peak_bill(frame, read_words):
         return None
     if tuple(frame.shape[:2]) != (1080, 1920):
         return None
+    balance_words = read_words(PEAK_BALANCE_REGION)
+    if _parse_balance(balance_words) is None:
+        wide = read_words(PEAK_BALANCE_WIDE_REGION)
+        if wide:
+            balance_words = wide
     return parse_peak_bill(
-        balance_words=read_words(PEAK_BALANCE_REGION),
+        balance_words=balance_words,
         fraction_words=read_words(PEAK_FRACTION_REGION),
         coins_words=read_words(PEAK_COINS_REGION),
         cost_words=read_words(PEAK_COST_REGION),
@@ -140,6 +146,7 @@ def verify_peak_receipt(before, after):
 __all__ = [
     "CURRENCY_PER_COST",
     "PEAK_BALANCE_REGION",
+    "PEAK_BALANCE_WIDE_REGION",
     "PEAK_COINS_REGION",
     "PEAK_COST_PER_SHARE",
     "PEAK_COST_REGION",
