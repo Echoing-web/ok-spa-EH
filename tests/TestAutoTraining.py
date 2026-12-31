@@ -45,6 +45,7 @@ from src.training_flow import (EXERCISE, Scene, TrainingExhausted, TrainingSkip,
                                _battle_finished,
                                _difficulty, _energy, _goal_choice, _goal_layout,
                                _goal_shift, _goal_scroll_step, _goal_words,
+                               _list_target,
                                _reward_marker,
                                _same_view, _stamina_cost, _turn_anchor_x,
                                _weekly_attempts, _weekly_list_target, _weekly_party,
@@ -400,6 +401,79 @@ class TestTrainingFlowRecognition(unittest.TestCase):
         height, width = text.shape[:2]
         frame[546:546 + height, 1055:1055 + width] = text
         return frame
+
+    def test_list_card_uses_the_measured_go_and_price_cutoffs_without_dropping_guards(self):
+        frame = np.full((1080, 1920, 3), 220, np.uint8)
+        scores = {
+            "training_heading": (.882, (650, 230)),
+            "training_prep_entry": (.764, (300, 320)),
+            "training_catalog_active": (.865, (270, 310)),
+            "training_book": (.888, (800, 364)),
+            "training_go": (.851, (880, 499)),
+            "training_catalog_price": (.852, (780, 499)),
+        }
+
+        def hit(name, left, top, right, bottom, threshold=.86):
+            if name not in scores:
+                return None
+            score, point = scores[name]
+            return point if score >= threshold else None
+
+        self.assertEqual(_list_target(frame, hit, "实战锻炼"), ("list", (880, 499)))
+        # Pin the wider margin needed for normalized frames: .81/.83 sit just
+        # above the new cutoffs and below the old .83/.86 ones.
+        scores["training_go"] = (.81, (880, 499))
+        scores["training_catalog_price"] = (.83, (780, 499))
+        self.assertEqual(_list_target(frame, hit, "实战锻炼"), ("list", (880, 499)))
+        scores["training_go"] = (.851, (880, 499))
+        scores["training_catalog_price"] = (.852, (780, 499))
+        # The notice, price/button alignment and white-pixel guards stay strict.
+        scores["training_notice"] = (.95, (950, 400))
+        self.assertIsNone(_list_target(frame, hit, "实战锻炼"))
+        del scores["training_notice"]
+        scores["training_catalog_price"] = (.852, (680, 499))
+        self.assertIsNone(_list_target(frame, hit, "实战锻炼"))
+        scores["training_catalog_price"] = (.852, (780, 499))
+        dark = frame.copy()
+        dark[490:508, 821:843] = 0
+        self.assertIsNone(_list_target(dark, hit, "实战锻炼"))
+        scores["training_go"] = (.79, (880, 499))
+        self.assertIsNone(_list_target(frame, hit, "实战锻炼"))
+
+    def test_dim_fee_detail_still_uses_difficulty_if_the_enter_button_matches(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        scores = {"training_fee": (.7385, (1700, 920)),
+                  "training_enter": (.9368, (1650, 990))}
+
+        def hit(name, left, top, right, bottom, threshold=.90):
+            if name not in scores:
+                return None
+            score, point = scores[name]
+            return point if score >= threshold else None
+
+        with patch("src.training_flow._difficulty",
+                   return_value=Scene("difficulty", (210, 257))) as difficulty:
+            view = recognize(frame, object(), hit, target=EXERCISE)
+        self.assertEqual(view, Scene("difficulty", (210, 257)))
+        difficulty.assert_called_once()
+
+    def test_dim_roam_icon_is_accepted_when_the_training_tab_and_masks_pass(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[225:255, 251:295] = 180
+        scores = {"roam": (.8664, (390, 236)),
+                  "training_nav_tab": (.9481, (660, 238)),
+                  "foot": (.9908, (280, 800))}
+
+        def hit(name, left, top, right, bottom, threshold=.90):
+            if name not in scores:
+                return None
+            score, point = scores[name]
+            return point if score >= threshold else None
+
+        self.assertEqual(navigation_scene(frame, object(), hit), Scene("roam", (660, 238)))
+        dark = frame.copy()
+        dark[225:255, 251:295] = 0
+        self.assertEqual(navigation_scene(dark, object(), hit).page, "unknown")
 
     def test_faded_reward_needs_the_exact_interaction_on_the_same_line(self):
         frame = self.interaction_frame()
@@ -2664,12 +2738,66 @@ class TestTrainingFlowExit(unittest.TestCase):
         self.assertEqual(caught.exception.code, "stopped")
         self.assertEqual(session.clicks, [])
 
-    def test_goto_list_never_presses_escape_at_a_training_entrance(self):
+    def test_goto_list_waits_through_gate_walk_instead_of_skipping(self):
         flow, session, _ = self.make_flow([Scene("gate_walk")])
-        with self.assertRaises(TrainingSkip):
+        with self.assertRaisesRegex(RuntimeError, "历练入口过渡动画结束后未确认可操作页面"):
             flow.goto_list()
         self.assertEqual(session.clicks, [])
         self.assertEqual(session.keys, [])
+
+    def test_goto_list_continues_after_the_gate_walk_transition_settles(self):
+        prep = Scene("prep", (352, 424), energy=90)
+        target = Scene("list", (1240, 145), energy=90)
+        flow, session, _ = self.make_flow([
+            Scene("gate_walk"), Scene("gate_walk"),
+            Scene("world"), Scene("world"),
+            prep, prep,
+            prep,
+            target, target,
+        ])
+
+        self.assertEqual(flow.goto_list(), target)
+        self.assertEqual(session.keys, ["f2"])
+        self.assertEqual(len(session.clicks), 1)
+
+    def test_goto_list_exits_an_existing_result_page_before_navigating(self):
+        result = Scene("result", (700, 980))
+        prep = Scene("prep", (352, 424), energy=90)
+        target = Scene("list", (1240, 145), energy=90)
+        flow, session, _ = self.make_flow([
+            result, result, result,
+            Scene("world"), Scene("world"),
+            prep, prep,
+            prep,
+            target, target,
+        ])
+
+        self.assertEqual(flow.goto_list(), target)
+        self.assertEqual(session.keys, ["f2"])
+        self.assertEqual(len(session.clicks), 2)
+        self.assertAlmostEqual(session.clicks[0][0], 700 * 1280 / 1920)
+        self.assertAlmostEqual(session.clicks[0][1], 980 * 720 / 1080)
+        self.assertAlmostEqual(session.clicks[1][0], 352 * 1280 / 1920)
+
+    def test_goto_list_opens_the_entry_prompt_then_backs_out_of_the_detail_page(self):
+        prompt = Scene("open_prompt")
+        difficulty = Scene("difficulty", (210, 257))
+        prep = Scene("prep", (352, 424), energy=90)
+        target = Scene("list", (1240, 145), energy=90)
+        flow, session, _ = self.make_flow([
+            prompt, prompt, prompt,
+            difficulty, difficulty,
+            Scene("world"), Scene("world"),
+            prep, prep,
+            prep,
+            target, target,
+        ])
+
+        self.assertEqual(flow.goto_list(), target)
+        self.assertEqual(session.keys,
+                         [keybindings.key_for("interact"), "esc", "f2"])
+        self.assertEqual(len(session.clicks), 1)
+        self.assertAlmostEqual(session.clicks[0][0], 352 * 1280 / 1920)
 
     def test_goto_list_opens_training_from_world_with_f2(self):
         prep = Scene("prep", (352, 424), energy=90)
@@ -4651,6 +4779,97 @@ class TestWeeklyTrainingRecognition(unittest.TestCase):
                                 ((670, 600) if name == "training_x2" else None),
                                 target="永恒与瞬息")
         self.assertEqual(doubled.page, "unknown")
+
+    def test_payout_accepts_measured_multiplier_scores_and_strips_leading_new_from_ocr(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[746:780, 1028:1070] = 220
+        frame[472:483, 1309:1320] = 220
+        scores = {
+            "training_payout": (.931, (544, 291)),
+            "training_confirm": (.942, (1132, 762)),
+            "training_confirm_text": (.671, (770, 373)),
+            "training_x1": (.823, (805, 478)),
+            "training_x2": (.791, (842, 612)),
+        }
+        thresholds = {}
+
+        def hit(name, left, top, right, bottom, threshold=.90):
+            thresholds[name] = threshold
+            if name == "training_selected":
+                score, point = ((.963, (1314, 476)) if top == 451
+                                else (0, (1314, 611)))
+            elif name == "training_clear1":
+                score, point = ((.958, (1314, 611)) if top == 585
+                                else (0, (1314, 476)))
+            elif name == "training_clear":
+                return None
+            else:
+                score, point = scores.get(name, (0, None))
+            return point if score and score >= threshold else None
+
+        lines = {"first": " 新·x30获取奖励。 ", "second": "x60获取2倍奖励"}
+
+        def fake_read(task, frame, region):
+            if region == (761, 451, 941, 508):
+                return [self._word(lines["first"], 851, 479)]
+            if region == (763, 585, 1013, 640):
+                return [self._word(lines["second"], 888, 612)]
+            return []
+
+        with patch("src.training_flow._read", side_effect=fake_read), patch(
+                "src.training_flow._balance", return_value=240):
+            view = recognize(frame, object(), hit, target="实战锻炼")
+        self.assertEqual(view, Scene("single", (1132, 762), 240, alternate=(1314, 611)))
+        self.assertEqual(thresholds["training_confirm_text"], .55)
+        self.assertEqual(thresholds["training_x1"], .72)
+        self.assertEqual(thresholds["training_x2"], .70)
+
+        lines["second"] = "x60获取3倍奖励"
+        with patch("src.training_flow._read", side_effect=fake_read), patch(
+                "src.training_flow._balance", return_value=240):
+            self.assertEqual(recognize(frame, object(), hit, target="实战锻炼").page,
+                             "unknown")
+
+    def test_weekly_payout_uses_the_same_measured_scores_but_keeps_x2_rejection_strict(self):
+        frame = self._frame(fill=220)
+        scores = {
+            "training_payout": (.931, (544, 291)),
+            "training_confirm": (.942, (1132, 762)),
+            "training_confirm_text": (.671, (770, 373)),
+            "training_x1": (.823, (805, 478)),
+            # A stray x2 scoring .823 must stay below the strict .85 rejection cutoff.
+            "training_x2": (.823, (842, 612)),
+            "training_selected": (.963, (1314, 476)),
+        }
+        thresholds = {}
+
+        def hit(name, left, top, right, bottom, threshold=.90):
+            thresholds[name] = threshold
+            if name not in scores:
+                return None
+            score, point = scores[name]
+            return point if score >= threshold else None
+
+        lines = {"text": " 新 · x60获取奖励 "}
+
+        def fake_read(task, frame, region):
+            if region == (761, 451, 941, 508):
+                return [self._word(lines["text"], 851, 479)]
+            return []
+
+        with patch("src.training_flow._read", side_effect=fake_read), patch(
+                "src.training_flow._balance", return_value=240):
+            view = recognize(frame, object(), hit, target="永恒与瞬息")
+        self.assertEqual(view, Scene("weekly_single", (1132, 762), 240))
+        self.assertEqual(thresholds["training_confirm_text"], .55)
+        self.assertEqual(thresholds["training_x1"], .72)
+        self.assertEqual(thresholds["training_x2"], .85)
+
+        lines["text"] = "新x30获取奖励"
+        with patch("src.training_flow._read", side_effect=fake_read), patch(
+                "src.training_flow._balance", return_value=240):
+            self.assertEqual(recognize(frame, object(), hit, target="永恒与瞬息").page,
+                             "unknown")
 
     def test_weekly_party_page_is_recognized_only_outside_a_prompt(self):
         frame = self._frame()

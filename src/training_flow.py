@@ -125,12 +125,34 @@ _WEEKLY_ATTEMPTS = re.compile(r"本周可收取奖励次数:?(\d+)/(\d+)")
 # target card, and every post-click check remain strict.
 _HEADING_SCORE = .86
 _TAB_SCORE = .73
+# On a real 1920x1080 normalized frame the training list card scored .852 for
+# the price and .851 for 「前往」 (live .868/.860), while every other list
+# criterion passed.  Lower only these two evidence cutoffs; the card title,
+# selected marker, price/button alignment and white-pixel check stay in place.
+_CATALOG_PRICE_SCORE = .82
+_CATALOG_GO_SCORE = .80
 # On a real 1600x900 WGC frame normalized to 1920x1080, the unselected
 # 「历练」 tab inside the F2 to-do panel scored 0.879 while the selected
 # 「城中漫游」 tab and the bottom-left foot glyph scored 0.922 and 0.983.
 # Unrelated screens stay below 0.34, and the brightness checks below still
 # have to pass, so .85 keeps a wide margin without accepting a wrong tab.
 _NAV_TAB_SCORE = .85
+# The detail-page 「消耗」 fee template scored .739-.753 on the reported frames
+# and at most .26 on fifteen unrelated frames.  The difficulty rows and
+# subsequent update/enter recognition still gate every click.
+_FEE_SCORE = .65
+# The roam tab scored .866-.883 on the reported frames (reference .922) while
+# the other navigation-tab and brightness checks below passed; unrelated
+# screens stayed below .34.
+_ROAM_SCORE = .85
+# Reward-multiplier dialog: confirm copy scored .671, x1 .823 and x2 .791 on
+# real frames.  Selection markers, dot counts, balance and brightness remain
+# strict; the weekly dialog keeps the stricter x2 rejection cutoff because it
+# must never show a second multiplier row.
+_PAYOUT_CONFIRM_TEXT_SCORE = .55
+_PAYOUT_X1_SCORE = .72
+_PAYOUT_X2_SCORE = .70
+_WEEKLY_PAYOUT_X2_REJECT_SCORE = .85
 # Camera deltas live in camera_control and are re-exported above for callers
 # and tests that calibrate the training reward search.
 _TURNS = {"reward_" + name: name
@@ -356,6 +378,21 @@ def _read(task, frame, region):
     return words
 
 
+def _payout_line_matches(words, expected):
+    """Match one OCR payout row after removing noise around the reward text.
+
+    Live OCR occasionally prefixes the first row with a stray 「新」 and may
+    include whitespace or punctuation.  Only a single row is accepted, and the
+    expected reward phrase must still appear verbatim inside the normalised
+    row so a wrong multiplier or wrong reward text remains unknown.
+    """
+    if len(words) != 1:
+        return False
+    text = unicodedata.normalize("NFKC", str(words[0].text or "")).casefold()
+    text = re.sub(r"[\s·•:：,，.。!！?？]", "", text).removeprefix("新")
+    return expected in text
+
+
 def _energy(words):
     right = [word for word in words if word.x > .74 and word.y < .14]
     labels = [word for word in right if word.text.startswith("精力")]
@@ -459,8 +496,9 @@ def _list_target(frame, hit, target):
     if not 360 <= button_y <= 804:
         return None
     point = find("go" if group == "日常筹备" else "potential_go",
-                 x - 52, button_y - 29, x + 53, button_y + 29, .83)
-    price = find("catalog_price", x - 133, button_y - 27, x - 53, button_y + 27)
+                 x - 52, button_y - 29, x + 53, button_y + 29, _CATALOG_GO_SCORE)
+    price = find("catalog_price", x - 133, button_y - 27, x - 53, button_y + 27,
+                 _CATALOG_PRICE_SCORE)
     if (point and price and abs(point[1] - price[1]) <= 6
             and 80 <= point[0] - price[0] <= 104
             and (frame[point[1] - 9:point[1] + 9, x - 50:x - 28, :3].min(axis=2) > 155).mean() > .75):
@@ -1178,12 +1216,15 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
         if weekly:
             # 重案回顾领奖弹窗只有 x1 的单倍选项「消耗x60获取奖励」，没有 x2；
             # 出现双倍选项或文字不符时必须当作未知页面，绝不照着普通页点击。
-            if not (confirm and mark("confirm_text", 513, 337, 1039, 415)
-                    and mark("x1", 673, 439, 963, 521, .85)
-                    and not mark("x2", 669, 567, 1004, 669, .85)):
+            if not (confirm
+                    and mark("confirm_text", 513, 337, 1039, 415,
+                             _PAYOUT_CONFIRM_TEXT_SCORE)
+                    and mark("x1", 673, 439, 963, 521, _PAYOUT_X1_SCORE)
+                    and not mark("x2", 669, 567, 1004, 669,
+                                 _WEEKLY_PAYOUT_X2_REJECT_SCORE)):
                 return unknown
-            texts = tuple(word.text.lower() for word in _read(task, frame, (761, 451, 941, 508)))
-            if texts != ("x60获取奖励",):
+            if not _payout_line_matches(
+                    _read(task, frame, (761, 451, 941, 508)), "x60获取奖励"):
                 return unknown
             energy = _balance(task, frame, 1742)
             if (energy is None or frame[746:780, 1028:1070, :3].mean() < 165
@@ -1191,13 +1232,16 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
                     or (frame[472:483, 1309:1320, :3].min(axis=2) > 93).sum() < 45):
                 return unknown
             return Scene("weekly_single", confirm, energy)
-        if not (confirm and mark("confirm_text", 513, 337, 1039, 415)
-                and mark("x1", 673, 439, 963, 521, .85)
-                and mark("x2", 669, 567, 1004, 669, .85)):
+        if not (confirm
+                and mark("confirm_text", 513, 337, 1039, 415,
+                         _PAYOUT_CONFIRM_TEXT_SCORE)
+                and mark("x1", 673, 439, 963, 521, _PAYOUT_X1_SCORE)
+                and mark("x2", 669, 567, 1004, 669, _PAYOUT_X2_SCORE)):
             return unknown
-        texts = [tuple(word.text.lower() for word in _read(task, frame, roi))
-                 for roi in ((761, 451, 941, 508), (763, 585, 1013, 640))]
-        if texts != [("x30获取奖励",), ("x60获取2倍奖励",)]:
+        if not (_payout_line_matches(
+                    _read(task, frame, (761, 451, 941, 508)), "x30获取奖励")
+                and _payout_line_matches(
+                    _read(task, frame, (763, 585, 1013, 640)), "x60获取2倍奖励")):
             return unknown
         energy = _balance(task, frame, 1742)
         if energy is None or frame[746:780, 1028:1070, :3].mean() < 165:
@@ -1276,7 +1320,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
         party = _weekly_party(task, frame)
         if party and not key:
             return Scene("party", party)
-    if mark("fee", 1553, 877, 1808, 964):
+    if mark("fee", 1553, 877, 1808, 964, _FEE_SCORE):
         enter = mark("enter", 1525, 950, 1817, 1035, .83)
         return _difficulty(frame, task, hit, target, enter) if enter else unknown
     if _locked_detail(frame, hit):
@@ -1296,7 +1340,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
 
 def navigation_scene(frame, task, hit):
     """Recognise world/menu/roam/todo pages from the same 1920x1080 frame."""
-    if hit("roam", 290, 191, 497, 281, .90):
+    if hit("roam", 290, 191, 497, 281, _ROAM_SCORE):
         point = hit("training_nav_tab", 547, 200, 775, 276, _NAV_TAB_SCORE)
         if (point and hit("foot", 215, 732, 352, 880, .90)
                 and frame[225:255, 251:295, :3].mean() > 135
@@ -1788,12 +1832,37 @@ class TrainingFlow:
             panel_pages |= {"goal", "goal_tab"}
         self._entry_popup_clicks = 0
         self._next_entry_popup_check = 0.0
+        entry_pages = {
+            "world", "menu", "roam", "travel", "open_prompt",
+            "difficulty", "enter", "battle", "result",
+        } | panel_pages
         view = self.wait(
-            {"world", "menu", "roam", "travel", "gate_walk", "open_prompt",
-             "difficulty", "enter", "battle"} | panel_pages, 8,
+            entry_pages | {"gate_walk"}, 8,
             reason="未确认历练入口或下一页", recover_entry=True)
         for _ in range(8):
-            if view.page == "world":
+            if view.page == "result":
+                # A previous run may have finished on the result page before
+                # goto_list was entered.  Exit it through the same checked flow
+                # as the normal run loop before continuing navigation.
+                self._report_navigation("识别到历练结算页，退出后继续前往列表")
+                view = self.exit_result(view)
+            elif view.page == "gate_walk":
+                # Walking toward the training gate is a transient frame.  Do
+                # not end the task or send input; wait read-only for the scene
+                # to settle on an actionable page.
+                self._report_navigation("识别到历练门前走路过渡画面，等待页面稳定")
+                view = self.wait(entry_pages, 8,
+                                 reason="历练入口过渡动画结束后未确认可操作页面")
+            elif view.page == "open_prompt":
+                # Starting at a gate showing 「F 开启历练」 used to fall through
+                # to TrainingSkip.  Open the prompt once, then let the normal
+                # detail-page back step return to the list flow.
+                self._report_navigation("识别到历练入口交互提示，先按交互键继续")
+                self.send(view)
+                view = self.wait(
+                    {"world", "roam", "difficulty", "enter", "list", "prep"}, 5,
+                    reason="开启历练提示后未确认历练入口")
+            elif view.page == "world":
                 # F2 opens the to-do panel directly.  In the current client a
                 # training selection is already visible there, so do not go
                 # through Esc -> main menu -> to-do entry first.
