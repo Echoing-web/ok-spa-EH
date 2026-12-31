@@ -7,6 +7,7 @@ presses; no game window, real input, real sleep, ledger, or MCP call is used.
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import cv2
@@ -438,6 +439,57 @@ class LeaveWorkshopFlowTests(unittest.TestCase):
                 self.assertEqual(task.click_calls, [])
                 if where == "capture":
                     self.assertEqual(task.keys, [])
+
+
+class ExitConfirmTests(unittest.TestCase):
+    def _exit_boxes(self, **overrides):
+        rows = {
+            "title": ("结束经营", 289, 51, 136, 48),
+            "body": ("是否退出咖啡工坊？", 248, 172, 210, 32),
+            "back": ("返回", 158, 281, 58, 36),
+            "exit": ("退出", 502, 281, 58, 38),
+        }
+        rows.update(overrides)
+        return [
+            SimpleNamespace(name=t, x=x, y=y, width=w, height=h)
+            for item in rows.values()
+            if item is not None
+            for t, x, y, w, h in (item,)
+        ]
+
+    def test_detect_exit_confirm_accepts_only_exact_coffee_dialog(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = Mock()
+        task.ocr.return_value = self._exit_boxes()
+        self.assertEqual(navigation.detect_exit_confirm(frame, task=task), (1131, 640))
+
+        for bad in (
+            {"body": ("是否购买并退出咖啡工坊？", 248, 172, 240, 32)},
+            {"body": ("消耗60体力退出", 248, 172, 210, 32)},
+            {"title": ("放弃奖励", 289, 51, 136, 48)},
+            {"back": None},
+            {"exit": ("退出游戏", 502, 281, 90, 38)},
+        ):
+            with self.subTest(bad=bad):
+                task.ocr.return_value = self._exit_boxes(**bad)
+                self.assertIsNone(navigation.detect_exit_confirm(frame, task=task))
+
+    def test_leave_workshop_confirms_exit_modal_twice_and_verifies_world(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = FramesTask({"dialog": frame, "world": frame}, "dialog")
+        task.ocr = Mock(return_value=self._exit_boxes())
+        first_fail = NavigationResult(False, UNKNOWN, UNKNOWN, (), "unrecognized_page", "dialog")
+        second_ok = NavigationResult(True, WORLD, WORLD, (), "", "")
+        with patch.object(navigation.daily_navigation, "return_home",
+                          side_effect=[first_fail, second_ok]) as rh, \
+                patch.object(navigation, "click_task_relative", return_value=True) as click_fn:
+            result = navigation.leave_workshop(task)
+        self.assertTrue(result.returned_home)
+        self.assertEqual(rh.call_count, 2)
+        click_fn.assert_called_once()
+        self.assertAlmostEqual(click_fn.call_args.args[1], 1131 / 1920, places=4)
+        self.assertAlmostEqual(click_fn.call_args.args[2], 640 / 1080, places=4)
+        self.assertEqual(task.ocr.call_count, 2)
 
 
 if __name__ == "__main__":
