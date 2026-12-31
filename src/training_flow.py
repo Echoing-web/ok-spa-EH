@@ -365,14 +365,17 @@ def _read(task, frame, region):
     words = []
     for box in boxes:
         raw = getattr(box, "name", None) or getattr(box, "text", "") or ""
-        # Reject split prices before translation or whitespace removal joins the digits.
-        if region in (_PAYOUT_X1_REGION, _PAYOUT_X2_REGION) and re.search(r"\d\s+\d", str(raw)):
-            return []
         try:
-            raw = canonicalize_text_for_task(raw, task)
+            text = canonicalize_text_for_task(raw, task)
         except Exception:
-            pass
-        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(raw)))
+            text = raw
+        if region in (_PAYOUT_X1_REGION, _PAYOUT_X2_REGION):
+            # The task may already have translated the box and joined price digits.
+            # A separate multiplier after a complete price (x60 2x) is valid.
+            for value in (getattr(box, "original_name", ""), raw, text):
+                if re.search(r"(?<!\d)\d\s+\d", unicodedata.normalize("NFKC", str(value))):
+                    return []
+        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text)))
         if not text:
             continue
         words.append(_Word(

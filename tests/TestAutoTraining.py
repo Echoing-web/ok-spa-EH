@@ -4786,11 +4786,40 @@ class TestWeeklyTrainingRecognition(unittest.TestCase):
                 ((761, 451, 941, 508), "新 · Ｘ３０ 获取奖励。", "x30获取奖励", True),
                 ((763, 585, 1013, 640), "x60 获取 2 倍奖励", "x60获取2倍奖励", True),
                 ((761, 451, 941, 508), "x3 0获取奖励", "x30获取奖励", False),
+                ((761, 451, 941, 508), "x３ ０获取奖励", "x30获取奖励", False),
+                ((761, 451, 941, 508), "x³ 0获取奖励", "x30获取奖励", False),
+                ((761, 451, 941, 508), "x3 ⁰获取奖励", "x30获取奖励", False),
+                ((761, 451, 941, 508), "x③ 0获取奖励", "x30获取奖励", False),
+                ((763, 585, 1013, 640), "x６\u3000０获取2倍奖励", "x60获取2倍奖励", False),
                 ((763, 585, 1013, 640), "x6 0获取2倍奖励", "x60获取2倍奖励", False)):
             with self.subTest(text=text):
                 box = SimpleNamespace(name=text, x=0, y=0, width=90, height=30)
                 words = _read(FakeOcrTask([box]), frame, region)
                 self.assertEqual(_payout_line_matches(words, expected), valid)
+
+    def test_payout_checks_prices_before_and_after_ocr_translation(self):
+        from src.game_language import EXTRA_ENGLISH_OCR_TERMS_KEY, translate_ocr_boxes
+
+        frame = self._frame()
+        first, second = (761, 451, 941, 508), (763, 585, 1013, 640)
+        for region, label, extra, valid in (
+                (first, "Claim Reward x30", "", True),
+                (first, "Claim Reward x3 0", "", False),
+                (first, "Claim Reward x³ 0", "", False),
+                (first, "Claim Reward x30", "Claim Reward x30 = x3 0获取奖励", False),
+                (second, "Claim 2x Reward x60", "", True),
+                (second, "Claim Reward x60 2x", "", True),
+                (second, "Claim Reward x6 0 2x", "", False)):
+            expected = "x30获取奖励" if region == first else "x60获取2倍奖励"
+            for translated in (False, True):
+                with self.subTest(label=label, extra=extra, translated=translated):
+                    box = SimpleNamespace(name=label, x=0, y=0, width=90, height=30)
+                    task = FakeOcrTask([box])
+                    task.get_global_config = Mock(return_value={EXTRA_ENGLISH_OCR_TERMS_KEY: extra})
+                    if translated:
+                        task.boxes = translate_ocr_boxes(task.boxes, task)
+                    words = _read(task, frame, region)
+                    self.assertEqual(_payout_line_matches(words, expected), valid)
 
     def test_payout_accepts_measured_multiplier_scores_and_strips_leading_new_from_ocr(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
