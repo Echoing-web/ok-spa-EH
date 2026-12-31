@@ -1267,6 +1267,17 @@ class CardGameRunner:
                 self._log("只看建议：当前页面保持原样，不关闭提示", t[:100])
             self._sleep(_UNKNOWN_PAGE_POLL)
 
+    def _finish_completed_win(self, state):
+        if not self.continue_after_claim:
+            self._log("胜利后不继续下一关，停止")
+            return "claim_done"
+        if self.progression_mode == "single":
+            state["runs_done"] = state.get("runs_done", 0) + 1
+            if state["runs_done"] >= self.runs:
+                self._log("达到设定局数，停止", state["runs_done"])
+                return "runs_done"
+        return None
+
     def _campaign_body(self, state):
         if self._unconfirmed is not None:
             self._stop_unconfirmed()
@@ -1301,6 +1312,7 @@ class CardGameRunner:
             self._log("选关，继续游戏")
             state["tried"] = False
             state["last"] = None
+            state.pop("awaiting_post_skip", None)
             self._campaign_click(*FIX["继续游戏"], 5, action="继续游戏", retry=True)
             return None
         if "关卡选择" in t and not _btn(ls, "开始竞秘"):
@@ -1320,6 +1332,9 @@ class CardGameRunner:
             self._campaign_click(*FIX["结算"], 5, action="结算")
             return None
         if _continue_prompt(t):
+            if "竞秘成功" in t and "失败" not in t:
+                state["last"] = "win"
+                state["losses"] = 0
             prompt = "点击空白处继续" if "点击空白处继续" in t else "点击任意处继续"
             self._campaign_click(*FIX["继续"], 3, action=prompt, retry=True)
             return None
@@ -1359,21 +1374,21 @@ class CardGameRunner:
             self._campaign_click(skip["cx"], skip["cy"], 4, action="跳过")
             if self.mode == "single":
                 return "single_done"
+            if not lost and state.get("last") != "loss" and not retry:
+                state["last"] = "win"
+                state["losses"] = 0
+            state["awaiting_post_skip"] = not lost and state.get("last") == "win"
             return None
         retry = _btn(ls, "重新挑战")
         exit_btn = _btn(ls, "退出")
         if retry and exit_btn:  # after claim/skip
             if self.mode == "single":
                 return "single_done"
+            state.pop("awaiting_post_skip", None)
             if state["last"] == "win":
-                if not self.continue_after_claim:
-                    self._log("胜利后不继续下一关，停止")
-                    return "claim_done"
-                if self.progression_mode == "single":
-                    state["runs_done"] = state.get("runs_done", 0) + 1
-                    if state["runs_done"] >= self.runs:
-                        self._log("达到设定局数，停止", state["runs_done"])
-                        return "runs_done"
+                ended = self._finish_completed_win(state)
+                if ended is not None:
+                    return ended
             state["tried"] = False
             target = retry if state["last"] == "loss" else exit_btn
             if state["last"] == "loss":
@@ -1383,6 +1398,10 @@ class CardGameRunner:
             self._campaign_click(target["cx"], target["cy"], 5, action=name)
             return None
         if "开始竞秘" in t:
+            if state.pop("awaiting_post_skip", False):
+                ended = self._finish_completed_win(state)
+                if ended is not None:
+                    return ended
             if (self.mode == "campaign" and self.progression_mode == "single"
                     and state.get("runs_done", 0) >= self.runs):
                 self._log("达到设定局数，停止", state.get("runs_done", 0))
@@ -1397,6 +1416,10 @@ class CardGameRunner:
             self._campaign_click(*FIX["开始竞秘"], 6, action="开始竞秘", retry=True)
             return None
         if _btn(ls, "挑战"):  # character page
+            if state.pop("awaiting_post_skip", False):
+                ended = self._finish_completed_win(state)
+                if ended is not None:
+                    return ended
             t, ls = self._select_target_character(ls, t)
             progress = _progress(t)
             if progress:

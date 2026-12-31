@@ -447,6 +447,103 @@ class RunnerOptionTests(unittest.TestCase):
             self.assertEqual(r.run(), "claim_done")
 
 
+    def test_skip_after_campaign_victory_counts_run_for_both_exit_paths(self):
+        summary = page([
+            L("竞秘成功", 960, 220), L("公共休息室8/8", 960, 320),
+            L("点击空白处继续", 960, 900),
+        ])
+        reward_page = page([L("领取奖励", 840, 760), L("跳过", 706, 989)])
+        done = page([L("重新挑战", 700, 900), L("退出", 900, 900)])
+        lobby = page([L("红藤秘弈", 200, 80), L("挑战", 1600, 900), L("已通关2/8", 500, 250)])
+
+        # Live v1.0.14 sequence: summary -> skip -> retry/exit must count 1 and stop.
+        s1 = FakeSession(state_dir=self._tmp.name)
+        r1 = CardGameRunner(s1, progression_mode="Single", runs=1,
+                            rewards=False, state_dir=self._tmp.name)
+        st1 = {"losses": 0, "errors": 0, "last": None, "tried": False, "runs_done": 0}
+        with mock.patch.object(r1, "_campaign_click") as click:
+            s1.set_page(summary)
+            self.assertIsNone(r1._campaign_body(st1))
+            self.assertEqual(st1["last"], "win")
+            s1.set_page(reward_page)
+            self.assertIsNone(r1._campaign_body(st1))
+            self.assertTrue(st1.get("awaiting_post_skip"))
+            s1.set_page(done)
+            self.assertEqual(r1._campaign_body(st1), "runs_done")
+            self.assertEqual(st1["runs_done"], 1)
+            self.assertFalse(st1.get("awaiting_post_skip"))
+            self.assertEqual(click.call_count, 2)  # continue + skip only; never exit
+
+        # Direct skip -> lobby (no retry/exit receipt) must also count 1 and stop.
+        s2 = FakeSession(state_dir=self._tmp.name)
+        r2 = CardGameRunner(s2, progression_mode="Single", runs=1,
+                            rewards=False, state_dir=self._tmp.name)
+        st2 = {"losses": 0, "errors": 0, "last": None, "tried": False, "runs_done": 0}
+        with mock.patch.object(r2, "_campaign_click") as click:
+            s2.set_page(reward_page)
+            self.assertIsNone(r2._campaign_body(st2))
+            self.assertEqual(st2["last"], "win")
+            s2.set_page(lobby)
+            self.assertEqual(r2._campaign_body(st2), "runs_done")
+            self.assertEqual(st2["runs_done"], 1)
+            click.assert_called_once()  # skip only; never 挑战
+
+        # runs=2 via retry/exit -> lobby must NOT double-count runs_done.
+        s3 = FakeSession(state_dir=self._tmp.name)
+        r3 = CardGameRunner(s3, progression_mode="Single", runs=2,
+                            rewards=False, state_dir=self._tmp.name)
+        st3 = {"losses": 0, "errors": 0, "last": None, "tried": False, "runs_done": 0}
+        with mock.patch.object(r3, "_campaign_click") as click, \
+                mock.patch.object(r3, "_sleep"):
+            s3.set_page(summary)
+            self.assertIsNone(r3._campaign_body(st3))
+            s3.set_page(reward_page)
+            self.assertIsNone(r3._campaign_body(st3))
+            s3.set_page(done)
+            self.assertIsNone(r3._campaign_body(st3))
+            self.assertEqual(st3["runs_done"], 1)
+            self.assertFalse(st3.get("awaiting_post_skip"))
+            s3.set_page(lobby)
+            self.assertIsNone(r3._campaign_body(st3))
+            self.assertEqual(st3["runs_done"], 1)
+            self.assertEqual(click.call_args.kwargs.get("action"), "挑战")
+
+        # Fresh lobby (0 completed runs) starts run 1 normally; continue_after_claim=False stops on direct skip->lobby.
+        s4 = FakeSession(lobby["lines"], state_dir=self._tmp.name)
+        r4 = CardGameRunner(s4, progression_mode="Single", runs=1,
+                            rewards=False, state_dir=self._tmp.name)
+        st4 = {"losses": 0, "errors": 0, "last": None, "tried": False, "runs_done": 0}
+        with mock.patch.object(r4, "_campaign_click") as click:
+            self.assertIsNone(r4._campaign_body(st4))
+            self.assertEqual(st4["runs_done"], 0)
+            self.assertEqual(click.call_args.kwargs.get("action"), "挑战")
+
+        s5 = FakeSession(state_dir=self._tmp.name)
+        r5 = CardGameRunner(s5, continue_after_claim=False, rewards=False,
+                            state_dir=self._tmp.name)
+        st5 = {"losses": 0, "errors": 0, "last": None, "tried": False, "runs_done": 0}
+        with mock.patch.object(r5, "_campaign_click") as click:
+            s5.set_page(reward_page)
+            self.assertIsNone(r5._campaign_body(st5))
+            s5.set_page(lobby)
+            self.assertEqual(r5._campaign_body(st5), "claim_done")
+            click.assert_called_once()  # skip only
+
+        # Climb All Characters continues after skip -> lobby without stopping early.
+        s6 = FakeSession(state_dir=self._tmp.name)
+        r6 = CardGameRunner(s6, progression_mode="Climb All Characters",
+                            continue_after_claim=True, rewards=False,
+                            state_dir=self._tmp.name)
+        st6 = {"losses": 0, "errors": 0, "last": None, "tried": False, "runs_done": 0}
+        with mock.patch.object(r6, "_campaign_click") as click, \
+                mock.patch.object(r6, "_sleep"):
+            s6.set_page(reward_page)
+            self.assertIsNone(r6._campaign_body(st6))
+            s6.set_page(lobby)
+            self.assertIsNone(r6._campaign_body(st6))
+            self.assertEqual(click.call_args.kwargs.get("action"), "挑战")
+
+
 class TaskOptionsTests(unittest.TestCase):
     def make_task(self):
         task = AutoCardGameTask(mock.Mock(), None)
