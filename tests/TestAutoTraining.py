@@ -45,7 +45,7 @@ from src.training_flow import (EXERCISE, Scene, TrainingExhausted, TrainingSkip,
                                _battle_finished,
                                _difficulty, _energy, _goal_choice, _goal_layout,
                                _goal_shift, _goal_scroll_step, _goal_words,
-                               _list_target,
+                               _list_target, _payout_line_matches, _read,
                                _reward_marker,
                                _same_view, _stamina_cost, _turn_anchor_x,
                                _weekly_attempts, _weekly_list_target, _weekly_party,
@@ -4780,6 +4780,18 @@ class TestWeeklyTrainingRecognition(unittest.TestCase):
                                 target="永恒与瞬息")
         self.assertEqual(doubled.page, "unknown")
 
+    def test_payout_allows_word_spacing_but_not_split_prices(self):
+        frame = self._frame()
+        for region, text, expected, valid in (
+                ((761, 451, 941, 508), "新 · Ｘ３０ 获取奖励。", "x30获取奖励", True),
+                ((763, 585, 1013, 640), "x60 获取 2 倍奖励", "x60获取2倍奖励", True),
+                ((761, 451, 941, 508), "x3 0获取奖励", "x30获取奖励", False),
+                ((763, 585, 1013, 640), "x6 0获取2倍奖励", "x60获取2倍奖励", False)):
+            with self.subTest(text=text):
+                box = SimpleNamespace(name=text, x=0, y=0, width=90, height=30)
+                words = _read(FakeOcrTask([box]), frame, region)
+                self.assertEqual(_payout_line_matches(words, expected), valid)
+
     def test_payout_accepts_measured_multiplier_scores_and_strips_leading_new_from_ocr(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
         frame[746:780, 1028:1070] = 220
@@ -4824,11 +4836,18 @@ class TestWeeklyTrainingRecognition(unittest.TestCase):
         self.assertEqual(thresholds["training_x1"], .72)
         self.assertEqual(thresholds["training_x2"], .70)
 
-        lines["second"] = "x60获取3倍奖励"
-        with patch("src.training_flow._read", side_effect=fake_read), patch(
-                "src.training_flow._balance", return_value=240):
-            self.assertEqual(recognize(frame, object(), hit, target="实战锻炼").page,
-                             "unknown")
+        for first, second in (
+                ("x30获取奖励", "x60获取3倍奖励"),
+                ("x30获取奖励x3", "x60获取2倍奖励"),
+                ("x3.0获取奖励", "x60获取2倍奖励"),
+                ("购买x30获取奖励", "x60获取2倍奖励"),
+                ("x30获取奖励", "x60获取2倍奖励另扣60")):
+            lines.update(first=first, second=second)
+            with self.subTest(first=first, second=second), patch(
+                    "src.training_flow._read", side_effect=fake_read), patch(
+                    "src.training_flow._balance", return_value=240):
+                self.assertEqual(recognize(frame, object(), hit, target="实战锻炼").page,
+                                 "unknown")
 
     def test_weekly_payout_uses_the_same_measured_scores_but_keeps_x2_rejection_strict(self):
         frame = self._frame(fill=220)
@@ -4865,11 +4884,13 @@ class TestWeeklyTrainingRecognition(unittest.TestCase):
         self.assertEqual(thresholds["training_x1"], .72)
         self.assertEqual(thresholds["training_x2"], .85)
 
-        lines["text"] = "新x30获取奖励"
-        with patch("src.training_flow._read", side_effect=fake_read), patch(
-                "src.training_flow._balance", return_value=240):
-            self.assertEqual(recognize(frame, object(), hit, target="永恒与瞬息").page,
-                             "unknown")
+        for text in ("新x30获取奖励", "新x6.0获取奖励", "x60获取奖励x2"):
+            lines["text"] = text
+            with self.subTest(text=text), patch(
+                    "src.training_flow._read", side_effect=fake_read), patch(
+                    "src.training_flow._balance", return_value=240):
+                self.assertEqual(recognize(frame, object(), hit, target="永恒与瞬息").page,
+                                 "unknown")
 
     def test_weekly_party_page_is_recognized_only_outside_a_prompt(self):
         frame = self._frame()
