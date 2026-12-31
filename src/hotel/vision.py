@@ -1701,7 +1701,8 @@ def returned_home(view: FrameView) -> bool:
     """Positive evidence that the run ended and the hotel/lobby was re-entered."""
     if "重归白银城" in view.text(HOME_TRANSITION, scale=view.text_scale):
         return True
-    if HOTEL in view.text(HEADER, scale=view.text_scale):
+    header = view.text(HEADER, scale=view.text_scale)
+    if HOTEL in header and TRAINING_PANEL_TITLE not in header:
         return True
     return (
         view.text(MENU_EVENTS, scale=view.text_scale) == "城中大事"

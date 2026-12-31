@@ -1,13 +1,21 @@
 """Foreground session adapter for the Hilbert Hotel task."""
 from __future__ import annotations
 
+import time
+
 from src.compat.ok_script.navigation import (
     press_navigation_key,
     release_navigation_key,
     uses_foreground_navigation,
 )
 from src.foreground_session import ForegroundSession
-from src.frame_geometry import FrameGeometryError, client_area, resize_reference
+from src.frame_geometry import (
+    FrameGeometryError,
+    client_area,
+    geometry_of,
+    resize_reference,
+)
+from src.task_control import task_stopped
 
 
 class HotelSession(ForegroundSession):
@@ -17,6 +25,9 @@ class HotelSession(ForegroundSession):
     NOT_FOREGROUND_MESSAGE = "游戏不在前台或任务已暂停，已停止"
     SCREENSHOT_PREFIX = "hotel"
     FOREGROUND_NAVIGATION_MESSAGE = "未能将游戏切回前台，未在旅馆中移动"
+    FRAME_RETRY_SECONDS = 1.5
+    FRAME_RETRY_INTERVAL = 0.12
+    FRAME_RETRY_ATTEMPTS = 12
 
     def __init__(self, task):
         super().__init__(task)
@@ -31,6 +42,26 @@ class HotelSession(ForegroundSession):
             return resize_reference(client_area(frame))
         except FrameGeometryError as exc:
             raise RuntimeError(f"游戏画面不是 16:9，未继续旅馆操作：{exc}") from exc
+
+    def screen(self):
+        """Capture one normalized frame with bounded retries for transient Nones."""
+        deadline = time.monotonic() + self.FRAME_RETRY_SECONDS
+        for attempt in range(1, self.FRAME_RETRY_ATTEMPTS + 1):
+            self._ensure_running()
+            frame = self.task.next_frame()
+            if frame is not None:
+                normalized = self._normalize_frame(frame)
+                self._frame_geometry = geometry_of(normalized)
+                return normalized
+            if task_stopped(self.task):
+                self._fail(self.STOPPED_MESSAGE)
+            remaining = deadline - time.monotonic()
+            if attempt >= self.FRAME_RETRY_ATTEMPTS or remaining <= 0.0:
+                break
+            self.sleep(min(self.FRAME_RETRY_INTERVAL, remaining))
+        if task_stopped(self.task):
+            self._fail(self.STOPPED_MESSAGE)
+        self._fail("未捕获到游戏画面，已停止")
 
     def key_down(self, name):
         self._ensure_running()
