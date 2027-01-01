@@ -1268,6 +1268,10 @@ class TestHotelVision(unittest.TestCase):
             vision.hourglass_turn(1035)[2], vision.DOOR_TURN_PROBE_COUNTS,
         )
         self.assertEqual(vision.hourglass_turn(1035, 0.125)[2], 510)
+        # OCR centres can be fractional; round the pixel offset before choosing a turn.
+        for x in (960.6, 919.6, 920.6, 1000.6, 1019.6, 1020.6, 1299.6, 1300.6):
+            for gain in (None, 0.125):
+                self.assertEqual(vision.hourglass_turn(x, gain), vision.hourglass_turn(round(x), gain))
 
     def test_battle_result_banner(self):
         def result(text):
@@ -5804,6 +5808,166 @@ class TestHotelAbortRecovery(unittest.TestCase):
         self.assertIsNone(engine._final_cleared_room)
         self.assertFalse(engine._quota_exit_active)
         combat.run.assert_called_once()
+
+    def _missing_hud_retry(self, outcomes, on_press=None, advance_on_retry=None):
+        # 固定朝向、无移动延迟的合成桩：靠近后出现开战，胜利用现成结算页桩。
+        session = FakeSession()
+        outcomes_list = list(outcomes)
+        outcomes = iter(outcomes_list)
+        walking = False
+        near = False
+        distance = [0]
+        turns = []
+        def turn(task, session, guard, direction, feature='旅馆', step=None):
+            turns.append(direction)
+            if direction.startswith('right'):
+                distance[0] += 3000
+            elif direction.startswith('left'):
+                distance[0] = max(0, distance[0] - 3000)
+        old_key_down = session.key_down
+        def key_down(key):
+            nonlocal walking
+            old_key_down(key)
+            if key == 'w':
+                walking = True
+        session.key_down = key_down
+        old_press = session.press
+        clicks = []
+        def press(key):
+            nonlocal near
+            if key == 'f' and near:
+                if advance_on_retry is not None:
+                    session.sleep(advance_on_retry)
+                if on_press is not None:
+                    on_press(session)
+                old_press(key)
+                near = False
+                upcoming = outcomes_list[0] if outcomes_list else None
+                if (getattr(upcoming, 'message', None) == '开战后未确认简化战斗界面，已停止并松开鼠标。'
+                        and getattr(upcoming, 'result', None) is None):
+                    distance[0] = 0  # 按 F 未开战且提示消失；重试必须重新走到沙漏旁。
+                session.actions.append(('combat_attempt',))
+                return
+            old_press(key)
+        session.press = press
+        old_click = session.click
+        def click(x, y):
+            old_click(x, y)
+            clicks.append((x, y))
+        session.click = click
+        def reader(frame):
+            nonlocal walking, near
+            if walking:
+                distance[0] += 2000
+                walking = False
+            if distance[0] >= 1200:
+                near = True
+            if engine._won_rooms:
+                if len(clicks) == 0:
+                    if not near:
+                        return settlement_prompt_view(5, 12, interaction='领取奖励')
+                    return bonus_modal_view(stamina='200/240')
+                if len(clicks) >= 2:
+                    return home_view()
+                entries = [a for a in session.actions if a[0] in ('press', 'click')]
+                if entries[-1] == ('click',):
+                    return final_target_view('exit', current=5, total=12, interaction='退房离店' if near else '')
+                return settlement_page_view()
+            return room_view(5, 12, 'I', doors=(960,), prompt=False, boss_hint=True, start=near)
+        combat = Mock()
+        combat.run.side_effect = lambda: outcomes_list.pop(0)
+        engine = HotelEngine(session, run_mode='full', mode='lowest', reward='decline', reader=reader, hit_factory=lambda f: None, combat_factory=lambda s: combat)
+        engine._new_run_registered = True
+        with patch.object(hotel_engine, 'turn_view', side_effect=turn):
+            result = engine.run()
+        return session, engine, combat, result, turns
+
+    def test_missing_hud_retries_up_to_three_then_stops_without_more_input(self):
+        timeout = SimpleNamespace(ok=False, result=None, message='开战后未确认简化战斗界面，已停止并松开鼠标。', allowed_retry=True, frame=np.zeros((1080, 1920, 3), dtype=np.uint8))
+        session, engine, combat, result, turns = self._missing_hud_retry([timeout] * 4)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.message, '重新寻路后仍未确认简化战斗界面，已达到重试上限，已停止并保留当前画面。')
+        # 每次按 F 都重新走近沙漏；三次重试共四次开战，第四次仍超时后达到重试上限。
+        self.assertEqual(session.actions, ([('down','w'), ('up','w'), ('press','f'), ('combat_attempt',)]) * 4)
+        self.assertEqual(combat.run.call_count, 1 + engine._start_retries)
+        self.assertEqual(turns, [])
+
+    def test_missing_hud_stops_retrying_after_boss_victory(self):
+        timeout = SimpleNamespace(ok=False, result=None, message='开战后未确认简化战斗界面，已停止并松开鼠标。', allowed_retry=True, frame=np.zeros((1080, 1920, 3), dtype=np.uint8))
+        victory = SimpleNamespace(ok=True, result='victory', message='', allowed_retry=False, frame=np.zeros((1080, 1920, 3), dtype=np.uint8))
+        session, engine, combat, result, turns = self._missing_hud_retry([timeout, victory, victory])
+        self.assertTrue(result.ok)
+        self.assertEqual(engine._won_rooms, {(5, 12)})
+        self.assertEqual(combat.run.call_count, 2)
+        self.assertEqual([a for a in session.actions if a == ('combat_attempt',)], [('combat_attempt',)]*2)
+
+    def test_missing_hud_recovery_spends_but_does_not_reset_retry_budget(self):
+        timeout = SimpleNamespace(ok=False, result=None, message='开战后未确认简化战斗界面，已停止并松开鼠标。', allowed_retry=True, frame=None)
+        for spent, expected_attempts, expected_message in (
+            (15.0, 4, '重新寻路后仍未确认简化战斗界面，已达到重试上限，已停止并保留当前画面。'),
+            (46.0, 3, '未确认简化战斗界面，重新寻路超过重试时间上限，已停止并保留当前画面。'),
+        ):
+            with self.subTest(spent=spent):
+                original = HotelEngine._retry_combat_start
+                observed = []
+                def observe(engine, outcome):
+                    observed.append((engine._retry_elapsed(), engine._start_retries))
+                    return original(engine, outcome)
+                with patch.object(HotelEngine, '_retry_combat_start', observe):
+                    session, engine, combat, result, turns = self._missing_hud_retry([timeout] * 5, advance_on_retry=spent)
+                self.assertFalse(result.ok)
+                self.assertEqual(result.message, expected_message)
+                self.assertEqual(combat.run.call_count, expected_attempts)
+                self.assertEqual(len(observed), expected_attempts)
+                self.assertEqual(engine._start_retries, expected_attempts - 1)
+                for earlier, later in zip(observed, observed[1:]):
+                    self.assertGreater(later[0], earlier[0])
+                if spent >= 46.0:
+                    self.assertGreaterEqual(observed[-1][0], hotel_engine.MAX_START_RETRY_SECONDS)
+                self.assertEqual(turns, [])
+
+    def test_missing_hud_retry_adopts_first_observed_room_without_resetting_budget(self):
+        session = FakeSession()
+        engine = HotelEngine(
+            session, reader=lambda frame: None, hit_factory=lambda f: None,
+            combat_factory=lambda s: Mock(), reward='decline',
+        )
+        outcome = SimpleNamespace(frame=None)
+        self.assertIsNone(engine.last_progress)
+        for expected in (1, 2, 3):
+            self.assertIsNone(engine._retry_combat_start(outcome))
+            self.assertEqual(engine._start_retries, expected)
+        self.assertIsNone(engine._start_retry_room)
+        self.assertTrue(engine._observe_room((5, 12)))
+        self.assertEqual(engine._start_retry_room, (5, 12))
+        self.assertEqual(engine._start_retries, 3)
+        result = engine._retry_combat_start(outcome)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.message, '重新寻路后仍未确认简化战斗界面，已达到重试上限，已停止并保留当前画面。')
+
+    def test_missing_hud_retries_up_to_three_with_ample_start_allowance(self):
+        timeout = SimpleNamespace(ok=False, result=None, message='开战后未确认简化战斗界面，已停止并松开鼠标。', allowed_retry=True, frame=np.full((1080, 1920, 3), 127, dtype=np.uint8))
+        victory = SimpleNamespace(ok=True, result='victory', message='', allowed_retry=False, frame=None)
+        session, engine, combat, result, turns = self._missing_hud_retry([timeout, timeout, timeout, victory], advance_on_retry=25.0)
+        self.assertTrue(result.ok)
+        self.assertEqual(combat.run.call_count, 4)
+        self.assertEqual(engine._won_rooms, {(5, 12)})
+        self.assertEqual([a for a in session.actions if a == ('combat_attempt',)], [('combat_attempt',)] * 4)
+        self.assertEqual(turns, [])
+
+    def test_missing_hud_does_not_retry_other_start_errors(self):
+        for outcome in (SimpleNamespace(ok=False, result=None, message='输入连接已断开', allowed_retry=True, frame=None), SimpleNamespace(ok=False, result='aborted', message='住宿中止', allowed_retry=False, frame=None), SimpleNamespace(ok=True, result='victory', message='', allowed_retry=False, frame=None)):
+            with self.subTest(outcome=outcome):
+                session, engine, combat, result, turns = self._missing_hud_retry([outcome, outcome, outcome])
+                self.assertEqual(result.ok, outcome.result == 'victory')
+                if outcome.result == 'aborted':
+                    self.assertIn('未点击任何按钮', result.message)
+                self.assertEqual(combat.run.call_count, 1)
+                self.assertLessEqual(engine._start_retries, 1)
+                self.assertEqual(engine._won_rooms, {(5, 12)} if outcome.result == 'victory' else set())
+                self.assertEqual([a for a in session.actions if a == ('combat_attempt',)], [('combat_attempt',)])
+                self.assertEqual(combat.run.call_count, 1)
+                self.assertEqual(turns, [])
 
     def test_confirm_then_lobby_registration_page_completes_without_exit(self):
         def reader(session):

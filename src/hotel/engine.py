@@ -138,6 +138,9 @@ PAID_REWARD_VERIFY_SECONDS = 8.0
 MAX_SETTLEMENT_PRESSES = 3
 MAX_EXIT_CLICKS = 3
 MAX_SHOP_EXITS = 3
+MAX_START_RETRIES = 3
+START_RETRY_HUD_WAIT_SECONDS = 1.0
+MAX_START_RETRY_SECONDS = 90.0
 MAX_SHOP_ENTRY_PRESSES = 3
 # H2 maximum-rooms quota: once the configured number of rooms has been
 # cleared, never start another fight or pick another door; only save and leave
@@ -470,6 +473,10 @@ class HotelEngine:
         self._rebook_at = None
         self._rebook_clicks = 0
         self._combat_retries = 0
+        self._start_retries = 0
+        self._start_retry_room = None
+        self._retry_started_mono = None
+        self._retry_awaiting_press = False
         self._retry_pending = False
         self._retry_started_at = None
         self._abandon_clicked_at = None
@@ -820,6 +827,7 @@ class HotelEngine:
 
     def _reset_run_state(self):
         """Clear per-run state after a failed run is abandoned for a retry."""
+        self._reset_start_retry()
         self.last_progress = None
         self.rooms = []
         self.register_sent = False
@@ -1974,9 +1982,23 @@ class HotelEngine:
         if kind in ("battle", "combat"):
             self._timing_pause_door(self.clock())
             self._reset_approach()
+            pending_press = self._retry_awaiting_press
+            self._retry_awaiting_press = False
             if kind == "battle":
                 if not action.key:
                     return self._stop("旅馆开战按键缺失，已停止")
+                if pending_press:
+                    wait = min(
+                        START_RETRY_HUD_WAIT_SECONDS,
+                        MAX_START_RETRY_SECONDS - self._retry_elapsed(),
+                    )
+                    if wait > 0:
+                        self.session.sleep(wait)
+                    if self._retry_elapsed() >= MAX_START_RETRY_SECONDS:
+                        return self._stop(
+                            "未确认简化战斗界面，重新寻路超过重试时间上限，已停止并保留当前画面。",
+                            frame,
+                        )
                 self.session.press(action.key)
             result = self._run_combat()
             if result is not None:
@@ -2267,6 +2289,7 @@ class HotelEngine:
         self._log("开始旅馆简化战斗")
         outcome = combat.run()
         if outcome.ok:
+            self._reset_start_retry()
             if self.last_progress is not None:
                 self._won_rooms.add(self.last_progress)
             else:
@@ -2303,11 +2326,13 @@ class HotelEngine:
                 )
             return None
         if getattr(outcome, "result", None) == "defeat":
+            self._reset_start_retry()
             return self._begin_retry(outcome)
         if (
             getattr(outcome, "result", None) == "aborted"
             and "住宿中止" in (getattr(outcome, "message", "") or "")
         ):
+            self._reset_start_retry()
             # H3：住宿中止不视为通关、不计房间胜利、不按失败重试；进入有界
             # 白名单收尾链（只点 OCR 确认过的「确认」/「退出」）。
             self._abort_pending_at = self.clock()
@@ -2315,7 +2340,45 @@ class HotelEngine:
                 "识别到住宿中止：不视为通关，不计房间胜利；仅按白名单处理「确认」/「退出」收尾按钮"
             )
             return None
+        if (getattr(outcome, "result", None) is None
+                and outcome.message == "开战后未确认简化战斗界面，已停止并松开鼠标。"):
+            return self._retry_combat_start(outcome)
         return self._stop(outcome.message, outcome.frame)
+
+    def _reset_start_retry(self):
+        self._retry_started_mono = None
+        self._start_retries = 0
+        self._start_retry_room = None
+        self._retry_awaiting_press = False
+
+    def _retry_elapsed(self) -> float:
+        if self._retry_started_mono is None:
+            return 0.0
+        return max(0.0, self.clock() - self._retry_started_mono)
+
+    def _retry_combat_start(self, outcome) -> HotelResult | None:
+        """Re-approach only when no combat HUD was confirmed, never after a result page."""
+        if self._start_retries >= MAX_START_RETRIES:
+            return self._stop(
+                "重新寻路后仍未确认简化战斗界面，已达到重试上限，已停止并保留当前画面。",
+                outcome.frame,
+            )
+        if self._retry_elapsed() >= MAX_START_RETRY_SECONDS:
+            return self._stop(
+                "未确认简化战斗界面，重新寻路超过重试时间上限，已停止并保留当前画面。",
+                outcome.frame,
+            )
+        self._start_retries += 1
+        if self._retry_started_mono is None:
+            self._retry_started_mono = self.clock()
+        self._start_retry_room = self.last_progress
+        self._retry_awaiting_press = True
+        self._reset_approach()
+        self._pending = None
+        self._unstable = 0
+        self._info("旅馆阶段", "未确认战斗，重新寻找沙漏")
+        self._log(f"第 {self._start_retries} 次重新寻路，稍后再尝试开启战斗")
+        return None
 
     def _hold_walk(
         self, seconds: float, *, final: bool = False, bonus: bool = False,
@@ -2811,6 +2874,14 @@ class HotelEngine:
 
     def _observe_room(self, room: tuple[int, int]) -> bool:
         """Track room progress; return False on a conflicting counter."""
+        if self._start_retry_room is None:
+            if self._start_retries:
+                # The failed attempt may have ended before any room HUD was
+                # readable.  Bind the retry budget to the first room we can
+                # confirm instead of resetting it on that same observation.
+                self._start_retry_room = room
+        elif room != self._start_retry_room:
+            self._reset_start_retry()
         previous = self.last_progress
         if previous is not None:
             if previous[1] != room[1] or room[0] < previous[0]:
@@ -4514,6 +4585,10 @@ class HotelEngine:
             if stop:
                 return self._stop(stop, frame)
             action = self._next_action(view, frame)
+            if self._retry_elapsed() >= MAX_START_RETRY_SECONDS:
+                return self._stop(
+                    "未确认简化战斗界面，重新寻路超过重试时间上限，已停止并保留当前画面。", frame,
+                )
             if action is None:
                 if self._known_wait:
                     self._unstable = 0
@@ -4575,6 +4650,12 @@ class HotelEngine:
                     self.session.sleep(ACTION_POLL_SECONDS)
                     continue
                 self._unstable = 0
+                if self._retry_awaiting_press:
+                    if action.kind == "battle":
+                        self._pending = None
+                    else:
+                        self.session.sleep(ACTION_POLL_SECONDS)
+                        continue
             # A registration click is the commitment boundary.  Record its
             # target before the click so a duplicate frame cannot click again.
             if action.label.startswith("登记入住"):

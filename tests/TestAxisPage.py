@@ -312,7 +312,7 @@ app.processEvents()
 
 # Palette character tiles append a switch step; action tiles append defaults.
 palette = page.palette_list
-assert palette.count() == 16, palette.count()
+assert palette.count() == 17, palette.count()
 palette.itemClicked.emit(palette.item(0))
 app.processEvents()
 assert [step.kind for step in page.axis.loop] == ['switch']
@@ -323,6 +323,13 @@ palette.itemClicked.emit(attack)
 app.processEvents()
 assert page.axis.loop[-1].kind == 'attack'
 assert abs(page.axis.loop[-1].seconds - 2.5) < 1e-6
+click = next(palette.item(i) for i in range(palette.count())
+             if palette.item(i).text() == '点按普攻')
+palette.itemClicked.emit(click)
+app.processEvents()
+assert page.axis.loop[-1].kind == 'click_attack'
+assert page.axis.loop[-1].seconds == 0
+assert page.kind_combo.findData('click_attack') >= 0
 
 # The add-to combo changes the target and the palette heading; selecting a
 # step in the other section moves the target back.

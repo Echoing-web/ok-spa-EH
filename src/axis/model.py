@@ -53,7 +53,8 @@ KINDS = {
     'skill': Kind('技能', 'e', 'E', aliases=('e', '战技', '点按技能'), lit=True),
     'hold_skill': Kind('长按技能', 'e', 'E', 1., 10., ('长按e',), True),
     'ultimate': Kind('绝技', 'q', 'Q', aliases=('q', '大招', '终结技'), lit=True),
-    'attack': Kind('普攻', 'lmb', '左键', 1.5, 90., ('a', '平a', '点按普攻')),
+    'click_attack': Kind('点按普攻', 'lmb', '左键', aliases=('单击普攻', '单击左键', '轻点普攻')),
+    'attack': Kind('普攻', 'lmb', '左键', 1.5, 90., ('a', '平a')),
     'charge': Kind('长按普攻', 'lmb', '左键', 1., 10., ('重击', '蓄力', '长按a')),
     'gauge': Kind('普攻到充满', 'lmb', '左键', 15., 90., ('充满', '攒满')),
     'dodge': Kind('闪避', 'shift', 'Shift', aliases=('shift',)),
@@ -169,6 +170,7 @@ def how(step, team=()):
         name = team[step.slot - 1] if 0 < step.slot <= len(team) else '人'
         return f'按 {step.slot} · 换{name}'
     return {'hold_skill': f'按住 E{time} · 技能', 'attack': f'连点左键{time} · 普攻',
+            'click_attack': '点按一下左键 · 点按普攻',
             'charge': f'按住左键{time} · 蓄力', 'gauge': '连点左键 · 打到圆盘变金色',
             'wait': f'先停手{time}'}.get(step.kind) or f'按 {info.label} · {info.name}'
 
@@ -338,7 +340,7 @@ def check(axis):
                 found.append(f'「{title}」第 {i} 步：{info.name}的时间要在 0 到 {info.longest:g} 秒之间')
     loop = axis.loop if isinstance(axis.loop, (tuple, list)) else ()
     if loop and all(isinstance(s, Step) for s in loop) and all(s.kind in KINDS for s in loop):
-        if not any(s.seconds or KINDS[s.kind].lit and not s.optional for s in loop):
+        if not any(s.seconds or s.kind == 'click_attack' or KINDS[s.kind].lit and not s.optional for s in loop):
             found.append('循环里至少要有一步普攻、等待，或必须放出来的技能')
     return found
 

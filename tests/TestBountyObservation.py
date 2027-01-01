@@ -340,7 +340,7 @@ class DialogueDriverTests(unittest.TestCase):
     def test_constants_match_bounded_contract(self):
         self.assertEqual(TALK_TIMEOUT, 120.0)
         self.assertEqual(CLUE_CLICK_LIMIT, 30)
-        self.assertEqual(VIEW_STEP_LIMIT, 15)
+        self.assertIsNone(VIEW_STEP_LIMIT)
         self.assertEqual(VIEW_STEPS, ("s" * 6 + "w" * 9))
         self.assertEqual(OBSERVE_TIMEOUT, 180.0)
         self.assertEqual(UNKNOWN_FRAME_LIMIT, 6)
@@ -664,6 +664,36 @@ class ObservationDriverTests(unittest.TestCase):
         )
         self.assertEqual(self.task.keys[0]["down_time"], 0.4)
         self.assertIn("观察视角已用尽（7 步）", result.reason)
+
+    def test_default_view_sweep_repeats_until_a_new_eye_appears(self):
+        def find_eyes(frame):
+            return [(120, 180)] if len(self.task.keys) > len(VIEW_STEPS) else []
+
+        self.vision = FakeVision(
+            observe=lambda frame: self.state["obs"],
+            find_eyes=find_eyes,
+        )
+
+        def after_click(record, count):
+            self.state["obs"] = clue_obs("3/5", end=True)
+
+        self.task._on_click = after_click
+        result = self._driver().observe("观察线索")
+        self.assertEqual(result.outcome, ObservationOutcome.DONE)
+        self.assertEqual(
+            [record["key"] for record in self.task.keys],
+            list(VIEW_STEPS) + [VIEW_STEPS[0]],
+        )
+        self.assertEqual(len(self.task.clicks), 1)
+        self.assertIn("结束观察", result.reason)
+
+    def test_default_view_sweep_still_ends_at_observation_timeout(self):
+        self.state["eyes"] = []
+        result = self._driver().observe("观察线索", max_seconds=1.0)
+        self.assertEqual(result.outcome, ObservationOutcome.TIMEOUT)
+        self.assertEqual(result.elapsed, 1.0)
+        self.assertEqual([record["key"] for record in self.task.keys], ["s", "s", "s"])
+        self.assertIn("超过最大观察时长 1.0 秒", result.reason)
 
     def test_no_new_eye_with_zero_view_steps_returns_clue_limit_without_input(self):
         self.state["eyes"] = []

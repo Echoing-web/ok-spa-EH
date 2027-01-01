@@ -25,6 +25,7 @@ LIT_WAIT = 12.      # 必须放的技能一直不亮，最多等这么久就跳�
 SKIP_DARK = .25     # 选「没亮就跳过」的技能，要先暗满这么久
 RECOVER = 1.        # 且这期间没有暂停或换人
 STRAY = .6          # 在场的人不看轴自己放了技能，这么久后退回该他上场的那一步
+ULTIMATE_GRACE = 1.5  # 自己刚按绝技，演出/特写期间轮盘可能误读或缺失，不据此判定跑偏
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,7 @@ class Play:
         self.dark = {'skill': 0., 'ultimate': 0.}
         self.calm = 0.        # 没暂停也没换人的时间
         self.absent = {}
+        self.ultimate_at = -1e9
         self.fresh()
 
     def fresh(self, spent=0.):
@@ -71,7 +73,7 @@ class Play:
         self.notes.append(text)
         del self.notes[:-20]
 
-    def _look(self, seen, gap):
+    def _look(self, seen, gap, now):
         away = gap >= CUTSCENE
         if away:
             gap = 0.
@@ -86,7 +88,8 @@ class Play:
         if changed:
             self.slot = seen.slot
         # 换人了：新上场的技能不可能刚亮完，也不欠之前那个人的技能
-        if (self.axis.at(self.track.n).kind == 'switch'
+        if (now - self.ultimate_at < ULTIMATE_GRACE
+                or self.axis.at(self.track.n).kind == 'switch'
                 or seen.slot in (None, self.axis.slot(self.track.n))):
             self.stray = 0.
         else:
@@ -136,6 +139,11 @@ class Play:
                     self.pressed = now
                     return 'shift'
                 return 'idle' if now - self.pressed < (JOINED if self._hurry() else SETTLE) else None
+            if step.kind == 'click_attack':
+                if self.pressed is None:
+                    self.pressed = now
+                    return 'click:left'
+                return 'idle' if now - self.pressed < (JOINED if self._hurry() else SETTLE) else None
             if self.spent >= step.seconds or (step.kind == 'gauge' and seen.full):
                 return None
             if step.kind == 'wait':
@@ -173,6 +181,8 @@ class Play:
 
         self.pressed = now
         self.tries += 1
+        if step.kind == 'ultimate':
+            self.ultimate_at = now
         if step.kind == 'hold_skill':
             self.spent = 0.
             return 'hold_skill'
@@ -186,7 +196,7 @@ class Play:
             seen = Seen(slot=1, skill=seen.skill, skill_dark=seen.skill_dark,
                         ultimate=seen.ultimate, ultimate_dark=seen.ultimate_dark,
                         full=seen.full)
-        self._look(seen, gap)
+        self._look(seen, gap, now)
         for _ in range(len(self.axis.steps) + 1):
             step = self.track.step
             move = self._switch(step, seen, now) if step.kind == 'switch' else self._act(step, seen, now)

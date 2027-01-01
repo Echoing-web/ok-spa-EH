@@ -291,7 +291,7 @@ class RunnerClueTests(unittest.TestCase):
         self.assertEqual(driver.talk_seconds, 120.0)
         self.assertEqual(
             driver.observe_kwargs,
-            {"max_clicks": 30, "max_view_steps": 15, "max_seconds": 180.0, "click_finish": False},
+            {"max_clicks": 30, "max_view_steps": None, "max_seconds": 180.0, "click_finish": False},
         )
         self.assertIn(("click", 1760, 957), nav.calls)
 

@@ -1341,7 +1341,7 @@ def hourglass_turn(
     x: int, gain: float | None = None,
 ) -> tuple[str, str, int | None]:
     """Steer onto the hourglass badge, which floats above the glass."""
-    offset = x - HOURGLASS_AIM_X
+    offset = int(round(x - HOURGLASS_AIM_X))
     if abs(offset) <= HOURGLASS_ALIGN_PX:
         return "w", "靠近沙漏", None
     side = "left" if offset < 0 else "right"

@@ -20,7 +20,11 @@ from .navigation import (
     POSTER_POINTS,
     GROUND,
 )
-from .observation import BountyObservationDriver, ObservationOutcome
+from .observation import (
+    VIEW_STEP_LIMIT,
+    BountyObservationDriver,
+    ObservationOutcome,
+)
 from .rules import (
     STAGES,
     TALK_TIMEOUT,
@@ -292,7 +296,7 @@ class BountyRunner:
 
         observed = driver.run_observation(
             max_clicks=CLUE_CLICKS,
-            max_view_steps=15,
+            max_view_steps=VIEW_STEP_LIMIT,
             max_seconds=180.0,
             click_finish=False,
         )

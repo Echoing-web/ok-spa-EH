@@ -23,6 +23,7 @@ from .team_wheel import TeamReading
 
 NO_AXIS = 'no-axis'
 UNKNOWN_FRAME = '看不清战斗画面，先别照着按'
+UNREADABLE_KEYS = '读不到按键状态，先别照着按'
 LOST_AFTER = 2.0          # a confirmed non-combat gap longer than this ends the session
 TEAM_LOST_AFTER = 6.0     # missing/unreadable team wheel (e.g. ultimate animation) keeps guiding this long
 WORDS_SHOWN = 1.8         # how long a slip message stays visible
@@ -30,7 +31,7 @@ KEY_ORDER = ('1', '2', '3', '4', 'e', 'q', 'shift', 'lmb')
 
 __all__ = [
     'ManualFollow', 'Reminder', 'active', 'team_mismatch', 'NO_AXIS',
-    'UNKNOWN_FRAME', 'LOST_AFTER', 'TEAM_LOST_AFTER', 'WORDS_SHOWN',
+    'UNKNOWN_FRAME', 'UNREADABLE_KEYS', 'LOST_AFTER', 'TEAM_LOST_AFTER', 'WORDS_SHOWN',
 ]
 
 
@@ -71,6 +72,7 @@ class Reminder:
     def __init__(self, axis, problem=''):
         self.axis = axis
         self.problem = problem
+        self.unknown_words = UNKNOWN_FRAME
         self.follow = None
         self.fighting = False
         self.shown = False
@@ -203,7 +205,7 @@ class Reminder:
             return None
         if not self.shown:
             if self.unknown:
-                return View(None, words=UNKNOWN_FRAME, off=True)
+                return View(None, words=self.unknown_words, off=True)
             return None
         if self.problem:
             return View(None, words=self.problem, off=True)

@@ -51,7 +51,9 @@ from src.story_vision import (
 # ------------------------------------------------------------------ public tuning
 TALK_TIMEOUT = 120.0
 CLUE_CLICK_LIMIT = 30
-VIEW_STEP_LIMIT = 15
+# `None` keeps sweeping the calibrated view order until the observation time
+# budget is spent; an explicit integer remains available for bounded callers.
+VIEW_STEP_LIMIT: Optional[int] = None
 VIEW_STEPS = ("s" * 6 + "w" * 9)
 OBSERVE_TIMEOUT = 180.0
 
@@ -870,11 +872,15 @@ class BountyObservationDriver:
         return self.run_dialogue(max_seconds=float(max_seconds))
 
     # ------------------------------------------------------------- observation
-    def _advance_view(self, index: int, limit: int) -> bool:
-        usable = min(len(VIEW_STEPS), max(0, int(limit)))
-        if index >= usable:
-            return False
-        self._send_key(VIEW_STEPS[index], down_time=VIEW_KEY_HOLD_SECONDS)
+    def _advance_view(self, index: int, limit: Optional[int]) -> bool:
+        if limit is not None:
+            usable = min(len(VIEW_STEPS), max(0, int(limit)))
+            if index >= usable:
+                return False
+            key = VIEW_STEPS[index]
+        else:
+            key = VIEW_STEPS[index % len(VIEW_STEPS)]
+        self._send_key(key, down_time=VIEW_KEY_HOLD_SECONDS)
         return True
 
     def _near_clicked(self, point: Point, clicked: Sequence[Point]) -> bool:
@@ -910,11 +916,15 @@ class BountyObservationDriver:
         self,
         *,
         max_clicks: int = CLUE_CLICK_LIMIT,
-        max_view_steps: int = VIEW_STEP_LIMIT,
+        max_view_steps: Optional[int] = VIEW_STEP_LIMIT,
         max_seconds: float = OBSERVE_TIMEOUT,
         click_finish: bool = False,
     ) -> ObservationResult:
         """Click distinct detected eyes, bounded by clicks, view steps and time.
+
+        With the default ``max_view_steps=None`` the calibrated view sweep
+        repeats until an eye appears or the overall time budget runs out, so a
+        long clue search is not cut short by an arbitrary step count.
 
         By default this method never clicks the finish-observation control.  A
         full clue counter is only observed and awaited here; the caller decides
@@ -1048,7 +1058,9 @@ class BountyObservationDriver:
                         self._wait_poll(CLUE_POLL_SECONDS, deadline)
                         continue
 
-                # No fresh eye: turn the view in the calibrated bounded order.
+                # No fresh eye: turn the view in the calibrated order, cycling
+                # until the time budget is spent unless the caller asked for a
+                # fixed step cap.
                 if self._advance_view(view_index, max_view_steps):
                     view_index += 1
                     stale_polls = 0

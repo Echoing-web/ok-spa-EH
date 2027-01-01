@@ -155,6 +155,22 @@ class TestAxisModel(unittest.TestCase):
         axis = Axis('a', ('甲',), (), (Step('switch', 1), Step('skill', optional=True)))
         self.assertTrue(any('至少要有一步' in p for p in model.check(axis)))
 
+    def test_click_attack_is_a_zero_duration_single_tap_action(self):
+        axis = Axis('a', ('甲',), (), (Step('switch', 1), Step('click_attack')))
+        self.assertEqual(model.check(axis), [])
+        self.assertEqual(model.describe(Step('click_attack')), '点按普攻')
+        self.assertIn('点按一下左键', model.how(Step('click_attack')))
+        text = model.dump(axis)
+        parsed = model.parse(text)
+        self.assertEqual(parsed.loop, axis.loop)
+        self.assertEqual(model.parse('队伍: 甲\n[循环]\n甲 点按普攻').loop,
+                         (Step('switch', 1), Step('click_attack')))
+        # The old alias now names the one-tap action, while 普攻 stays a hold.
+        self.assertEqual(model.KINDS['attack'].name, '普攻')
+        self.assertNotIn('点按普攻', model.KINDS['attack'].aliases)
+        problems = model.check(Axis('a', ('甲',), (), (Step('switch', 1), Step('click_attack', 0, 1.0))))
+        self.assertTrue(any('不能设置持续时间' in p for p in problems), problems)
+
     def test_seconds_limits_are_validated(self):
         axis = Axis('a', ('甲',), (), (Step('attack', 0, 0.0), Step('wait', 0, 31.0)))
         problems = model.check(axis)

@@ -95,6 +95,49 @@ class TestAxisPlay(unittest.TestCase):
         self.assertTrue(any('没能切到甲' in note for note in play.notes))
         self.assertGreaterEqual(SWITCH_WAIT, 4.0)
 
+    def test_click_attack_taps_left_once_then_advances_after_settle(self):
+        axis = Axis('t', ('甲',), (), (
+            Step('switch', 1), Step('click_attack'), Step('attack', 0, 2.0)))
+        for classic in (False, True):
+            with self.subTest(classic=classic):
+                play = Play(axis, classic=classic)
+                self.assertEqual(play.next(Seen(slot=1), 0.0), 'click:left')
+                self.assertEqual(play.track.n, 1)
+                self.assertEqual(play.next(Seen(slot=1), 0.1), 'idle')
+                self.assertEqual(play.next(Seen(slot=1), 0.2), 'idle')
+                self.assertEqual(play.track.n, 1)
+                self.assertEqual(play.next(Seen(slot=1), 0.3),
+                                 'click:left' if classic else 'attack')
+                self.assertEqual(play.track.n, 2)
+
+    def test_ultimate_grace_ignores_brief_wrong_slot_but_plain_stray_still_resets(self):
+        axis = Axis('t', ('甲', '乙'), (), (
+            Step('switch', 1), Step('ultimate'), Step('attack', 0, 2.0)))
+        play = Play(axis)
+        self.assertEqual(play.next(Seen(slot=1, ultimate=True), 0.0), 'idle')
+        self.assertEqual(play.next(Seen(slot=1, ultimate=True), 0.2), 'q')
+        self.assertEqual(play.next(Seen(slot=2), 0.4), 'idle')
+        self.assertEqual(play.next(Seen(slot=2), 0.6), 'attack')
+        self.assertEqual(play.track.n, 2)
+        # During the ultimate animation a misread/cut-scene slot must not rewind progress.
+        for i in range(7):
+            play.next(Seen(slot=2), 0.8 + i * 0.2)
+        self.assertEqual(play.track.n, 2)
+        # After the grace, a sustained wrong-slot reading still catches up as before.
+        now = 2.2
+        while play.track.n == 2 and now < 4.0:
+            play.next(Seen(slot=2), now)
+            now += 0.2
+        self.assertEqual(play.track.n, 0)
+        plain = Play(Axis('p', ('甲', '乙'), (), (
+            Step('switch', 1), Step('attack', 0, 2.0))))
+        self.assertEqual(plain.next(Seen(slot=1), 0.0), 'attack')
+        self.assertEqual(plain.next(Seen(slot=2), 0.2), 'attack')
+        self.assertEqual(plain.next(Seen(slot=2), 0.4), 'attack')
+        self.assertEqual(plain.track.n, 1)
+        self.assertEqual(plain.next(Seen(slot=2), 0.6), '1')
+        self.assertEqual(plain.track.n, 0)
+
     def test_idle_is_returned_for_wait_steps_and_gap_before_landing(self):
         axis = solo(loop=(Step('switch', 1), Step('wait', 0, 0.5)))
         play = Play(axis)

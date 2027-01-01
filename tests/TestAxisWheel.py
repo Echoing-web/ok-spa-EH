@@ -204,16 +204,14 @@ class TestDefaultTaskTeamPath(unittest.TestCase):
         # Deliberately no `task._read_team = ...`: use the production adapter.
         return task, executor
 
-    def patches(self, axis, *, real_hud=False):
-        values = {'active': Mock(return_value=(axis, ''))}
-        if not real_hud:
-            values['find_combat_hud'] = Mock(return_value=object())
-        return patch.multiple('src.axis.task', **values)
+    def patches(self, axis):
+        return patch.multiple('src.axis.task',
+                              active=Mock(return_value=(axis, '')))
 
-    def test_default_task_recognizes_same_team_and_stays_read_only(self):
+    def test_default_task_stays_read_only_and_advances_on_keys(self):
         axis = Axis('轮盘', ZH_TEAM, (), (Step('switch', 1), Step('skill')))
         task, executor = self.make_task(compose_frame(), axis)
-        self.assertIs(task._read_team.__func__, AxisTask._read_team)
+        task._read_team = Mock(side_effect=AssertionError('reminder reads no team'))
         with self.patches(axis), patch.object(overlay, 'show') as show, \
                 patch.object(overlay, 'hide'):
             self.assertFalse(task.run())
@@ -226,110 +224,81 @@ class TestDefaultTaskTeamPath(unittest.TestCase):
             task._read_keys.return_value = frozenset({'1'})
             task.run()
             self.assertEqual(task._reminder.follow.track.n, 1)
+            task._read_team.assert_not_called()
         self.assertEqual(executor.mock_calls, [])
 
-    def test_default_task_wrong_team_stops_and_explains_slot_character(self):
+    def test_default_task_ignores_wrong_team_and_frame_while_reminding(self):
         axis = Axis('错队', ('侦探', '法索'), (), (Step('switch', 1), Step('skill')))
         task, executor = self.make_task(compose_frame(), axis)
-        with self.patches(axis), patch.object(overlay, 'show') as show, \
+        task._read_team = Mock(side_effect=AssertionError('reminder reads no team'))
+        task._read_frame = Mock(side_effect=AssertionError('reminder reads no frame'))
+        with self.patches(axis), patch.object(overlay, 'show'), \
                 patch.object(overlay, 'hide'):
             task.run()
             reminder = task._reminder
             view = reminder.view()
-            self.assertTrue(view.off)
-            self.assertIsNone(view.axis)
-            self.assertIn('2 号位是汀思黎', view.words)
-            self.assertIn('法索', view.words)
+            self.assertFalse(view.off)
+            self.assertEqual(view.words, '')
+            # The player's key still advances the strip; a different in-game
+            # lineup is only relevant to automatic driving.
             task._now.return_value = 0.1
             task._read_keys.return_value = frozenset({'1'})
             task.run()
-            self.assertEqual(reminder.follow.track.n, 0)
-            self.assertTrue(reminder.view().off)
-            # Real frame now matches the axis while '1' is still held: no replay.
-            task._read_frame.return_value = compose_frame(
-                ('detective-muninn', 'firtho', 'cynthia-ii', 'tinsley'))
-            task._now.return_value = 0.2
-            task.run()
-            self.assertEqual(reminder.view().words, '')
-            self.assertEqual(reminder.follow.track.n, 0)
-            # Release then press again advances normally.
-            task._read_keys.return_value = frozenset()
-            task._now.return_value = 0.3
-            task.run()
-            task._read_keys.return_value = frozenset({'1'})
-            task._now.return_value = 0.4
-            task.run()
             self.assertEqual(reminder.follow.track.n, 1)
-            self.assertGreaterEqual(show.call_count, 1)
+            self.assertFalse(reminder.view().off)
+            task._read_team.assert_not_called()
+            task._read_frame.assert_not_called()
         self.assertEqual(executor.mock_calls, [])
 
-    def test_default_task_unreadable_wheel_stops_with_reason(self):
+    def test_default_task_unreadable_frame_does_not_stop_guidance(self):
         axis = Axis('轮盘', ZH_TEAM, (), (Step('switch', 1), Step('skill')))
         blank = np.full((1080, 1920, 3), 128, np.uint8)
         task, executor = self.make_task(blank, axis)
+        task._read_team = Mock(side_effect=AssertionError('reminder reads no team'))
         with self.patches(axis), patch.object(overlay, 'show'), \
                 patch.object(overlay, 'hide'):
             task.run()
             view = task._reminder.view()
             self.assertFalse(view.off)
             self.assertEqual(view.words, '')
-            # Within the grace period the axis and progress stay alive.
             task._now.return_value = 1.0
             task._read_keys.return_value = frozenset({'1'})
             task.run()
             self.assertEqual(task._reminder.follow.track.n, 1)
-            self.assertFalse(task._reminder.view().off)
-            # Still unreadable past the timeout: guidance stops with a reason.
-            task._now.return_value = TEAM_LOST_AFTER
-            task.run()
-            view = task._reminder.view()
-            self.assertTrue(view.off)
-            self.assertIn('确认不了', view.words)
-            task._now.return_value = TEAM_LOST_AFTER + 0.1
+            # No combat/wheel timeout applies to a pure-key reminder.
+            task._now.return_value = TEAM_LOST_AFTER + 3.0
             task._read_keys.return_value = frozenset()
             task.run()
-            task._now.return_value = TEAM_LOST_AFTER + 0.2
-            task._read_keys.return_value = frozenset({'1'})
+            view = task._reminder.view()
+            self.assertFalse(view.off)
+            self.assertEqual(view.words, '')
+            task._read_keys.return_value = frozenset({'e'})
+            task._now.return_value = TEAM_LOST_AFTER + 3.2
             task.run()
-            self.assertEqual(task._reminder.follow.track.n, 1)
+            self.assertEqual(task._reminder.follow.track.n, 2)
+            task._read_team.assert_not_called()
         self.assertEqual(executor.mock_calls, [])
 
-    def test_default_task_real_combat_fixture_drives_partial_team_check(self):
+    def test_default_task_uses_keys_even_with_a_real_combat_frame(self):
         fixture = Path(__file__).with_name('images') / 'combat_16x9_compact_legend.png'
         if not fixture.is_file():
             self.skipTest('missing local combat fixture')
         frame = cv2.imdecode(np.fromfile(str(fixture), dtype=np.uint8), cv2.IMREAD_COLOR)
-        good = Axis('真实队伍', (EMPTY, '馨西亚', '汀思黎', EMPTY), (), (Step('skill'),))
-        task, executor = self.make_task(frame, good)
-        # Use the real HUD gate on this fixture as well: no find_combat_hud mock.
-        with self.patches(good, real_hud=True), patch.object(overlay, 'show'), \
-                patch.object(overlay, 'hide'):
-            task.run()
-            view = task._reminder.view()
-            self.assertFalse(view.off)
-            self.assertEqual(view.words, '')
-        self.assertEqual(executor.mock_calls, [])
-        # Slots outside the four wheel templates (灰姑娘/库拉蒂) are filled by
-        # the roster portrait fallback and confirm the full team as well.
-        full = Axis('头像补全队伍', ('库拉蒂', '馨西亚', '汀思黎', '灰姑娘'), (),
-                    (Step('switch', 1), Step('skill')))
-        task, executor = self.make_task(frame, full)
-        with self.patches(full, real_hud=True), patch.object(overlay, 'show'), \
-                patch.object(overlay, 'hide'):
-            task.run()
-            view = task._reminder.view()
-            self.assertFalse(view.off)
-            self.assertEqual(view.words, '')
-        self.assertEqual(executor.mock_calls, [])
-        bad = Axis('真实错队', (EMPTY, '侦探', EMPTY, EMPTY), (), (Step('skill'),))
+        bad = Axis('真实错队', (EMPTY, '侦探', EMPTY, EMPTY), (),
+                   (Step('switch', 1), Step('skill')))
         task, executor = self.make_task(frame, bad)
-        with self.patches(bad, real_hud=True), patch.object(overlay, 'show'), \
+        task._read_team = Mock(side_effect=AssertionError('reminder reads no team'))
+        with self.patches(bad), patch.object(overlay, 'show'), \
                 patch.object(overlay, 'hide'):
             task.run()
             view = task._reminder.view()
-            self.assertTrue(view.off)
-            self.assertIn('2 号位是馨西亚二世', view.words)
-            self.assertIn('侦探', view.words)
+            self.assertFalse(view.off)
+            self.assertEqual(view.words, '')
+            task._now.return_value = 0.1
+            task._read_keys.return_value = frozenset({'1'})
+            task.run()
+            self.assertEqual(task._reminder.follow.track.n, 1)
+            task._read_team.assert_not_called()
         self.assertEqual(executor.mock_calls, [])
 
     def test_reminder_bind_team_dispatches_reading_fail_closed(self):

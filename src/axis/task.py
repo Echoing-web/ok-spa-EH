@@ -1,8 +1,9 @@
 """打轴常驻触发任务：同一套轴可选「提醒打轴」或「自动打轴」。
 
 * 提醒打轴（默认）：只读提示条，按「打轴」页选中的轴显示下一步和后续步骤，
-  只跟随玩家实际按下的键推进，从不发送输入。按键由后台 :class:`KeyMonitor`
-  高频采样，避免完整画面/阵容识别的耗时让快速点按落在两次任务轮询之间。
+  只跟随玩家实际按下的键推进，从不发送输入；不读取画面、战斗 HUD、队伍轮盘或
+  技能图标，绝技演出或识别失败不会清空进度。按键由后台 :class:`KeyMonitor`
+  高频采样，快速点按不会落在两次任务轮询之间。
 * 自动打轴：在确认战斗界面、队伍与技能状态后由 :class:`AxisDrive` 发送键鼠，
   失去前台、暂停、用户占用、状态看不清或队伍不符时停手并松开全部按住的键。
 
@@ -14,19 +15,16 @@ from __future__ import annotations
 
 import logging
 
-from src.battle_vision import find_combat_hud
 from src.runtime_clock import active_monotonic
 from src.tasks.GameTriggerTask import GameTriggerTask
 
 from . import overlay
 from .auto import AxisAutoTask
 from .keys import KeyMonitor
-from .reminder import UNKNOWN_FRAME, Reminder, active
-from .roster import read_enhanced_team
+from .reminder import UNKNOWN_FRAME, UNREADABLE_KEYS, Reminder, active
 
 logger = logging.getLogger(__name__)
 
-UNREADABLE_KEYS = '读不到按键状态，先别照着按'
 REMINDER_MODE = '提醒打轴'
 AUTO_MODE = '自动打轴'
 MODES = (REMINDER_MODE, AUTO_MODE)
@@ -42,8 +40,8 @@ class AxisTask(AxisAutoTask):
         self.name = 'Axis'
         self.description = (
             'Uses the axis selected on the Axis page in one of two modes. '
-            '提醒打轴 (Reminder, default) shows the next step and following steps in combat '
-            'and advances only when you press the shown keys; it never sends input. '
+            '提醒打轴 (Reminder, default) shows the next step and following steps and advances '
+            'only from your own key presses, without screen, HUD or team recognition; it never sends input. '
             '自动打轴 (Auto) drives the axis with foreground input after the team and skill '
             'state are confirmed, turns off conflicting Auto Battle, and releases every held '
             'control whenever state is unknown or unsafe. Off by default.'
@@ -61,7 +59,7 @@ class AxisTask(AxisAutoTask):
             'Mode': {'options': ['提醒打轴', '自动打轴']},
         })
         self.config_description.update({
-            'Mode': '提醒打轴：只读提示条，只跟随你按下的键推进，不发送输入；'
+            'Mode': '提醒打轴：只读提示条，只看你的按键推进，不识别画面或队伍，不发送输入；'
                     '自动打轴：确认队伍和技能状态后由程序发键，开启时关闭冲突的自动战斗。',
         })
         self._reminder = None
@@ -114,6 +112,11 @@ class AxisTask(AxisAutoTask):
     def _finish_reminder(self):
         self._reminder = None
         self._reminder_logged = ''
+        if self._key_monitor is not None:
+            try:
+                self._key_monitor.take()  # do not replay keys pressed while paused or unfocused
+            except Exception:
+                pass
         try:
             overlay.hide()
         except Exception:
@@ -154,12 +157,6 @@ class AxisTask(AxisAutoTask):
     def _on_held_inputs_released(self):
         super()._on_held_inputs_released()
         self._finish_reminder()
-
-    def _read_team(self, frame):
-        """Reminder mode uses the lightweight enhanced wheel/portrait reader."""
-        if self._mode() == REMINDER_MODE or self._active_mode == REMINDER_MODE:
-            return read_enhanced_team(frame)
-        return super()._read_team(frame)
 
     # ------------------------------------------------------------- dispatch
     def run(self):
@@ -218,52 +215,27 @@ class AxisTask(AxisAutoTask):
             # without going through enable(); start the monitor lazily.
             self._ensure_key_monitor()
         now = self._now()
+        if self._reminder is None or not self._reminder.fighting:
+            axis, reason = active()
+            if axis is not None and getattr(axis, 'is_script', False):
+                axis, reason = None, '这套脚本轴只支持自动打轴；提醒条只支持普通步骤轴'
+            self._reminder = Reminder(axis, reason)
+            self._reminder.unknown_words = UNREADABLE_KEYS
+            self._log_reminder_reason(reason)
+            self._reminder.observe('combat', now, None)
+        # Reminder mode is intentionally independent of screenshots, combat HUD,
+        # team wheel and skill icons: only the player's own keys advance it.
+        state, keys, presses = 'combat', None, ()
         try:
-            frame = self._read_frame()
+            keys, presses = self._poll_reminder_keys()
         except Exception:
-            frame = None
-        state, keys, presses = 'unknown', None, ()
-        if frame is not None:
-            try:
-                state = 'combat' if find_combat_hud(frame) is not None else 'away'
-            except Exception:
-                state = 'unknown'
-        if state == 'combat':
-            if self._reminder is None or not self._reminder.fighting:
-                axis, reason = active()
-                if axis is not None and getattr(axis, 'is_script', False):
-                    axis, reason = None, '这套脚本轴只支持自动打轴；提醒条只支持普通步骤轴'
-                self._reminder = Reminder(axis, reason)
-                self._log_reminder_reason(reason)
-                # Enter the combat session first so the lineup check and key
-                # observation below apply before any step is shown as usable.
-                self._reminder.observe('combat', now, None)
-            team_failed = False
-            try:
-                team = self._read_team(frame)
-            except Exception:
-                team, team_failed = None, True
-            if team_failed:
-                self._reminder.bind_team(None, now)
-            elif team is not None:
-                self._reminder.bind_team(team, now)
-            try:
-                keys, presses = self._poll_reminder_keys()
-            except Exception:
-                state, keys, presses = 'unknown', None, ()
-        elif self._key_monitor is not None:
-            try:
-                self._key_monitor.take()
-            except Exception:
-                pass
+            state, keys, presses = 'unknown', None, ()
         if self._reminder is None:
             self._hide_reminder()
             return False
         self._reminder.observe(state, now, keys, presses)
         if not self._reminder.fighting:
-            self._reminder = None
-            self._reminder_logged = ''
-            self._hide_reminder()
+            self._finish_reminder()
             return False
         self._present_reminder()
         return False

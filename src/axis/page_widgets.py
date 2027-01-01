@@ -187,6 +187,7 @@ class TileList(QListWidget):
             ('skill', 0.0),
             ('hold_skill', 1.0),
             ('ultimate', 0.0),
+            ('click_attack', 0.0),
             ('attack', 1.5),
             ('attack', 2.5),
             ('attack', 4.0),

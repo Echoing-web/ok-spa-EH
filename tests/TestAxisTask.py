@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from src.axis import overlay
 from src.axis.model import Axis, Step
-from src.axis.reminder import NO_AXIS, TEAM_LOST_AFTER, UNKNOWN_FRAME
+from src.axis.reminder import NO_AXIS, TEAM_LOST_AFTER, UNREADABLE_KEYS
 from src.axis.task import AxisTask
 
 
@@ -40,14 +40,10 @@ def make_task():
 
 
 class TaskPatches:
-    def __init__(self, axis, hud=None):
+    def __init__(self, axis):
         self.axis = axis
-        self.hud = hud
 
     def __enter__(self):
-        self.hud_patch = patch('src.axis.task.find_combat_hud',
-                               return_value=self.hud if self.hud is not None else object())
-        self.hud_mock = self.hud_patch.__enter__()
         self.active_patch = patch('src.axis.task.active',
                                   return_value=(self.axis, '') if self.axis is not None
                                   else (None, NO_AXIS))
@@ -62,7 +58,6 @@ class TaskPatches:
         self.hide_patch.__exit__(*_)
         self.show_patch.__exit__(*_)
         self.active_patch.__exit__(*_)
-        self.hud_patch.__exit__(*_)
 
 
 class TestAxisTask(unittest.TestCase):
@@ -171,7 +166,6 @@ class TestAxisTask(unittest.TestCase):
     def test_broken_axis_reason_is_logged_once_and_not_guided(self):
         task, _ = make_task()
         with patch('src.axis.task.active', return_value=(None, '轴「坏的」有问题：循环里还没有步骤')) as active_mock, \
-                patch('src.axis.task.find_combat_hud', return_value=object()), \
                 patch.object(overlay, 'show') as show_mock, patch.object(overlay, 'hide'):
             task.run()
             task._now.return_value = 0.1
@@ -185,38 +179,33 @@ class TestAxisTask(unittest.TestCase):
             self.assertEqual(task.log_warning.call_count, 1)
             self.assertGreaterEqual(show_mock.call_count, 1)
 
-    def test_injected_team_mismatch_stops_and_does_not_advance_or_replay_keys(self):
+    def test_reminder_never_reads_team_or_frame_and_advances_on_keys(self):
         task, _ = make_task()
-        task._read_team.return_value = ('乙', '甲')
+        task._read_team = Mock(side_effect=AssertionError('reminder must not read the team'))
+        task._read_frame = Mock(side_effect=AssertionError('reminder must not read frames'))
         with TaskPatches(flow_axis()) as p:
             task.run()
             reminder = task._reminder
             view = reminder.view()
-            self.assertTrue(view.off)
-            self.assertIsNone(view.axis)
-            self.assertIn('不一样', view.words)
+            self.assertFalse(view.off)
+            self.assertIsNotNone(view.axis)
             task._now.return_value = 0.1
             task._read_keys.return_value = frozenset({'1'})
             task.run()
-            self.assertEqual(reminder.follow.track.n, 0)
-            self.assertTrue(reminder.view().off)
-            # lineup is confirmed correct again; held keys are not replayed
-            task._read_team.return_value = ('甲', '乙')
+            self.assertEqual(reminder.follow.track.n, 1)
             task._now.return_value = 0.2
-            task._read_keys.return_value = frozenset({'1'})
-            task.run()
-            self.assertEqual(reminder.follow.track.n, 0)
-            self.assertFalse(reminder.view().off)
-            task._now.return_value = 0.3
             task._read_keys.return_value = frozenset()
             task.run()
-            task._now.return_value = 0.4
-            task._read_keys.return_value = frozenset({'1'})
+            task._now.return_value = 0.3
+            task._read_keys.return_value = frozenset({'e'})
             task.run()
-            self.assertEqual(reminder.follow.track.n, 1)
+            self.assertEqual(reminder.follow.track.n, 2)
+            self.assertFalse(reminder.view().off)
             p.show_mock.assert_called()
+            task._read_team.assert_not_called()
+            task._read_frame.assert_not_called()
 
-    def test_failed_team_probe_is_treated_as_unconfirmed(self):
+    def test_reminder_ignores_failed_team_probe(self):
         task, _ = make_task()
         task._read_team.side_effect = RuntimeError('probe broke')
         with TaskPatches(flow_axis()):
@@ -225,12 +214,7 @@ class TestAxisTask(unittest.TestCase):
             self.assertFalse(view.off)
             self.assertIsNotNone(view.axis)
             self.assertEqual(task._reminder.follow.track.n, 0)
-            task._now.return_value = TEAM_LOST_AFTER
-            task.run()
-            view = task._reminder.view()
-            self.assertTrue(view.off)
-            self.assertIn('确认不了', view.words)
-            self.assertEqual(task._reminder.follow.track.n, 0)
+            task._read_team.assert_not_called()
 
     def test_unreadable_keys_or_frame_stops_with_explanation(self):
         task, _ = make_task()
@@ -243,7 +227,7 @@ class TestAxisTask(unittest.TestCase):
             view = task._reminder.view()
             self.assertTrue(view.off)
             self.assertIsNone(view.axis)
-            self.assertEqual(view.words, UNKNOWN_FRAME)
+            self.assertEqual(view.words, UNREADABLE_KEYS)
             # keys held while it was unreadable are not fresh presses
             task._read_keys.side_effect = None
             task._read_keys.return_value = frozenset()
@@ -256,71 +240,66 @@ class TestAxisTask(unittest.TestCase):
             task._now.return_value = 0.25
             task.run()
             self.assertEqual(task._reminder.follow.track.n, 1)
-            # capture failure after combat began
+            # Screenshots are irrelevant in reminder mode; unreadable keys are the only unknown state.
             task._read_keys.return_value = frozenset()
             task._read_frame.return_value = None
             task._now.return_value = 0.3
             task.run()
-            self.assertEqual(task._reminder.view().words, UNKNOWN_FRAME)
+            self.assertFalse(task._reminder.view().off)
             p.show_mock.assert_called_with(task._reminder)
 
-    def test_frame_failure_before_combat_shows_nothing(self):
+    def test_frame_failure_does_not_hide_pure_key_reminder(self):
         task, _ = make_task()
-        task._read_frame.return_value = None
+        task._read_frame.side_effect = RuntimeError('no screen')
         with TaskPatches(flow_axis()) as p:
             self.assertFalse(task.run())
-            self.assertIsNone(task._reminder)
-            p.show_mock.assert_not_called()
-            p.hide_mock.assert_called_once_with()
+            self.assertIsNotNone(task._reminder)
+            self.assertFalse(task._reminder.view().off)
+            p.show_mock.assert_called_once_with(task._reminder)
+            task._read_frame.assert_not_called()
 
-    def test_hud_error_is_unknown_not_combat(self):
+    def test_missing_hud_does_not_stop_guidance(self):
         task, _ = make_task()
         with TaskPatches(flow_axis()) as p:
             task.run()
             self.assertFalse(task._reminder.view().off)
-            p.hud_mock.side_effect = RuntimeError('vision error')
             task._now.return_value = 0.1
+            task._read_keys.return_value = frozenset({'1'})
             task.run()
-            view = task._reminder.view()
-            self.assertTrue(view.off)
-            self.assertEqual(view.words, UNKNOWN_FRAME)
-            self.assertIsNone(view.axis)
+            self.assertFalse(task._reminder.view().off)
+            self.assertEqual(task._reminder.follow.track.n, 1)
 
-    def test_away_hides_and_long_absence_starts_next_combat_over(self):
+    def test_ultimate_gap_or_unknown_frames_do_not_reset_progress(self):
         task, _ = make_task()
-        with TaskPatches(flow_axis()) as p:
+        axis = Axis(name='大招轴', team=('甲',), loop=(
+            Step('switch', 1), Step('skill'), Step('ultimate'), Step('attack', 0, 3.0)))
+        task._read_frame = Mock(side_effect=[None, RuntimeError('lost'), object()])
+        with TaskPatches(axis) as p:
             task.run()
             task._now.return_value = 0.1
             task._read_keys.return_value = frozenset({'1'})
             task.run()
-            self.assertEqual(task._reminder.follow.track.n, 1)
-            # leave combat: strip hidden immediately, session still alive
-            p.hud_mock.return_value = None
             task._now.return_value = 0.2
             task._read_keys.return_value = frozenset()
             task.run()
-            p.hide_mock.assert_called_with()
-            self.assertEqual(task._reminder.view(), None)
-            self.assertTrue(task._reminder.fighting)
-            # brief return continues at the same step
-            p.hud_mock.return_value = object()
+            task._read_keys.return_value = frozenset({'e'})
+            task._now.return_value = 0.3
+            task.run()
+            task._read_keys.return_value = frozenset()
             task._now.return_value = 0.4
             task.run()
-            self.assertEqual(task._reminder.follow.track.n, 1)
-            # a long non-combat gap ends the session
-            p.hud_mock.return_value = None
+            task._read_keys.return_value = frozenset({'q'})
             task._now.return_value = 0.5
             task.run()
-            task._now.return_value = 0.5 + 2.0
-            task.run()
-            self.assertIsNone(task._reminder)
-            # next combat starts at the first step again
-            p.hud_mock.return_value = object()
-            task._now.return_value = 10.0
+            self.assertEqual(task._reminder.follow.track.n, 3)
+            # The ultimate animation hides the wheel and blacks out the HUD for seconds.
+            # Reminder mode ignores visuals and the long wall-clock gap must not reset the axis.
+            task._now.return_value = 0.5 + TEAM_LOST_AFTER + 3.0
             task._read_keys.return_value = frozenset()
             task.run()
             self.assertIsNotNone(task._reminder)
-            self.assertEqual(task._reminder.follow.track.n, 0)
+            self.assertFalse(task._reminder.view().off)
+            self.assertEqual(task._reminder.follow.track.n, 3)
             p.show_mock.assert_called_with(task._reminder)
 
     def test_leaving_foreground_finishes_and_hides(self):
@@ -373,7 +352,6 @@ class TestAxisTask(unittest.TestCase):
                 now.return_value = step_time
                 task._read_keys.return_value = frozenset(keys)
                 task.run()
-            p.hud_mock.return_value = None
             now.return_value = 6.0
             task.run()
             now.return_value = 9.0
