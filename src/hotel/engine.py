@@ -18,6 +18,7 @@ from math import isfinite
 from src.battle_vision import find_combat_hud
 from src.camera_control import TURN_STEPS, turn_view
 from src.hotel.combat import HotelCombat
+from src.hotel.sweep import SweepTracker
 from src.hotel import vision
 from src.hotel.lobby_cleanup import LobbyCleanup
 from src.hotel.reward_policy import REWARD_MODES, RewardBudget, VALID_BUDGETS
@@ -70,12 +71,21 @@ RETRY_CONFIRM_TIMEOUT_SECONDS = 20.0
 # choose 「保留进度」 on the pause menu and 「续订客房」 on the difficulty page
 # to re-enter the same run before searching the room again.
 SEARCH_RECOVERY_TIMEOUT_SECONDS = 45.0
+# Once the picture proves the camera is moving, a low-sensitivity camera may
+# need longer than the blind-sweep window to get all the way around.  The
+# measured sweep still has to close the circle or hit this hard limit.
+SEARCH_TRACKED_TIMEOUT_SECONDS = 180.0
 # A blind sweep targets this many reference pixels of camera travel per
 # action, split into full mouse steps.  One fixed 1800-count step only turns
 # the view a few degrees at low sensitivity, so 30s could not complete one
 # circle and a door slightly left of the starting view always timed out.
 BLIND_SWEEP_TARGET_PIXELS = 1000.0
 BLIND_SWEEP_MAX_COUNTS = 40000
+# A readable picture lets the sweep follow actual scene travel.  Turn until
+# enough displacement has been measured, then let OCR read the new view.
+SWEEP_LOOK_PIXELS = 480.0
+SWEEP_MAX_TURNS_PER_LOOK = 8
+SWEEP_RETRY_SECONDS = 0.15
 SHOP_BLIND_WALK_LIMIT = 5
 RECOVERY_ESC_LABEL = "搜索超时：按Esc保留进度"
 RECOVERY_ESC_RETRY_SECONDS = 2.0
@@ -447,6 +457,7 @@ class HotelEngine:
         self._register_clicks = 0
         self._search_since = None
         self._search_room = None
+        self._sweep = None
         self._search_recoveries = 0
         self._recovery_active = False
         self._recovery_started_at = None
@@ -845,6 +856,7 @@ class HotelEngine:
         self._shop_visited_at = None
         self._shop_seen_room = None
         self._shop_seen_at = None
+        self._sweep = None
         self._settlement_pressed_at = None
         self._settlement_presses = 0
         self._bonus_clicked_at = None
@@ -1069,11 +1081,29 @@ class HotelEngine:
         if self._search_since is None or self._search_room != room:
             self._search_since = now
             self._search_room = room
-        if now - self._search_since >= SEARCH_RECOVERY_TIMEOUT_SECONDS:
+            self._sweep = None
+        if (
+            self._sweep is not None
+            and self._sweep.complete
+            and self._search_room == room
+        ):
+            return self._begin_recovery(
+                now,
+                f"在房间 {room[0]}/{room[1]} 已转满一圈仍未找到可寻路目标",
+            )
+        timeout = SEARCH_RECOVERY_TIMEOUT_SECONDS
+        if (
+            self._sweep is not None
+            and self._sweep.readable
+            and self._sweep.tracking
+            and not self._sweep.complete
+        ):
+            timeout = max(timeout, SEARCH_TRACKED_TIMEOUT_SECONDS)
+        if now - self._search_since >= timeout:
             return self._begin_recovery(
                 now,
                 f"在房间 {room[0]}/{room[1]} 转圈寻找可寻路目标超过 "
-                f"{SEARCH_RECOVERY_TIMEOUT_SECONDS:g} 秒",
+                f"{timeout:g} 秒，仍无法确认转满一圈",
             )
         return HotelAction("turn", label, key=SEEK_TURN)
 
@@ -1110,6 +1140,45 @@ class HotelEngine:
             total -= chunk
         return tuple(steps)
 
+    def _sweep_turn(self, direction: str) -> bool:
+        """Turn to the next view worth reading, following it in the picture.
+
+        Returns False when the capture cannot be measured; the caller then
+        falls back to the count-based blind sweep and its safety timeout.
+        """
+        if direction not in ("left", "right"):
+            return False
+        if self._sweep is None:
+            self._sweep = SweepTracker()
+        sweep = self._sweep
+        sweep.observe(self.session.screen())
+        if not sweep.readable:
+            return False
+        if not sweep.complete:
+            start = sweep.travel
+            for _ in range(SWEEP_MAX_TURNS_PER_LOOK):
+                step = sweep.step
+                signed = -step if direction == "left" else step
+                turn_view(
+                    self.task, self.session, self.guard, direction,
+                    feature="旅馆", step=signed,
+                )
+                self.session.sleep(TURN_POLL_SECONDS)
+                linked = sweep.observe(
+                    self.session.screen(), turned=step, final=False)
+                if not linked:
+                    self.session.sleep(SWEEP_RETRY_SECONDS)
+                    linked = sweep.observe(
+                        self.session.screen(), turned=step)
+                if (
+                    not linked
+                    or sweep.complete
+                    or abs(sweep.travel - start) >= SWEEP_LOOK_PIXELS
+                ):
+                    break
+        self.session.sleep(SWEEP_SETTLE_SECONDS)
+        return True
+
     def _begin_recovery(self, now: float, reason: str) -> HotelAction:
         if self._search_recoveries >= MAX_SEARCH_RECOVERIES:
             return HotelAction(
@@ -1131,6 +1200,7 @@ class HotelEngine:
         self._rebook_clicks = 0
         self._search_since = None
         self._search_room = None
+        self._sweep = None
         self._pending = None
         self._log(f"{reason}，按 Esc 选择「保留进度」并「续订客房」重新进入")
         return HotelAction("press", RECOVERY_ESC_LABEL, key="esc")
@@ -1210,6 +1280,7 @@ class HotelEngine:
         self._rebook_clicks = 0
         self._search_since = None
         self._search_room = None
+        self._sweep = None
         self._pending = None
         final_cleared_room = self._final_cleared_room
         final_stage = self._final_stage
@@ -1248,6 +1319,7 @@ class HotelEngine:
         self._abandon_clicked_at = None
         self._search_since = None
         self._search_room = None
+        self._sweep = None
         self._pending = None
         self._reset_approach()
         self._log(
@@ -1863,11 +1935,13 @@ class HotelEngine:
     def _execute(self, action: HotelAction) -> HotelResult | None:
         """Perform a confirmed action.  Returns a result only when stopping."""
         kind = action.kind
+        swept = False
         if not (kind == "turn" and action.step is None):
             # Only blind sweeps count toward the no-target search timer.  Any
             # steered turn, walk, press or click means a target was found.
             self._search_since = None
             self._search_room = None
+            self._sweep = None
         if kind != "turn":
             # Walking or interacting invalidates a pending camera-gain sample.
             # It must only combine consecutive turns from one observed badge.
@@ -1933,11 +2007,13 @@ class HotelEngine:
                 self._door_turn_sample_source = None
                 self._door_turn_sample_tainted = True
                 self._door_gain_dirty_samples = 0
-            for step in self._blind_sweep_steps(action):
-                turn_view(
-                    self.task, self.session, self.guard, action.key,
-                    feature="旅馆", step=step,
-                )
+                swept = self._sweep_turn(action.key)
+            if not swept:
+                for step in self._blind_sweep_steps(action):
+                    turn_view(
+                        self.task, self.session, self.guard, action.key,
+                        feature="旅馆", step=step,
+                    )
             if action.step is not None and not getattr(self, "_debug_grab", False):
                 self._debug_grab = True
         else:
@@ -2131,10 +2207,11 @@ class HotelEngine:
             # Blind sweeps need the camera to stop before the next frame is read;
             # steered turns already wait for their following OCR sample instead
             # of issuing another turn.
-            settle = TURN_POLL_SECONDS
-            if action.step is None:
-                settle += SWEEP_SETTLE_SECONDS
-            self.session.sleep(settle)
+            if action.step is not None or not swept:
+                settle = TURN_POLL_SECONDS
+                if action.step is None:
+                    settle += SWEEP_SETTLE_SECONDS
+                self.session.sleep(settle)
         else:
             self.session.sleep(ACTION_POLL_SECONDS)
         return None
