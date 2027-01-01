@@ -149,6 +149,8 @@ _ROAM_SCORE = .85
 # real frames.  Selection markers, dot counts, balance and brightness remain
 # strict; the weekly dialog keeps the stricter x2 rejection cutoff because it
 # must never show a second multiplier row.
+_PAYOUT_X1_REGION = (761, 451, 941, 508)
+_PAYOUT_X2_REGION = (763, 585, 1013, 640)
 _PAYOUT_CONFIRM_TEXT_SCORE = .55
 _PAYOUT_X1_SCORE = .72
 _PAYOUT_X2_SCORE = .70
@@ -364,10 +366,16 @@ def _read(task, frame, region):
     for box in boxes:
         raw = getattr(box, "name", None) or getattr(box, "text", "") or ""
         try:
-            raw = canonicalize_text_for_task(raw, task)
+            text = canonicalize_text_for_task(raw, task)
         except Exception:
-            pass
-        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(raw)))
+            text = raw
+        if region in (_PAYOUT_X1_REGION, _PAYOUT_X2_REGION):
+            # The task may already have translated the box and joined price digits.
+            # A separate multiplier after a complete price (x60 2x) is valid.
+            for value in (getattr(box, "original_name", ""), raw, text):
+                if re.search(r"(?<!\d)\d\s+\d", unicodedata.normalize("NFKC", str(value))):
+                    return []
+        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text)))
         if not text:
             continue
         words.append(_Word(
@@ -379,18 +387,13 @@ def _read(task, frame, region):
 
 
 def _payout_line_matches(words, expected):
-    """Match one OCR payout row after removing noise around the reward text.
-
-    Live OCR occasionally prefixes the first row with a stray 「新」 and may
-    include whitespace or punctuation.  Only a single row is accepted, and the
-    expected reward phrase must still appear verbatim inside the normalised
-    row so a wrong multiplier or wrong reward text remains unknown.
-    """
+    """Allow edge noise and one stray 「新」, but require the entire payout row."""
     if len(words) != 1:
         return False
     text = unicodedata.normalize("NFKC", str(words[0].text or "")).casefold()
-    text = re.sub(r"[\s·•:：,，.。!！?？]", "", text).removeprefix("新")
-    return expected in text
+    # Removing internal punctuation could turn x3.0 into x30.
+    noise = " \t\r\n·•:,.。!?"
+    return text.strip(noise).removeprefix("新").lstrip(noise) == expected
 
 
 def _energy(words):
@@ -1224,7 +1227,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
                                  _WEEKLY_PAYOUT_X2_REJECT_SCORE)):
                 return unknown
             if not _payout_line_matches(
-                    _read(task, frame, (761, 451, 941, 508)), "x60获取奖励"):
+                    _read(task, frame, _PAYOUT_X1_REGION), "x60获取奖励"):
                 return unknown
             energy = _balance(task, frame, 1742)
             if (energy is None or frame[746:780, 1028:1070, :3].mean() < 165
@@ -1239,9 +1242,9 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
                 and mark("x2", 669, 567, 1004, 669, _PAYOUT_X2_SCORE)):
             return unknown
         if not (_payout_line_matches(
-                    _read(task, frame, (761, 451, 941, 508)), "x30获取奖励")
+                    _read(task, frame, _PAYOUT_X1_REGION), "x30获取奖励")
                 and _payout_line_matches(
-                    _read(task, frame, (763, 585, 1013, 640)), "x60获取2倍奖励")):
+                    _read(task, frame, _PAYOUT_X2_REGION), "x60获取2倍奖励")):
             return unknown
         energy = _balance(task, frame, 1742)
         if energy is None or frame[746:780, 1028:1070, :3].mean() < 165:
