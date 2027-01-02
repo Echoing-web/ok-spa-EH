@@ -2,10 +2,27 @@ import copy
 import unittest
 from collections import Counter
 
-from src.cardgame import advise, market, planner, rollout, strategy
+from src.cardgame import advise, es_value, market, planner, rollout, strategy
 
 
 class PlannerRuleTests(unittest.TestCase):
+    def test_value_shop_round_scores_reuses_compiled_state_without_changing_scores(self):
+        state = dict(knowers=[dict(id='named', name='最后一战', red=2)], levels={}, plays=2,
+                     disc=2, max_plays=2, max_disc=2, base_hand=8, seen=[])
+        shop = es_value.ValueShop(state, 22, 0, es_value.TARGETS)
+        shop.p['rounds'] = 2
+        expected = []
+        running = 0
+        owned = {knower['name'] for knower in state['knowers']}
+        for index, hand in enumerate(es_value.probe_hands(8, 2, 2, 2), 1):
+            eval_state = dict(shop.st, last_play=index % 2 == 0)
+            running += max(advise.evaluate(combo, eval_state, discards=2)['分数']
+                           for combo in rollout.proposals(hand, owned))
+            if index % 2 == 0:
+                expected.append(running)
+                running = 0
+        self.assertEqual(shop.round_scores(shop.st), expected)
+
     def test_coin_value_steps_and_cap(self):
         self.assertGreater(planner.coin_value(24, 5), planner.coin_value(23, 5))
         self.assertEqual(planner.coin_value(25, 5), 0.0)

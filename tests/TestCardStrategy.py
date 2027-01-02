@@ -1,13 +1,127 @@
 import json
+import random
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
 from src.cardgame import advise, market, score, strategy
 
 
+def _reference_classify(cards):
+    counts = Counter(card[0] for card in cards)
+    values = [score.RANKS.index(card[0]) for card in cards]
+    flush = len(cards) == 5 and len({card[1] for card in cards}) == 1
+    straight = len(cards) == 5 and len(counts) == 5 and max(values) - min(values) == 4
+    if straight and flush:
+        return '族中秘闻'
+    kinds = sorted(counts.values(), reverse=True)
+    if kinds[0] == 4:
+        return '四家族'
+    if kinds == [3, 2]:
+        return '三二互证'
+    if flush:
+        return '同族'
+    if straight:
+        return '连环'
+    if kinds[0] == 3:
+        return '三方'
+    if kinds[:2] == [2, 2]:
+        return '双发'
+    if kinds[0] == 2:
+        return '成对'
+    if kinds[0] == 5:
+        raise ValueError('五张相同点数未验证')
+    return '散证'
+
+
 class ScoreTests(unittest.TestCase):
+    def test_classify_matches_count_reference_for_random_and_boundaries(self):
+        rng = random.Random(71423)
+        deck = [rank + suit for rank in score.RANKS for suit in 'MRSF']
+        hands = [
+            ['AM'], ['AM', 'AR'], ['AM', 'AR', 'AS'],
+            ['AM', 'AR', 'AS', 'AF'], ['AM', 'KM', 'QM', 'JM', 'TM'],
+            ['2M', '3M', '4M', '5M', '6M'], ['AM', '2M', '3M', '4M', '5M'],
+            ['AM', 'AM', 'AM', 'AM', 'AM'], ['AM', 'AR', 'AS', 'AF', 'KM'],
+            ['2M', '4R', '6S', '8F', 'TM', 'QM'],
+        ]
+        hands.extend([rng.choices(deck, k=1 + rng.randrange(12)) for _ in range(240)])
+        for cards in hands:
+            with self.subTest(cards=cards):
+                try:
+                    expected = _reference_classify(cards)
+                except Exception as exc:
+                    with self.assertRaises(type(exc)):
+                        score.classify(cards)
+                else:
+                    self.assertEqual(score.classify(cards), expected)
+
+    def test_classify_with_rules_preserves_alliance_suit_mapping(self):
+        cases = [
+            (['2M', '4R', '6M', '8R', 'TM'], True, False),
+            (['2S', '4F', '6S', '8F', 'TS'], True, False),
+            (['2X', '4X', '6X', '8X', 'TX'], True, False),
+            (['2X', '4X', '6M', '8R', 'TS'], True, False),
+            (['2M', '4R', '6S', '8F', 'TM'], False, True),
+            (['2M', '5R', '7S', '9F', 'QM'], False, True),
+        ]
+        for cards, alliance, jump in cases:
+            mapped = [card[0] + {'R': 'M', 'F': 'S'}.get(card[1], card[1]) for card in cards] if alliance else cards
+            expected = _reference_classify(mapped)
+            if jump and expected in ('三方', '双发', '成对', '散证', '同族') and len(cards) == 5:
+                values = sorted(score.RANKS.index(card[0]) for card in cards)
+                if len(set(values)) == 5 and all(1 <= b - a <= 2 for a, b in zip(values, values[1:])):
+                    expected = '族中秘闻' if expected == '同族' else '连环'
+            with self.subTest(cards=cards, alliance=alliance, jump=jump):
+                self.assertEqual(score.classify_with_rules(cards, alliance, jump), expected)
+
+    def test_evaluate_matches_reference_for_random_and_boundaries(self):
+        rng = random.Random(240102)
+        names = '储君之冠 偶合之冠 奇巧之冠 首秀 上流阶层 加冕 金月之冠 霜雪之冠 血蔷之冠 长风之冠 穷途之冠 节俭 同谋 公信之冠 孤行之冠 稳定结构 众者之冠 双子之冠 双射之冠 孪生之冠 默契之冠 二进之冠 同乐之冠 镜中之冠 血亲之冠 亲与爱 顺与从 流淌之冠 承继之冠 最后一战 饱和集 弃子之冠 互斥集 奇数至上 偶数至上 安可 群像 跳跃'.split()
+        deck = [rank + suit for rank in score.RANKS for suit in 'MRSF']
+        hands = [
+            ['AM'], ['AM', 'AR'], ['AM', 'KM', 'QM', 'JM', '9M'],
+            ['AM', 'AR', 'AS', 'AF', 'KM'], ['2M', '4R', '6S', '8F', 'TM'],
+            ['AM', 'AM', 'AM', 'AM', 'AM'], ['2X', '4X', '6X', '8X', 'TX'],
+        ]
+        hands.extend([rng.choices(deck, k=1 + rng.randrange(12)) for _ in range(160)])
+        base_names = list(score.BASE)
+        for index, cards in enumerate(hands):
+            knowers = [
+                dict(id=rng.choice(('named', 'alliance', 'radiate')), name=name,
+                     blue=rng.randrange(-3, 4), red=rng.randrange(-2, 3),
+                     mult=rng.choice((1, 1.5, 2)), joy=rng.choice((1, 1.25)))
+                for name in rng.choices(names, k=rng.randrange(7))
+            ]
+            levels = {
+                name: [score.BASE[name][0] + rng.randrange(3) * 10, score.BASE[name][1] + rng.randrange(3)]
+                for name in rng.sample(base_names, rng.randrange(5))
+            }
+            state = dict(knowers=knowers, levels=levels, enhanced=bool(rng.randrange(2)),
+                         offline_eval=bool(rng.randrange(2)), moon_feather=bool(rng.randrange(2)),
+                         last_play=bool(rng.randrange(2)))
+            joy = tuple(rng.choices(cards, k=rng.randrange(min(3, len(cards)) + 1)))
+            discards = rng.randrange(5)
+            with self.subTest(index=index, cards=cards):
+                try:
+                    expected = advise._evaluate_reference(cards, state, joy, discards)
+                except Exception as exc:
+                    with self.assertRaises(type(exc)):
+                        advise.evaluate(cards, state, joy, discards)
+                else:
+                    self.assertEqual(advise.evaluate(cards, state, joy, discards), expected)
+
+    def test_evaluate_cache_tracks_in_place_state_changes(self):
+        cards = ['QS', '9M', '8R', '7F', '6M']
+        state = dict(knowers=[dict(id='named', name='上流阶层', blue=2)], levels={})
+        first = advise.evaluate(cards, state)
+        state['knowers'][0]['blue'] += 1
+        second = advise.evaluate(cards, state)
+        self.assertNotEqual(first, second)
+        self.assertEqual(second, advise._evaluate_reference(cards, state))
+
     def test_recorded_hands(self):
         levels = {'双发': (60, 4)}
         cases = [

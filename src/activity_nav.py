@@ -269,7 +269,7 @@ def _vine_step(frame, hit):
             return "travel", point
         return None
     if challenge:
-        if (not hud and hit("vine_rose", 211, 312, 517, 470)
+        if (not hud
                 and hit("vine_challenge", 1535, 871, 1810, 1012, threshold=.84)):
             return "ready", None
         return None
@@ -494,7 +494,8 @@ def navigate(mode, first, session, guard=None, clock=None, observe_fn=None, task
         last, previous, start = key, None, clock()
 
 
-def ensure_ready(mode, session, guard=None, clock=None, observe_fn=None, task=None):
+def ensure_ready(mode, session, guard=None, clock=None, observe_fn=None, task=None,
+                 is_in_activity=None):
     """Navigate to the activity when needed; leave in-activity screens untouched.
 
     For Coffee the entrance ``F`` prompt is confirmed on two frames and pressed
@@ -513,6 +514,8 @@ def ensure_ready(mode, session, guard=None, clock=None, observe_fn=None, task=No
         def observe_fn(mode, frame, local_only=False):
             return observe(mode, frame, make_hit(frame), local_only=local_only)
     frame = session.screen()
+    if callable(is_in_activity) and is_in_activity(frame):
+        return False
     first = observe_fn(mode, frame, local_only=False)
     if not first:
         return False

@@ -200,6 +200,18 @@ class TestActivityObserve(unittest.TestCase):
         points["vine_challenge"] = None
         self.assertIsNone(activity_nav.observe("vine", frame, hit, local_only=True))
 
+    def test_vine_ready_accepts_non_rose_character(self):
+        frame = self.frame()
+        points = {
+            "vine_title": (180, 65),
+            "vine_challenge": (1670, 940),
+        }
+        hit = lambda key, *args, **kwargs: points.get(key)
+        self.assertEqual(
+            activity_nav.observe("vine", frame, hit, local_only=True),
+            ("ready", None),
+        )
+
     def test_vine_interact_requires_aligned_prompt(self):
         frame = self.frame()
         frame[544:587, 1012:1147] = 220
@@ -363,6 +375,16 @@ class TestActivityNavigate(unittest.TestCase):
         with self.assertRaises(activity_nav.NavigationError) as raised:
             activity_nav.ensure_ready("coffee", session, observe_fn=observe)
         self.assertIn("打开主菜单后未确认下一步", str(raised.exception))
+
+    def test_ensure_ready_skips_navigation_when_is_in_activity_true(self):
+        session = FakeSession()
+        observe = Mock(return_value=("menu", "esc"))
+        result = activity_nav.ensure_ready(
+            "vine", session, observe_fn=observe, is_in_activity=lambda frame: True
+        )
+        self.assertFalse(result)
+        observe.assert_not_called()
+        self.assertEqual(session.actions, [])
 
     def test_coffee_navigation_happy_path(self):
         session = FakeSession()

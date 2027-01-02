@@ -106,7 +106,23 @@ def glyph(a, l, t):
         # cut off (cvtColor asserts on empty): callers check the shape
         return np.zeros(c.shape[:2], np.uint8)
     g = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY)
-    return (g < 110).astype(np.uint8) * 255
+    return _threshold_glyph(g)
+
+
+def _threshold_glyph(gray):
+    return (gray < 110).astype(np.uint8) * 255
+
+
+def _glyph_gray_from_frame(gray_frame, l, t):
+    c = gray_frame[t + 6:t + 46, l + 6:l + 42]
+    return c if c.shape[:2] == GLYPH else None
+
+
+def _glyph_from_frame(gray_frame, l, t):
+    c = gray_frame[t + 6:t + 46, l + 6:l + 42]
+    if c.shape[:2] != GLYPH:
+        return np.zeros(c.shape[:2], np.uint8)
+    return _threshold_glyph(c)
 
 
 def _glyph_gray(a, l, t):
@@ -171,6 +187,7 @@ def _templates_at(folder):
             t = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE) if buf.size else None  # imdecode raises on 0 bytes
             # A one-colour template has no features and TM_CCOEFF_NORMED scores it 1.0 against anything.
             if t is not None and t.shape == GLYPH and t.min() < t.max():
+                t.setflags(write=False)
                 out.setdefault(f.split("_")[0], []).append(t)
     # A missing rank is never reported as '?': its cards match the nearest other rank with high confidence.
     missing = [r for r in RANKS if r not in out]
@@ -191,32 +208,82 @@ def templates():
 
 _RANK_RETRY_BELOW = 0.68
 _RANK_SCALES = (0.95, 1.0, 1.05)
+_RANK_RESIZE_INTERPOLATION = cv2.INTER_AREA
+_RANK_DOG_SIGMAS = (1.0, 4.0)
+_RANK_TEMPLATE_CACHE_SIZE = 192
 
 
-def _rank_dog(gray):
+def _rank_dog(gray, sigma_small=1.0, sigma_large=4.0):
     """Local structural signal for a thresholded glyph (kept import-free for hygiene)."""
-    base = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), 1.0)
-    return base - cv2.GaussianBlur(base, (0, 0), 4.0)
+    base = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), sigma_small)
+    return base - cv2.GaussianBlur(base, (0, 0), sigma_large)
 
 
-def _rank_robust_score(g, dog_g, template):
+def _match_max(response):
+    maximum = cv2.minMaxLoc(response)[1]
+    if np.isfinite(response).all():
+        return float(maximum)
+    return float(np.nan_to_num(response, nan=0.0, posinf=0.0, neginf=0.0).max())
+
+
+@functools.lru_cache(maxsize=_RANK_TEMPLATE_CACHE_SIZE)
+def _rank_template_views_cached(content, shape, dtype, scale, interpolation, dog_sigmas):
+    """为模板内容与变换参数构造只读派生视图。"""
+    template = np.frombuffer(content, dtype=np.dtype(dtype)).reshape(shape)
+    if scale == 1.0:
+        raw = template
+    else:
+        raw = cv2.resize(template, None, fx=scale, fy=scale, interpolation=interpolation)
+    gray = raw.astype(np.float32)
+    dog = _rank_dog(raw, *dog_sigmas)
+    for view in (raw, gray, dog):
+        view.setflags(write=False)
+    return raw, gray, dog
+
+
+def _rank_template_views(template, scale):
+    """按模板内容返回缓存的 uint8、float32 与 DoG 视图。"""
+    source = np.ascontiguousarray(template)
+    return _rank_template_views_cached(
+        source.tobytes(), tuple(source.shape), source.dtype.str, float(scale),
+        _RANK_RESIZE_INTERPOLATION, tuple(float(s) for s in _RANK_DOG_SIGMAS),
+    )
+
+
+def clear_template_cache():
+    """清空模板加载缓存与模板派生视图缓存。"""
+    _templates_at.cache_clear()
+    _rank_template_views_cached.cache_clear()
+
+
+def _rank_robust_score(g, dog_g, template, *, floor=0.0, raw_at_1=None):
     """Raw correlation constrained by the same glyph's edge response."""
-    best = -1.0
+    best = floor if floor > 0.0 else 0.0
+    g_h, g_w = g.shape
     for scale in _RANK_SCALES:
-        if scale == 1.0:
-            raw_t = template
-        else:
-            raw_t = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        if raw_t.shape[0] > g.shape[0] or raw_t.shape[1] > g.shape[1]:
+        raw_t, _, dog_t = _rank_template_views(template, scale)
+        if raw_t.shape[0] > g_h or raw_t.shape[1] > g_w:
             continue
-        raw = cv2.matchTemplate(g, raw_t, cv2.TM_CCOEFF_NORMED)
-        dog_t = _rank_dog(raw_t)
+        if scale == 1.0 and raw_at_1 is not None:
+            raw = raw_at_1
+        else:
+            raw = cv2.matchTemplate(g, raw_t, cv2.TM_CCOEFF_NORMED)
+        raw_max = _match_max(raw)
+        # Exact upper-bound pruning: min(raw, dog) <= raw <= raw_max.
+        if -1.0001 <= raw_max <= 1.0001 and raw_max <= best:
+            continue
         dog = cv2.matchTemplate(dog_g, dog_t, cv2.TM_CCOEFF_NORMED)
         if raw.shape != dog.shape:
             continue
-        combined = np.minimum(np.nan_to_num(raw, nan=0.0), np.nan_to_num(dog, nan=-1.0, neginf=-1.0))
-        best = max(best, float(combined.max()))
-    return max(0.0, best)
+        combined = np.minimum(raw, dog)
+        if np.isfinite(raw).all() and np.isfinite(dog).all():
+            val = float(cv2.minMaxLoc(combined)[1])
+        else:
+            combined = np.minimum(np.nan_to_num(raw, nan=0.0), np.nan_to_num(dog, nan=-1.0, neginf=-1.0))
+            val = float(combined.max())
+        if val > best:
+            best = val
+    return best
 
 
 _RANK_GRAY_MIN_STD = 1.0
@@ -244,16 +311,26 @@ def _rank_gray_scores(gray, tpls):
         best = 0.0
         for template in lst:
             for scale in _RANK_SCALES:
-                if scale == 1.0:
-                    t = template.astype(np.float32)
-                else:
-                    t = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA).astype(np.float32)
+                _, t, _ = _rank_template_views(template, scale)
                 if t.shape[0] > g.shape[0] or t.shape[1] > g.shape[1]:
                     continue
                 raw = cv2.matchTemplate(g, t, cv2.TM_CCOEFF_NORMED)
-                best = max(best, float(np.nan_to_num(raw, nan=0.0, posinf=0.0, neginf=0.0).max()))
+                val = _match_max(raw)
+                if val > best:
+                    best = val
         out[r] = best
     return out
+
+
+def _rank_from_scores(sc):
+    if not sc:
+        return "?", 0.0
+    top = sorted(sc.items(), key=lambda kv: -kv[1])
+    best, score = top[0]
+    second = top[1][1] if len(top) > 1 else 0
+    if score >= 0.65 and score - second >= _RANK_MARGIN:
+        score = max(score, 0.85)
+    return best, round(score, 2)
 
 
 def rank(gl, tpls, gray=None):
@@ -263,14 +340,34 @@ def rank(gl, tpls, gray=None):
     uncertain, a clear grayscale winner is merged in before the final margin
     check; without ``gray`` the historical binary-only behaviour is kept.
     """
-    g = cv2.copyMakeBorder(gl, 4, 4, 4, 4, cv2.BORDER_CONSTANT)
-    sc = {r: max(float(cv2.matchTemplate(g, t, cv2.TM_CCOEFF_NORMED).max()) for t in lst) for r, lst in tpls.items()}
-    if sc and max(sc.values()) < _RANK_RETRY_BELOW:
-        # Ordinary matching handles normal frames; a thresholded glyph with
-        # slightly different stroke thickness retries the binary shape with a
-        # high-pass constraint at nearby scales.
-        dog_g = _rank_dog(g)
-        sc = {r: max(_rank_robust_score(g, dog_g, t) for t in lst) for r, lst in tpls.items()}
+    sc = {}
+    raw_1 = {}
+    if gl.any():
+        g = cv2.copyMakeBorder(gl, 4, 4, 4, 4, cv2.BORDER_CONSTANT)
+        for r, lst in tpls.items():
+            best = -1.0
+            for t in lst:
+                res = cv2.matchTemplate(g, t, cv2.TM_CCOEFF_NORMED)
+                raw_1[id(t)] = res
+                val = _match_max(res)
+                if val > best:
+                    best = val
+            sc[r] = best
+        if sc and max(sc.values()) < _RANK_RETRY_BELOW:
+            # Ordinary matching handles normal frames; a thresholded glyph with
+            # slightly different stroke thickness retries the binary shape with a
+            # high-pass constraint at nearby scales.
+            dog_g = _rank_dog(g)
+            sc = {}
+            for r, lst in tpls.items():
+                best = 0.0
+                for t in lst:
+                    val = _rank_robust_score(g, dog_g, t, floor=best, raw_at_1=raw_1.get(id(t)))
+                    if val > best:
+                        best = val
+                sc[r] = best
+    else:
+        sc = {r: 0.0 for r in tpls}
     if sc and max(sc.values()) < _RANK_GRAY_ACCEPT and gray is not None:
         # Dim/anti-aliased strokes can be erased by the fixed 110 threshold.
         # The grayscale corner keeps them, so use it only as a fallback and
@@ -283,21 +380,81 @@ def rank(gl, tpls, gray=None):
             gsecond = gs[1][1] if len(gs) > 1 else 0.0
             if gscore >= _RANK_GRAY_ACCEPT and gscore - gsecond >= _RANK_MARGIN:
                 sc = {r: max(score, gray_sc.get(r, 0.0)) for r, score in sc.items()}
-    if not sc:
-        return "?", 0.0
-    top = sorted(sc.items(), key=lambda kv: -kv[1])
-    best, score = top[0]
-    second = top[1][1] if len(top) > 1 else 0
-    if score >= 0.65 and score - second >= _RANK_MARGIN:
-        score = max(score, 0.85)
-    return best, round(score, 2)
+    return _rank_from_scores(sc)
 
 
 _RAISED_RANK_ACCEPT = 0.88
 _RAISED_RANK_MARGIN = 0.10
+_RAISED_SCORE_EPSILON = 1e-4
+_RAISED_TILE_HEIGHT = GLYPH[0] + 8
+_RAISED_TILE_WIDTH = GLYPH[1] + 8
+_RAISED_BATCH_SIZE = 8
 
 
-def _rank_raised(a, l, base, tpls):
+def _rank_raised_binary_scores(tiles, tpls):
+    ranks = tuple(tpls)
+    scores = np.zeros((len(tiles), len(ranks)), dtype=np.float64)
+    rank_indexes = {r: i for i, r in enumerate(ranks)}
+    templates = [(rank_indexes[r], template) for r, lst in tpls.items() for template in lst]
+    tile_height = _RAISED_TILE_HEIGHT
+    tile_width = _RAISED_TILE_WIDTH
+    for start in range(0, len(tiles), _RAISED_BATCH_SIZE):
+        batch = tiles[start:start + _RAISED_BATCH_SIZE]
+        canvas = np.zeros((tile_height, tile_width * len(batch)), dtype=np.uint8)
+        for index, tile in enumerate(batch):
+            canvas[:, index * tile_width:(index + 1) * tile_width] = tile
+        for rank_index, template in templates:
+            response = cv2.matchTemplate(canvas, template, cv2.TM_CCOEFF_NORMED)
+            out_height = tile_height - template.shape[0] + 1
+            out_width = tile_width - template.shape[1] + 1
+            for index in range(len(batch)):
+                left = index * tile_width
+                value = response[:out_height, left:left + out_width].max()
+                scores[start + index, rank_index] = max(scores[start + index, rank_index], float(value))
+    return ranks, scores
+
+
+def _rank_raised_needs_exact(scores):
+    ordered = np.sort(scores)[::-1]
+    best = float(ordered[0])
+    second = float(ordered[1]) if len(ordered) > 1 else 0.0
+    margin = best - second
+    rounding_edge = (int(best * 100) + 0.5) / 100
+    return (
+        best < _RANK_GRAY_ACCEPT
+        or best - _RANK_GRAY_ACCEPT <= _RAISED_SCORE_EPSILON
+        or margin <= _RAISED_SCORE_EPSILON
+        or abs(margin - _RANK_MARGIN) <= _RAISED_SCORE_EPSILON
+        or abs(best - rounding_edge) <= _RAISED_SCORE_EPSILON
+    )
+
+
+def _layout_quality_better(left, right, at):
+    left_scores = [at(*position)[1] for position in left]
+    left_quality = sum(left_scores) / len(left_scores)
+    right_scores = [None] * len(right)
+    right_indexes = {position: index for index, position in enumerate(right)}
+    for position, score in zip(left, left_scores):
+        index = right_indexes.get(position)
+        if index is not None:
+            right_scores[index] = score
+
+    while True:
+        known = [score for score in right_scores if score is not None]
+        right_lower = sum(known) / len(right_scores)
+        if left_quality <= right_lower - 1e-12:
+            return False
+        missing = [index for index, score in enumerate(right_scores) if score is None]
+        if not missing:
+            return left_quality > right_lower
+        right_upper = (sum(known) + len(missing)) / len(right_scores)
+        if left_quality > right_upper + 1e-12:
+            return True
+        index = missing[0]
+        right_scores[index] = at(*right[index])[1]
+
+
+def _rank_raised(a, l, base, tpls, gray_frame=None):
     """Read a raised card's rank, whose glyph stays near the flat row.
 
     The white top edge of a raised card moves up, while its printed corner can
@@ -306,15 +463,50 @@ def _rank_raised(a, l, base, tpls):
     corner positions around the flat row (and slightly left of the detected
     edge); accept only a strong, separated rank found across that window.
     """
-    best = {}
+    if gray_frame is None:
+        gray_frame = cv2.cvtColor(a, cv2.COLOR_BGR2GRAY)
+
+    candidates = []
+    tiles = []
     for dx in range(-8, 1):
         for top in range(base - 8, base + 5):
-            g = glyph(a, l + dx, top)
+            x = l + dx
+            gray = _glyph_gray_from_frame(gray_frame, x, top)
+            if gray is None:
+                continue
+            g = _threshold_glyph(gray)
             if g.shape != GLYPH:
                 continue
-            r, score = rank(g, tpls, _glyph_gray(a, l + dx, top))
-            if score > best.get(r, 0.0):
-                best[r] = score
+            tile = np.zeros((_RAISED_TILE_HEIGHT, _RAISED_TILE_WIDTH), dtype=np.uint8)
+            tile[4:44, 4:40] = g
+            candidates.append((g, gray))
+            tiles.append(tile)
+
+    if not candidates:
+        return "?", 0.0
+
+    ranks, score_rows = _rank_raised_binary_scores(tiles, tpls)
+    # Fast-reject empty/animating table regions where no binary tile even
+    # weakly resembles a rank glyph and a coarse grayscale probe finds nothing.
+    if float(score_rows.max()) < 0.35:
+        coarse_hit = False
+        for idx in range(0, len(candidates), 10):
+            _, c_gray = candidates[idx]
+            g_sc = _rank_gray_scores(c_gray, tpls)
+            if g_sc and max(g_sc.values()) >= 0.60:
+                coarse_hit = True
+                break
+        if not coarse_hit:
+            return "?", 0.0
+
+    best = {}
+    for (g, gray), row in zip(candidates, score_rows):
+        if _rank_raised_needs_exact(row):
+            r, score = rank(g, tpls, gray)
+        else:
+            r, score = _rank_from_scores(dict(zip(ranks, row)))
+        if score > best.get(r, 0.0):
+            best[r] = score
     ordered = sorted(best.items(), key=lambda kv: -kv[1])
     if not ordered:
         return "?", 0.0
@@ -364,14 +556,22 @@ def read_hand(a):
     res = []
     if not isinstance(a, np.ndarray) or a.shape != GLYPH_FRAME + (3,):
         return []
+    gray_frame = None
     band = _hand_band(a)
     cs = cards(a, band=band)
     ranks = {}
 
+    def full_gray_frame():
+        nonlocal gray_frame
+        if gray_frame is None:
+            gray_frame = cv2.cvtColor(a, cv2.COLOR_BGR2GRAY)
+        return gray_frame
+
     def at(l, t):
         if (l, t) not in ranks:
-            g = glyph(a, l, t)
-            ranks[l, t] = rank(g, tpls, _glyph_gray(a, l, t)) if g.shape == GLYPH else ("?", 0)
+            gray = _glyph_gray(a, l, t)
+            g = _threshold_glyph(gray) if gray is not None else glyph(a, l, t)
+            ranks[l, t] = rank(g, tpls, gray) if g.shape == GLYPH else ("?", 0)
         return ranks[l, t]
 
     # Nine and ten cards occupy the same tray.  During a deal the width rule
@@ -380,10 +580,7 @@ def read_hand(a):
     if len(cs) == 9:
         ten = _layout(band, 10)
 
-        def quality(layout):
-            return sum(at(*pos)[1] for pos in layout) / len(layout)
-
-        if quality(ten) > quality(cs):
+        if _layout_quality_better(ten, cs, at):
             cs = ten
         # Extra hand slots narrow the same tray. Only change spacing on a
         # flat hand with every new corner independently legible.
@@ -414,7 +611,7 @@ def read_hand(a):
         r, rs = at(l, t)
         selected = bool(base - t > 15)
         if selected and rs < .8:
-            r, rs = _rank_raised(a, l, base, tpls)
+            r, rs = _rank_raised(a, l, base, tpls, full_gray_frame())
         if r == "?":
             return []  # drop the whole hand, never a guessed or partial one
         s, ss = suit(a, l, t)

@@ -224,7 +224,13 @@ def main(argv: list[str] | None = None) -> int:
         sys.path.insert(0, ROOT)
     try:
         if not args.selectors and not args.changed:
-            suite = _build_suite(_test_files(ROOT), ROOT)
+            all_files = _test_files(ROOT)
+            if args.list:
+                for rel in all_files:
+                    print(rel)
+                print(f"Listed {len(all_files)} test modules (no tests run).", flush=True)
+                return 0
+            suite = _build_suite(all_files, ROOT)
         else:
             files, problems = select_tests(ROOT, args.selectors, changed=args.changed)
             for problem in problems:

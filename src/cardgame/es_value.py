@@ -55,11 +55,13 @@ class ValueShop:
         hands = probe_hands(self.hand_size_of(st), plays, st['max_disc'], self.p['rounds'],
                             st.get('no_face', False), st.get('moon_feather', False))
         owned = {k['name'] for k in st['knowers']}
+        cs = advise.compile_state(st)
         out, s = [], 0
         for i, h in enumerate(hands, 1):
-            state = dict(st, last_play=(i % plays == 0))
             d = st['max_disc']
-            s += max(advise.evaluate(c, state, discards=d)['分数'] for c in mc.proposals(h, owned))
+            last_play = i % plays == 0
+            s += max(advise._evaluate_compiled(c, cs, discards=d, last_play=last_play)['分数']
+                     for c in mc.proposals(h, owned))
             if i % plays == 0:
                 out.append(s)
                 s = 0

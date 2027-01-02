@@ -272,12 +272,27 @@ class CardGamePilot:
                 )
                 if not ok:
                     raise _Stop("重置选牌点击未生效")
+            elif hasattr(r, "_deselect_raised"):
+                r._log("选牌异常，未见重置按钮，逐张取消已抬起手牌")
+                if not r._deselect_raised():
+                    raise _Stop("取消选牌未生效")
             st.pop("selecting", None)
             r._save_state()
             return None
         frame, hand = r._hand()
         expected = hand_size(ls)
         if not confident(hand, expected):
+            if (
+                hasattr(r, "_deselect_raised")
+                and any(
+                    card.get("selected") or card.get("y", 999) < 890
+                    for card in hand
+                )
+            ):
+                r._log("检测到抬起手牌导致低置信，先取消选牌再重读")
+                if r._deselect_raised():
+                    st["unsure"] = 0
+                    return None
             st["unsure"] = st.get("unsure", 0) + 1
             if st["unsure"] < _UNSURE_READS:
                 r._sleep(_UNSURE_POLL)

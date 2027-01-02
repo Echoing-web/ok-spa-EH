@@ -16,7 +16,7 @@ import os
 from collections import Counter
 from itertools import combinations
 
-from .score import BASE, RANKS, classify, parse
+from .score import BASE, RANKS, _RANK_IDX, _RANK_VAL, classify, classify_with_rules, parse
 
 
 DEFAULT_STATE = dict(
@@ -29,6 +29,222 @@ DEFAULT_STATE = dict(
     slots=6,
     targets={},
 )
+
+
+_EVEN_RANKS = frozenset('T8642')
+_ODD_RANKS = frozenset('A9753')
+_FACE_RANKS = frozenset('JQK')
+_KQ_RANKS = frozenset('KQ')
+_PAIR_NAMES = frozenset(('成对', '双发', '三方', '三二互证', '四家族'))
+_TWO_PAIR_NAMES = frozenset(('双发', '三二互证'))
+_THREE_NAMES = frozenset(('三方', '三二互证', '四家族'))
+_FLUSH_NAMES = frozenset(('同族', '族中秘闻'))
+_STRAIGHT_NAMES = frozenset(('连环', '族中秘闻'))
+_GROUP_USED_NAMES = frozenset(('四家族', '三方', '双发', '成对'))
+
+# Per-card modifier opcodes
+_COP_JUN = 1
+_COP_EVEN4 = 2
+_COP_ODD31 = 3
+_COP_DEBUT = 4
+_COP_ELITE = 5
+_COP_CROWN = 6
+_COP_SUIT = 7
+
+# End-of-hand modifier opcodes
+_HOP_QIONGTU = 1
+_HOP_THRIFT = 2
+_HOP_CONSPIRE = 3
+_HOP_TRUST = 4
+_HOP_LONE = 5
+_HOP_STABLE = 6
+_HOP_CROWD = 7
+_HOP_PAIR_RED = 8
+_HOP_TWIN_BLUE = 9
+_HOP_TACIT_BLUE = 10
+_HOP_BINARY = 11
+_HOP_TOGETHER = 12
+_HOP_MIRROR = 13
+_HOP_KIN_BLUE = 14
+_HOP_KIN_MULT = 15
+_HOP_FLOW_MULT = 16
+_HOP_FLOW_RED = 17
+_HOP_INHERIT_BLUE = 18
+_HOP_LAST = 19
+_HOP_SATURATED = 20
+_HOP_ABANDON = 21
+_HOP_DISJOINT = 22
+_HOP_ADD_BLUE = 23
+_HOP_ADD_RED = 24
+_HOP_MUL_RED = 25
+_HOP_TWIN_GROW = 26
+
+_STATE_CACHE_MAX = 256
+_STATE_CACHE = {}
+
+
+class _CompiledState:
+    __slots__ = (
+        'alliance', 'radiate', 'jump', 'all_face',
+        'odd_encore', 'even_encore', 'face_encore',
+        'offline', 'moon_feather', 'last_play',
+        'base_scores', 'card_ops', 'hand_ops', 'names', 'total_levels',
+        'has_disc_eff', 'has_last_eff', 'has_growth_eff',
+        'fast_sum_only', 'no_hand_ops', 'has_distinct_eff',
+    )
+
+    def __init__(
+        self, alliance, radiate, jump, all_face,
+        odd_encore, even_encore, face_encore,
+        offline, moon_feather, last_play,
+        base_scores, card_ops, hand_ops, names, total_levels,
+    ):
+        self.alliance = alliance
+        self.radiate = radiate
+        self.jump = jump
+        self.all_face = all_face
+        self.odd_encore = odd_encore
+        self.even_encore = even_encore
+        self.face_encore = face_encore
+        self.offline = offline
+        self.moon_feather = moon_feather
+        self.last_play = last_play
+        self.base_scores = base_scores
+        self.card_ops = card_ops
+        self.hand_ops = hand_ops
+        self.names = names
+        self.total_levels = total_levels
+        self.has_disc_eff = any(op in (_HOP_QIONGTU, _HOP_THRIFT) for op, *_ in hand_ops)
+        self.has_last_eff = any(op == _HOP_LAST for op, *_ in hand_ops)
+        self.has_growth_eff = any(op in (_HOP_KIN_MULT, _HOP_FLOW_MULT, _HOP_LAST) for op, *_ in hand_ops)
+        self.fast_sum_only = not (card_ops or odd_encore or even_encore or face_encore)
+        self.no_hand_ops = not hand_ops
+        self.has_distinct_eff = any(op in (_HOP_TWIN_BLUE, _HOP_DISJOINT) for op, *_ in hand_ops)
+
+
+_UNSAFE_KEY = object()
+
+
+def _freeze(value):
+    if isinstance(value, dict):
+        out = []
+        for key, item in value.items():
+            frozen_key = _freeze(key)
+            frozen_item = _freeze(item)
+            if frozen_key is _UNSAFE_KEY or frozen_item is _UNSAFE_KEY:
+                return _UNSAFE_KEY
+            out.append((frozen_key, frozen_item))
+        return tuple(out)
+    elif isinstance(value, (list, tuple)):
+        out = tuple(_freeze(item) for item in value)
+        if any(item is _UNSAFE_KEY for item in out):
+            return _UNSAFE_KEY
+        return out
+    elif isinstance(value, set):
+        out = [_freeze(item) for item in value]
+        if any(item is _UNSAFE_KEY for item in out):
+            return _UNSAFE_KEY
+        return frozenset(out)
+    else:
+        try:
+            hash(value)
+        except TypeError:
+            return _UNSAFE_KEY
+        return value
+
+
+def _compile_state(st):
+    knowers = st['knowers']
+    levels = st['levels']
+    key = (
+        tuple(tuple((name, _freeze(value)) for name, value in sorted(k.items())) for k in knowers),
+        tuple((name, _freeze(value)) for name, value in sorted(levels.items())),
+        _freeze(st.get('last_play')),
+        _freeze(st.get('enhanced')),
+        _freeze(st.get('offline_eval', False)),
+        _freeze(st.get('moon_feather')),
+    )
+    unsafe = any(value is _UNSAFE_KEY for row in key[0] for _, value in row)
+    unsafe = unsafe or any(value is _UNSAFE_KEY for _, value in key[1]) or any(
+        value is _UNSAFE_KEY for value in key[2:]
+    )
+    if not unsafe:
+        compiled = _STATE_CACHE.pop(key, None)
+        if compiled is not None:
+            _STATE_CACHE[key] = compiled
+            return compiled
+
+    ids = tuple(k['id'] for k in knowers)
+    names = tuple(k.get('name') for k in knowers)
+    hand_names = tuple(k.get('name', '') for k in knowers)
+    copied_levels = {
+        name: tuple(value) if isinstance(value, (list, tuple)) else value
+        for name, value in levels.items()
+    }
+    total_levels = 9 + sum(
+        (value[0] - BASE[name][0]) // LAGER_STEP[name]
+        for name, value in copied_levels.items()
+        if name in LAGER_STEP and isinstance(value, (list, tuple)) and value and name in BASE
+    )
+    card_code = {
+        '储君之冠': _COP_JUN,
+        '偶合之冠': _COP_EVEN4,
+        '奇巧之冠': _COP_ODD31,
+        '首秀': _COP_DEBUT,
+        '上流阶层': _COP_ELITE,
+        '加冕': _COP_CROWN,
+    }
+    card_ops = []
+    for name in names:
+        op = card_code.get(name)
+        if op is not None:
+            card_ops.append((op, None))
+        elif name in suit_bonus:
+            card_ops.append((_COP_SUIT, suit_bonus[name]))
+    hand_code = {
+        '穷途之冠': _HOP_QIONGTU,
+        '节俭': _HOP_THRIFT,
+        '同谋': _HOP_CONSPIRE,
+        '公信之冠': _HOP_TRUST,
+        '孤行之冠': _HOP_LONE,
+        '稳定结构': _HOP_STABLE,
+        '众者之冠': _HOP_CROWD,
+        '双子之冠': _HOP_PAIR_RED,
+        '双射之冠': _HOP_TWIN_GROW,
+        '孪生之冠': _HOP_TWIN_BLUE,
+        '默契之冠': _HOP_TACIT_BLUE,
+        '二进之冠': _HOP_BINARY,
+        '同乐之冠': _HOP_TOGETHER,
+        '镜中之冠': _HOP_MIRROR,
+        '血亲之冠': _HOP_KIN_BLUE,
+        '亲与爱': _HOP_KIN_MULT,
+        '顺与从': _HOP_FLOW_MULT,
+        '流淌之冠': _HOP_FLOW_RED,
+        '承继之冠': _HOP_INHERIT_BLUE,
+        '最后一战': _HOP_LAST,
+        '饱和集': _HOP_SATURATED,
+        '弃子之冠': _HOP_ABANDON,
+        '互斥集': _HOP_DISJOINT,
+    }
+    hand_ops = tuple(
+        (hand_code.get(name, 0), k.get('blue', 0), k.get('red', 0),
+         k.get('mult', 1), k.get('joy', 1))
+        for k, name in zip(knowers, hand_names)
+    )
+    compiled = _CompiledState(
+        'alliance' in ids, 'radiate' in ids, '跳跃' in names, '群像' in names,
+        '奇数至上' in names, '偶数至上' in names, '安可' in names,
+        st.get('enhanced') or st.get('offline_eval', False), st.get('moon_feather'),
+        st.get('last_play'), copied_levels, tuple(card_ops), hand_ops, names, total_levels,
+    )
+    if not unsafe:
+        _STATE_CACHE[key] = compiled
+        if len(_STATE_CACHE) > _STATE_CACHE_MAX:
+            _STATE_CACHE.pop(next(iter(_STATE_CACHE)))
+    return compiled
+
+
+compile_state = _compile_state
 
 
 def load_state(path=None):
@@ -57,7 +273,7 @@ def save_state(st, path):
 
 
 def val(c):
-    return 11 if c[0] == 'A' else min(10, RANKS.index(c[0]) + 2)
+    return _RANK_VAL[c[0]]
 
 
 suit_bonus = {'金月之冠': 'M', '霜雪之冠': 'S', '血蔷之冠': 'R', '长风之冠': 'F'}
@@ -83,7 +299,7 @@ def scoring_slots(choice):
     return slots
 
 
-def evaluate(cards, st, joy=(), discards=4):
+def _evaluate_reference(cards, st, joy=(), discards=4):
     # 强化评估（离线模拟 / 多步搜索）时启用模拟器校准过的卡牌与取整规则。
     offline = st.get("enhanced") or st.get("offline_eval", False)
     ks = [k['id'] for k in st['knowers']]
@@ -205,14 +421,148 @@ def evaluate(cards, st, joy=(), discards=4):
     return dict(牌型=name, 计分牌=used, 传闻=blue, 可信度=round(red, 2), 分数=score)
 
 
-def solve(hand, st=None, joy=(), discards=4):
-    st = st or load_state()
-    cards = parse(hand) if isinstance(hand, str) else hand
+_KEEP_LAST_PLAY = object()
+
+
+def _evaluate_compiled(cards, cs, joy=(), discards=4, *, last_play=_KEEP_LAST_PLAY, pairs=0, fives=0):
+    """Evaluate one hand against a decision-local compiled state."""
+    name = classify_with_rules(cards, alliance=cs.alliance, jump=cs.jump)
+    if cs.radiate:
+        used = list(cards)
+    elif name == '散证':
+        used = [max(cards, key=lambda card: _RANK_IDX[card[0]])]
+    elif name in _GROUP_USED_NAMES:
+        counts = [0] * 13
+        for card in cards:
+            counts[_RANK_IDX[card[0]]] += 1
+        used = [card for card in cards if counts[_RANK_IDX[card[0]]] > 1]
+    else:
+        used = list(cards)
+
+    blue, red = cs.base_scores.get(name, BASE[name])
+    pair = name in _PAIR_NAMES
+    two_pair = name in _TWO_PAIR_NAMES
+    three = name in _THREE_NAMES
+    flush = name in _FLUSH_NAMES
+    straight = name in _STRAIGHT_NAMES
+    distinct = 0
+    if cs.has_distinct_eff:
+        rank_mask = 0
+        for card in cards:
+            rank_mask |= 1 << _RANK_IDX[card[0]]
+        distinct = rank_mask.bit_count()
+    all_face = cs.all_face
+    if cs.fast_sum_only and type(blue) is int:
+        blue += sum(val(card) for card in used)
+        for card in used:
+            if card in joy:
+                red *= 1.5
+    else:
+        for card in used:
+            rank = card[0]
+            face = all_face or rank in _FACE_RANKS
+            even = rank in _EVEN_RANKS
+            odd = rank in _ODD_RANKS
+            triggers = 1 + int(cs.odd_encore and odd) + int(cs.even_encore and even) + int(cs.face_encore and face)
+            for _ in range(triggers):
+                blue += val(card)
+                for op, suit in cs.card_ops:
+                    if op == _COP_JUN:
+                        blue += 3
+                        red += 2
+                    elif op == _COP_EVEN4 and even:
+                        red += 4
+                    elif op == _COP_ODD31 and odd:
+                        blue += 31
+                    elif op == _COP_DEBUT and face:
+                        red += 6
+                    elif op == _COP_ELITE and face:
+                        blue += 30
+                    elif op == _COP_CROWN and rank in _KQ_RANKS:
+                        red *= 2
+                    elif op == _COP_SUIT and card[1] == suit:
+                        red += 3
+                if card in joy:
+                    red *= 1.5
+
+    unused = len(cards) - len(used)
+    last = cs.last_play if last_play is _KEEP_LAST_PLAY else last_play
+    for op, kblue, kred, kmult, kjoy in cs.hand_ops:
+        if op == _HOP_QIONGTU and discards >= 2:
+            red += 15
+        elif op == _HOP_THRIFT:
+            blue += 25 * discards
+        elif op == _HOP_CONSPIRE:
+            red += 3 * len(cs.names)
+        elif op == _HOP_TRUST:
+            red += 2 * cs.total_levels
+        elif op == _HOP_LONE:
+            red += 5 + 4 * unused
+        elif op == _HOP_STABLE and unused == 2:
+            red += 10
+        elif op == _HOP_CROWD and three:
+            red += 12
+        elif op == _HOP_PAIR_RED and pair:
+            red += 8
+        elif op == _HOP_TWIN_GROW:
+            if pair:
+                red += 8
+            red += 8 * pairs
+        elif op == _HOP_TWIN_BLUE and (pair or ((cs.offline or cs.moon_feather) and flush and distinct < len(used))):
+            blue += 50
+        elif op == _HOP_TACIT_BLUE and two_pair:
+            blue += 60
+        elif op == _HOP_BINARY and len(used) == 2:
+            red += 15
+        elif op == _HOP_TOGETHER and cs.offline and flush:
+            red += 10
+        elif op == _HOP_MIRROR and cs.offline and two_pair:
+            red += 10
+        elif op == _HOP_KIN_BLUE and flush:
+            blue += 60
+        elif op == _HOP_KIN_MULT and flush:
+            red *= 2
+        elif op == _HOP_FLOW_MULT and straight:
+            red *= 3
+        elif op == _HOP_FLOW_RED and straight:
+            red += 12
+        elif op == _HOP_INHERIT_BLUE and straight:
+            blue += 60
+        elif op == _HOP_LAST and last:
+            red *= 3
+        elif op == _HOP_SATURATED:
+            if len(used) == 5:
+                red += 4
+            red += 4 * fives
+        elif op == _HOP_ABANDON:
+            blue += 20 * unused
+        elif op == _HOP_DISJOINT and len(used) >= 2 and distinct == len(cards):
+            blue += 60
+        blue += kblue
+        red += kred
+        red *= kmult
+        red *= kjoy
+    score = int(blue * red) if cs.offline else round(blue * red)
+    return dict(牌型=name, 计分牌=used, 传闻=blue, 可信度=round(red, 2), 分数=score)
+
+
+def evaluate(cards, st, joy=(), discards=4):
+    return _evaluate_compiled(cards, compile_state(st), joy, discards)
+
+
+def _solve_compiled(cards, cs, joy=(), discards=4):
     out = []
     for n in range(1, min(5, len(cards)) + 1):
         for ix in combinations(range(len(cards)), n):
             play = [cards[i] for i in ix]
             if five_alike(play):
                 continue
-            out.append(dict(位置=[i + 1 for i in ix], 出牌=play, **evaluate(play, st, joy, discards)))
-    return sorted(out, key=lambda r: (-r['分数'], len(r['位置'])))
+            out.append(dict(位置=[i + 1 for i in ix], 出牌=play,
+                            **_evaluate_compiled(play, cs, joy, discards)))
+    return sorted(out, key=lambda row: (-row['分数'], len(row['位置'])))
+
+
+def solve(hand, st=None, joy=(), discards=4):
+    st = st or load_state()
+    cards = parse(hand) if isinstance(hand, str) else hand
+    return _solve_compiled(cards, compile_state(st), joy, discards)

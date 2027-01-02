@@ -68,17 +68,11 @@ def plan(cards, st, need, stats, tol=TOL):
     grow = {'双射之冠', '饱和集'} & owned
     rng = random.Random('|'.join(cards) + f'/{need}/{disc}/{plays}/thrift')
 
-    @lru_cache(None)
-    def state(last, pairs, fives):
-        ks = [dict(k) for k in st['knowers']]
-        for k in ks:
-            if k['name'] in ('双射之冠', '饱和集'):
-                k['red'] = k.get('red', 0) + (8 * pairs if k['name'] == '双射之冠' else 4 * fives)
-        return dict(st, knowers=ks, last_play=last)
+    cs = advise.compile_state(st)
 
     @lru_cache(16384)
     def score(combo, last, d, pairs, fives):
-        res = advise.evaluate(combo, state(last, pairs, fives), discards=d)
+        res = advise._evaluate_compiled(combo, cs, discards=d, last_play=last, pairs=pairs, fives=fives)
         return res['分数'], tuple(res['计分牌']), mc.gain(res)
 
     def rollout(action, deck):
@@ -104,9 +98,13 @@ def plan(cards, st, need, stats, tol=TOL):
             end = offset + len(picked)
             hand = tuple(sorted(mc.without(hand, picked) + list(deck[offset:end]), key=mc.order))
             offset = end
-            best = max(((score(x, p == 1, d, pairs, fives), x) for x in mc.proposals(hand, owned)),
-                       key=lambda t: t[0][0])
-            (points, used, boost), combo = best
+            best_key = None
+            combo = None
+            for candidate in mc.proposals(hand, owned):
+                key = score(candidate, p == 1, d, pairs, fives)
+                if best_key is None or key[0] > best_key[0]:
+                    best_key, combo = key, candidate
+            points, used, boost = best_key
             if points >= rest or not d:
                 kind, picked = 'play', tuple(combo)       # the whole played combination leaves the hand
             else:
