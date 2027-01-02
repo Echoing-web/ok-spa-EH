@@ -70,6 +70,8 @@ class TestOkSpaTasks(TaskTestCase):
         self.battle_task._lock_session_active = False
         self.battle_task._last_hud_at = 0.0
         self.battle_task._last_diagnostic_state = None
+        self.battle_task._last_info_state = None
+        self.battle_task._last_info_state_at = None
         combat_input._response_depth = 0
         combat_input._suspended_attacker = None
         combat_input.bind_attacker(self.battle_task)
