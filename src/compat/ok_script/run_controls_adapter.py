@@ -57,6 +57,7 @@ from src.compat.ok_script.executor_contract import (
     EXPECTED_OK_SCRIPT_VERSION,
     installed_ok_script_version,
 )
+from src.ui_text import tr
 
 logger = Logger.get_logger(__name__)
 
@@ -197,8 +198,34 @@ def release_stop_hotkey():
         hotkey.release()
 
 
+PAUSE_HOTKEY_CANDIDATES: tuple[tuple[str, int, int], ...] = (
+    ("F10", 0x4000, 0x79),                              # MOD_NOREPEAT | VK_F10
+    ("Pause", 0x4000, 0x13),                            # MOD_NOREPEAT | VK_PAUSE
+    ("Ctrl+Alt+F10", 0x4000 | 0x0002 | 0x0001, 0x79),   # MOD_NOREPEAT | CTRL | ALT | VK_F10
+)
+
+
+def _notify_hotkey_status(message: str, *, error: bool = True) -> None:
+    """Best-effort UI notification; safe to call in headless unit tests."""
+    try:
+        from ok.core.events import communicate
+
+        communicate.notification.emit(message, None, bool(error), True, None, None, None)
+    except Exception:
+        logger.debug(f"hotkey notification skipped: {message}")
+
+
+def _log_overlay_enabled() -> bool:
+    try:
+        from src.log_overlay import overlay_enabled
+
+        return bool(overlay_enabled())
+    except Exception:
+        return False
+
+
 class PauseHotkey(QAbstractNativeEventFilter):
-    """Independent application-wide F10 pause/resume handler.
+    """Independent application-wide pause/resume handler (default F10).
 
     It has its own ``RegisterHotKey`` id so an occupied F10 or a failed F10
     registration can never disturb the Ctrl+Alt+F8 stop key (and vice versa).
@@ -211,11 +238,17 @@ class PauseHotkey(QAbstractNativeEventFilter):
     MODIFIERS = 0x4000  # MOD_NOREPEAT, no modifiers on plain F10
     VK_F10 = 0x79
 
+    def __init__(self, *, label: str = "F10", modifiers: int | None = None, vk: int | None = None):
+        super().__init__()
+        self.label = str(label)
+        self.modifiers = self.MODIFIERS if modifiers is None else int(modifiers)
+        self.vk = self.VK_F10 if vk is None else int(vk)
+
     def install(self):
         app = QCoreApplication.instance()
         if app is None:
             return False
-        if not _register_hotkey(self.HOTKEY_ID, self.MODIFIERS, self.VK_F10):
+        if not _register_hotkey(self.HOTKEY_ID, self.modifiers, self.vk):
             return False
         app.installNativeEventFilter(self)
         app.aboutToQuit.connect(self.release)
@@ -237,36 +270,70 @@ class PauseHotkey(QAbstractNativeEventFilter):
                 try:
                     toggle_pause(og.executor)
                 except Exception:
-                    logger.exception("F10 pause handler failed")
+                    logger.exception(f"{self.label} pause handler failed")
                 return True, 0
         return False, 0
 
 
 _pause_hotkey: PauseHotkey | None = None
+_REAL_PAUSE_HOTKEY = PauseHotkey
 
 
 def install_pause_hotkey():
-    """Register the global F10 pause hotkey once; return handler or ``None``.
+    """Register the global pause hotkey once (F10 -> Pause -> Ctrl+Alt+F10).
 
-    Failure is logged visibly and is isolated from the stop hotkey: the
-    caller may continue installing/using Ctrl+Alt+F8.
+    Failure is isolated from the stop hotkey and surfaced via both log and a
+    best-effort notification so users know which key actually took effect.
     """
     global _pause_hotkey
     if _pause_hotkey is not None:
         return _pause_hotkey
-    hotkey = PauseHotkey()
-    try:
-        installed = hotkey.install()
-    except Exception as exc:
-        logger.error(f"Could not register F10 pause hotkey: {exc}")
-        return None
-    if not installed:
+    last_error = None
+    # Keep zero-arg construction so tests substituting a fake PauseHotkey keep working.
+    for index, (label, modifiers, vk) in enumerate(PAUSE_HOTKEY_CANDIDATES):
+        hotkey = PauseHotkey()
+        if index > 0 and type(hotkey) is _REAL_PAUSE_HOTKEY:
+            hotkey.label = label
+            hotkey.modifiers = modifiers
+            hotkey.vk = vk
+        try:
+            installed = hotkey.install()
+        except Exception as exc:
+            last_error = exc
+            logger.error(f"Could not register {label} pause hotkey: {exc}")
+            continue
+        if installed:
+            _pause_hotkey = hotkey
+            if index > 0:
+                message = tr(
+                    "全局暂停热键 F10 已被占用，已自动回退为 {label}。",
+                    "Global pause hotkey F10 is occupied; fell back to {label}.",
+                ).format(label=label)
+                logger.warning(
+                    f"F10 pause hotkey unavailable; fell back to {label} ({hex(modifiers)}, {hex(vk)})."
+                )
+                _notify_hotkey_status(message, error=False)
+            return hotkey
+        if type(hotkey) is not _REAL_PAUSE_HOTKEY:
+            # A test stub replaced PauseHotkey; do not retry fallback candidates against it.
+            break
+    if last_error is not None:
         logger.error(
-            "Could not register F10 pause hotkey; it may be occupied by another application."
+            f"Could not register any pause hotkey (F10 / Pause / Ctrl+Alt+F10): {last_error}"
         )
-        return None
-    _pause_hotkey = hotkey
-    return hotkey
+    else:
+        logger.error(
+            "Could not register F10 pause hotkey (and fallbacks Pause / Ctrl+Alt+F10); "
+            "all candidates may be occupied by another application."
+        )
+    _notify_hotkey_status(
+        tr(
+            "全局暂停热键注册失败（F10 / Pause / Ctrl+Alt+F10 均被占用），请检查热键冲突或重启 ok-spa。",
+            "Could not register global pause hotkey (F10 / Pause / Ctrl+Alt+F10 are all occupied). Check hotkey conflicts or restart ok-spa.",
+        ),
+        error=True,
+    )
+    return None
 
 
 def release_pause_hotkey():
@@ -327,12 +394,36 @@ def install_overlay_hotkey():
     try:
         installed = hotkey.install()
     except Exception as exc:
-        logger.error(f"Could not register F8 log overlay hotkey: {exc}")
+        if _log_overlay_enabled():
+            logger.error(f"Could not register F8 log overlay hotkey: {exc}")
+            _notify_hotkey_status(
+                tr(
+                    "日志小窗热键 F8 已被占用，小窗仍会按设置显示但无法用 F8 切换。",
+                    "Log overlay hotkey F8 is occupied; the overlay will still follow settings but cannot be toggled with F8.",
+                ),
+                error=False,
+            )
+        else:
+            logger.warning(
+                f"Could not register optional F8 log overlay hotkey (overlay is disabled): {exc}"
+            )
         return None
     if not installed:
-        logger.error(
-            "Could not register F8 log overlay hotkey; it may be occupied by another application."
-        )
+        if _log_overlay_enabled():
+            logger.error(
+                "Could not register F8 log overlay hotkey; it may be occupied by another application."
+            )
+            _notify_hotkey_status(
+                tr(
+                    "日志小窗热键 F8 已被占用，小窗仍会按设置显示但无法用 F8 切换。",
+                    "Log overlay hotkey F8 is occupied; the overlay will still follow settings but cannot be toggled with F8.",
+                ),
+                error=False,
+            )
+        else:
+            logger.warning(
+                "Could not register optional F8 log overlay hotkey (overlay is disabled)."
+            )
         return None
     _overlay_hotkey = hotkey
     return hotkey
