@@ -1878,10 +1878,6 @@ class TrainingFlow:
         panel_pages = {"prep", "scroll", "list"}
         if follow:
             panel_pages |= {"goal", "goal_tab"}
-        entry_pages = (
-            {"world", "menu", "roam", "travel", "gate_walk", "open_prompt",
-             "difficulty", "enter", "battle"} | panel_pages
-        )
         self._entry_popup_clicks = 0
         self._next_entry_popup_check = 0.0
         entry_pages = {
