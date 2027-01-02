@@ -469,6 +469,11 @@ class TestEstateReaderAssistReport(unittest.TestCase):
         balance = reader._read_balance(frame)
         self.assertEqual(balance, (4000, 7777))
         self.assertEqual(len(calls), 3)
+        # Region (1420,25,1740,110) is 320x85; padded (+20,+10) is 340x95.
+        # Verify call 1 is 2.5x unpadded, call 2 is 3.0x padded, call 3 is 1.5x padded.
+        self.assertEqual(calls[0], (round(85 * 2.5), round(320 * 2.5)))
+        self.assertEqual(calls[1], (round(95 * 3.0), round(340 * 3.0)))
+        self.assertEqual(calls[2], (round(95 * 1.5), round(340 * 1.5)))
         self.assertEqual(reader.last_wallet_diag, ())
 
     def test_scan_raw_wallet_maps_720p_coordinates_back_to_1080p_reference(self):
