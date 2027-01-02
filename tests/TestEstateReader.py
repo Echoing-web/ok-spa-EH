@@ -1,6 +1,10 @@
+import threading
+import time
 import unittest
 import logging
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -79,6 +83,217 @@ class TestEstateReaderRead(unittest.TestCase):
 
         self.assertEqual(reader.last_geometry.client_size, (1280, 720))
         self.assertEqual(reader.last_geometry.content_rect, (0, 0, 1280, 720))
+
+    def test_read_returns_paused_without_calling_blocking_next_frame(self):
+        called = []
+
+        class PausedTask:
+            paused = True
+
+            def next_frame(self):
+                called.append(True)
+                return np.zeros((720, 1280, 3), dtype=np.uint8)
+
+            def ocr(self, **kwargs):
+                return []
+
+        reader = EstateReader(PausedTask(), frame_timeout=0.08)
+        started = time.monotonic()
+        reading = reader.read()
+        elapsed = time.monotonic() - started
+        self.assertEqual(reading.view.page, UNKNOWN)
+        self.assertEqual(reading.reason, "paused")
+        self.assertEqual(called, [])
+        self.assertLess(elapsed, 1.0)
+
+    def test_read_times_out_when_next_frame_hangs_and_avoids_thread_pileup(self):
+        release = threading.Event()
+        calls = []
+
+        class HungTask:
+            def next_frame(self):
+                calls.append(True)
+                release.wait(5.0)
+                return None
+
+            def ocr(self, **kwargs):
+                return []
+
+        reader = EstateReader(HungTask(), frame_timeout=0.08)
+        try:
+            started = time.monotonic()
+            first = reader.read()
+            second = reader.read()
+            elapsed = time.monotonic() - started
+            self.assertEqual(first.view.page, UNKNOWN)
+            self.assertEqual(first.reason, "capture_timeout")
+            self.assertEqual(second.reason, "capture_timeout")
+            self.assertEqual(len(calls), 1)
+            self.assertLess(elapsed, 1.0)
+        finally:
+            release.set()
+
+    def test_read_aborts_immediately_when_stopped_while_paused_or_waiting(self):
+        class StoppedWhilePausedTask:
+            paused = True
+            enabled = True
+
+            def exit_is_set(self):
+                return True
+
+            def next_frame(self):
+                raise AssertionError("must not capture when stopped")
+
+        reader = EstateReader(StoppedWhilePausedTask(), frame_timeout=5.0)
+        started = time.monotonic()
+        reading = reader.read()
+        self.assertEqual(reading.view.page, UNKNOWN)
+        self.assertEqual(reading.reason, "stopped")
+        self.assertLess(time.monotonic() - started, 0.5)
+
+        release = threading.Event()
+        flag = {"stop": False}
+
+        class StopMidCaptureTask:
+            def exit_is_set(self):
+                return flag["stop"]
+
+            def next_frame(self):
+                flag["stop"] = True
+                release.wait(5.0)
+                return None
+
+        reader2 = EstateReader(StopMidCaptureTask(), frame_timeout=5.0)
+        try:
+            started = time.monotonic()
+            reading2 = reader2.read()
+            self.assertEqual(reading2.reason, "stopped")
+            self.assertLess(time.monotonic() - started, 1.0)
+        finally:
+            release.set()
+
+    def test_read_passes_time_out_to_inherited_executor_next_frame(self):
+        seen = []
+
+        class Executor:
+            paused = False
+
+            def next_frame(self, time_out=6):
+                seen.append(time_out)
+                return np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        # Mimic ok.task.task.BaseTask.next_frame without importing ok BaseTask.
+        class BaseLike:
+            def next_frame(self):
+                return self.executor.next_frame()
+
+        BaseLike.next_frame.__module__ = "ok.task.task"
+
+        class RealTask(BaseLike):
+            def __init__(self):
+                self.executor = Executor()
+
+            def ocr(self, **kwargs):
+                return []
+
+        reader = EstateReader(RealTask(), frame_timeout=1.5)
+        reading = reader.read()
+        self.assertEqual(len(seen), 1)
+        self.assertGreater(seen[0], 0.0)
+        self.assertLessEqual(seen[0], 1.5)
+        self.assertEqual(reading.reason, "page_unrecognized")
+
+    def test_read_keeps_compatibility_with_zero_arg_task_override_and_propagates_cancel(self):
+        from ok.task.exceptions import TaskDisabledException
+
+        class CancelledTask:
+            def next_frame(self):
+                raise TaskDisabledException()
+
+        reader = EstateReader(CancelledTask(), frame_timeout=1.0)
+        with self.assertRaises(TaskDisabledException):
+            reader.read()
+
+    def test_auto_estate_skips_recovery_on_paused_or_timeout(self):
+        from src.estate import EstateReading, EstateView
+        from src.tasks.AutoEstateTask import AutoEstateTask
+
+        for reason in ("paused", "capture_timeout"):
+            with self.subTest(reason=reason):
+                task = AutoEstateTask(Mock(), None)
+                task._enabled = True
+                task.config = dict(task.default_config)
+                task.sleep = lambda *_: None
+                info = {}
+                task.info_set = lambda k, v: info.__setitem__(k, v)
+                task.log_info = lambda *a, **kw: None
+                task.log_warning = lambda *a, **kw: None
+                task.capture_failure = lambda *a, **kw: None
+                task.send_key = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("no key"))
+                task.click_relative = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("no click"))
+                task.exit_is_set = lambda: False
+                fake_reader = SimpleNamespace(
+                    last_geometry=None,
+                    read=lambda frame=None: EstateReading(EstateView(), reason=reason),
+                )
+                with patch("src.tasks.AutoEstateTask.EstateReader", return_value=fake_reader), \
+                        patch("src.tasks.AutoEstateTask.return_home") as recover, \
+                        patch("src.tasks.AutoEstateTask.record_event"):
+                    self.assertFalse(task.run())
+                recover.assert_not_called()
+                self.assertIn(reason, info.get("Task Result", ""))
+                self.assertIn("Skipped shared recovery", info.get("Task Result", ""))
+
+    def test_auto_estate_raises_cancel_when_reader_returns_stopped(self):
+        from ok.task.exceptions import TaskDisabledException
+        from src.estate import EstateReading, EstateView
+        from src.tasks.AutoEstateTask import AutoEstateTask
+
+        task = AutoEstateTask(Mock(), None)
+        task._enabled = True
+        task.config = dict(task.default_config)
+        task.sleep = lambda *_: None
+        task.info_set = lambda *a, **kw: None
+        task.log_info = lambda *a, **kw: None
+        task.log_warning = lambda *a, **kw: None
+        task.capture_failure = lambda *a, **kw: None
+        task.exit_is_set = lambda: False
+        fake_reader = SimpleNamespace(
+            last_geometry=None,
+            read=lambda frame=None: EstateReading(EstateView(), reason="stopped"),
+        )
+        with patch("src.tasks.AutoEstateTask.EstateReader", return_value=fake_reader), \
+                patch("src.tasks.AutoEstateTask.return_home") as recover, \
+                patch("src.tasks.AutoEstateTask.record_event"):
+            with self.assertRaises(TaskDisabledException):
+                task.run()
+        recover.assert_not_called()
+
+    def test_scan_raw_wallet_ignores_2d_grayscale_without_crashing(self):
+        reader = EstateReader(SimpleNamespace(ocr=lambda **kw: []))
+        gray_720p = np.zeros((720, 1280), dtype=np.uint8)
+        self.assertEqual(reader._scan_raw_wallet(gray_720p), ())
+
+    def test_resolve_frame_timeout_ignores_none_and_non_positive_values(self):
+        from src.estate_reader import DEFAULT_FRAME_TIMEOUT
+        from src.tasks.AutoEstateTask import _resolve_frame_timeout
+
+        self.assertEqual(
+            _resolve_frame_timeout({
+                "Navigation Timeout (s)": None,
+                "Step Timeout (s)": 0,
+                "Loading Timeout (s)": -5.0,
+            }),
+            DEFAULT_FRAME_TIMEOUT,
+        )
+        self.assertEqual(
+            _resolve_frame_timeout({
+                "Navigation Timeout (s)": float("nan"),
+                "Step Timeout (s)": 2.5,
+                "Loading Timeout (s)": float("inf"),
+            }),
+            2.5,
+        )
 
 
 class StubReader(EstateReader):
