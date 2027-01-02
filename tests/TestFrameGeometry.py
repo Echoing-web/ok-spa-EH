@@ -2,18 +2,22 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
 
+from src import frame_geometry
 from src.frame_geometry import (
     ClientFrame,
     FrameGeometry,
     client_area,
     detect_letterbox,
     geometry_of,
+    infer_title_bar_rect,
     map_reference_point,
     resize_reference,
+    window_chrome_insets,
 )
 from src.daily_rewards import TaskRewardsSession
 from src.foreground_session import ForegroundSession
@@ -112,6 +116,101 @@ class TestGeometryAwareClicks(unittest.TestCase):
         self.assertAlmostEqual(y, 40)
         x, y = normalized_to_raw_point((960, 1080), (800, 1280), geometry)
         self.assertAlmostEqual(y, 760)
+
+
+class TestDynamicTitleBarGeometry(unittest.TestCase):
+    def test_legacy_1924x1134_preserved(self):
+        frame = np.full((1134, 1924, 3), 100, dtype=np.uint8)
+        cropped = client_area(frame, inset_sides=True)
+        self.assertEqual(cropped.shape, (1080, 1920, 3))
+        self.assertEqual(geometry_of(cropped), FrameGeometry((1920, 1080), (0, 0, 1920, 1080)))
+        cropped_full = client_area(frame, inset_sides=False)
+        self.assertEqual(cropped_full.shape, (1080, 1924, 3))
+        self.assertEqual(geometry_of(cropped_full), FrameGeometry((1924, 1080), (0, 0, 1924, 1080)))
+
+    def test_2560x1440_125pct_dpi_full_window_capture_cropped(self):
+        # 2560x1440 client + 65px title bar + 2px left/right/bottom border
+        frame = np.full((1509, 2564, 3), 120, dtype=np.uint8)
+        cropped = client_area(frame, inset_sides=True)
+        h, w = cropped.shape[:2]
+        self.assertAlmostEqual(w / h, 16 / 9, delta=0.015)
+        geo = geometry_of(cropped)
+        self.assertEqual(geo.client_size, (2564, 1509))
+        self.assertGreater(geo.content_rect[1], 0)
+
+        # Borderless-sides title bar at 2560x1440: 2560x1490
+        no_border = np.full((1490, 2560, 3), 120, dtype=np.uint8)
+        cropped2 = client_area(no_border)
+        self.assertEqual(cropped2.shape, (1440, 2560, 3))
+        self.assertEqual(geometry_of(cropped2), FrameGeometry((2560, 1490), (0, 50, 2560, 1490)))
+
+    def test_explicit_chrome_insets_take_priority(self):
+        frame = np.full((1500, 2576, 3), 100, dtype=np.uint8)
+        rect = infer_title_bar_rect(2576, 1500, chrome_insets=(8, 52, 8, 8), inset_sides=True)
+        self.assertEqual(rect, (8, 52, 2568, 1492))
+        cropped = client_area(frame, inset_sides=True, chrome_insets=(8, 52, 8, 8))
+        self.assertEqual(cropped.shape, (1440, 2560, 3))
+        self.assertEqual(geometry_of(cropped), FrameGeometry((2576, 1500), (8, 52, 2568, 1492)))
+
+    def test_observed_live_767x1298_window_frame_cropped_to_720x1280(self):
+        # Observed SilverPalace window at 2560x1440 @ 125% DPI: client 1280x720,
+        # window 1298x767, insets (L=9, T=38, R=9, B=9).
+        frame = np.full((767, 1298, 3), 110, dtype=np.uint8)
+        cropped_exact = client_area(frame, inset_sides=True, chrome_insets=(9, 38, 9, 9))
+        self.assertEqual(cropped_exact.shape, (720, 1280, 3))
+        self.assertEqual(geometry_of(cropped_exact), FrameGeometry((1298, 767), (9, 38, 1289, 758)))
+
+        # Even without hwnd/chrome_insets, heuristic fallback handles 767x1298 without raising.
+        cropped_auto = client_area(frame, inset_sides=True)
+        h, w = cropped_auto.shape[:2]
+        self.assertAlmostEqual(w / h, 16 / 9, delta=0.015)
+
+    def test_inset_sides_false_rejects_out_of_tolerance_wide_side_insets(self):
+        # 1298x767 with L=9, R=9 -> keeping full width 1298 over height 720 gives
+        # aspect 1.8028 (diff 0.025 > 0.015), so inset_sides=False must skip it.
+        self.assertIsNone(
+            infer_title_bar_rect(1298, 767, chrome_insets=(9, 38, 9, 9), inset_sides=False)
+        )
+        frame = np.full((767, 1298, 3), 110, dtype=np.uint8)
+        with self.assertRaises(ValueError):
+            client_area(frame, inset_sides=False, chrome_insets=(9, 38, 9, 9))
+
+    def test_16x10_frame_is_still_rejected_as_non_16x9(self):
+        for shape in ((800, 1280, 3), (1440, 2304, 3)):
+            with self.subTest(shape=shape):
+                with self.assertRaises(ValueError):
+                    client_area(np.full(shape, 80, dtype=np.uint8))
+
+    def test_window_chrome_insets_mocked_win32_and_non_windows(self):
+        class FakeGui:
+            @staticmethod
+            def IsWindow(hwnd):
+                return hwnd == 123
+
+            @staticmethod
+            def GetWindowRect(hwnd):
+                return (100, 50, 2676, 1550)
+
+            @staticmethod
+            def GetClientRect(hwnd):
+                return (0, 0, 2560, 1440)
+
+            @staticmethod
+            def ClientToScreen(hwnd, pt):
+                return (108, 102)
+
+        with (
+            patch.object(frame_geometry, "os", SimpleNamespace(name="nt")),
+            patch.dict("sys.modules", {"win32gui": FakeGui}),
+        ):
+            self.assertEqual(window_chrome_insets(123), (8, 52, 8, 8))
+            self.assertIsNone(window_chrome_insets(0))
+
+        with (
+            patch.object(frame_geometry, "os", SimpleNamespace(name="posix")),
+            patch.dict("sys.modules", {"win32gui": FakeGui}),
+        ):
+            self.assertIsNone(window_chrome_insets(123))
 
 
 if __name__ == "__main__":
