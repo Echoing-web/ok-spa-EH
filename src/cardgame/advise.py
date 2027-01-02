@@ -157,8 +157,8 @@ def _compile_state(st):
     knowers = st['knowers']
     levels = st['levels']
     key = (
-        tuple(tuple((name, _freeze(value)) for name, value in k.items()) for k in knowers),
-        tuple((name, _freeze(value)) for name, value in levels.items()),
+        tuple(tuple((name, _freeze(value)) for name, value in sorted(k.items())) for k in knowers),
+        tuple((name, _freeze(value)) for name, value in sorted(levels.items())),
         _freeze(st.get('last_play')),
         _freeze(st.get('enhanced')),
         _freeze(st.get('offline_eval', False)),
