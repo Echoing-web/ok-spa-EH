@@ -73,8 +73,12 @@ _COPY = {
     "zh_TW": {
         'admin_status': '管理員模式',
         'admin_tip': 'ok-spa 當前以管理員身份運行。',
-        'standard_status': '未以管理員運行',
-        'standard_tip': 'ok-spa 當前未以管理員身份運行。推薦點擊右側按鈕以管理員身份重啟。',
+        'standard_status': '標準權限運行',
+        'standard_tip': (
+            'ok-spa 當前以普通用戶權限運行，WGC 捕獲與前台輸入在此模式下工作最穩定。'
+            '僅當遊戲以管理員運行或檢測到 UIPI 阻斷（如 PrintWindow err=5）時才需要提權。'
+        ),
+        'uipi_status': '權限低於遊戲 (UIPI)',
         'restart': '以管理員重啟',
         'restart_tip': '以管理員身份重新啟動 ok-spa；Windows 將顯示用戶賬戶控制確認。',
         'restarting': '正在請求…',
