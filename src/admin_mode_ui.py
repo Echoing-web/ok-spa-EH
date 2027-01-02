@@ -269,6 +269,11 @@ class AdminModeStatus(QWidget):
         self.indicator.setAccessibleDescription(tip)
         self.restart_button.setVisible(show_button)
 
+    def closeEvent(self, event) -> None:
+        if hasattr(self, "_poll_timer") and self._poll_timer.isActive():
+            self._poll_timer.stop()
+        super().closeEvent(event)
+
     def _poll_game_window(self) -> None:
         if self._is_elevated:
             self._poll_timer.stop()
