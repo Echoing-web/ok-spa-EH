@@ -151,6 +151,86 @@ class MainTests(unittest.TestCase):
         code, _combined = self._call(["NoSuchTest"])
         self.assertEqual(2, code)
 
+    def test_parallel_workers_reports_exact_count_and_writes_timing_cache(self):
+        cache_path = os.path.join(self.root, "cache", "timings.json")
+        code, combined = self._call(["-j", "2", "--timing-cache", cache_path])
+        self.assertEqual(1, code)  # fail_name fails
+        self.assertIn("Ran 2 tests across 2 modules", combined)
+        self.assertIn("FAILED (failures=1, errors=0", combined)
+        self.assertTrue(os.path.isfile(cache_path))
+
+    def test_parallel_workers_passing_subset_returns_zero(self):
+        extra = f"TestPassTwo{uuid.uuid4().hex[:8]}"
+        self._write(
+            f"tests/{extra}.py",
+            _TEST_BODY.format(name=extra, assertion="self.assertEqual(2, 1 + 1)"),
+        )
+        code, combined = self._call(["-j", "2", self.pass_name, extra])
+        self.assertEqual(0, code)
+        self.assertIn("Ran 2 tests across 2 modules", combined)
+        self.assertIn("OK", combined)
+
+
+class TransitiveAndLptTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = self._tmp.name
+        os.makedirs(os.path.join(self.root, "tests"))
+        os.makedirs(os.path.join(self.root, "src", "core"))
+        os.makedirs(os.path.join(self.root, "src", "tasks"))
+        self._write("src/__init__.py", "")
+        self._write("src/core/__init__.py", "")
+        self._write("src/core/base.py", "BASE = 1\n")
+        self._write("src/core/mid.py", "from . import base\nMID = base.BASE + 1\n")
+        self._write("src/tasks/__init__.py", "")
+        self._write("src/tasks/top.py", "from src.core.mid import MID\nTOP = MID + 1\n")
+        self._write("tests/TestBase.py", "from src.core import base\n")
+        self._write("tests/TestTop.py", "from src.tasks import top\n")
+        self._write("tests/TestUnrelated.py", "import json\n")
+
+    def _write(self, rel, text):
+        path = os.path.join(self.root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_transitive_selection_follows_relative_and_absolute_imports(self):
+        direct, _ = run_tests.select_tests(self.root, ["src/core/base.py"], transitive=False)
+        self.assertEqual(["tests/TestBase.py"], direct)
+
+        trans, problems = run_tests.select_tests(self.root, ["src/core/base.py"], transitive=True)
+        self.assertEqual([], problems)
+        self.assertEqual(["tests/TestBase.py", "tests/TestTop.py"], trans)
+
+    def test_partition_lpt_balances_heavy_modules_first(self):
+        files = ["tests/TestA.py", "tests/TestB.py", "tests/TestC.py", "tests/TestHeavy.py"]
+        timings = {
+            "tests/TestHeavy.py": 50.0,
+            "tests/TestA.py": 10.0,
+            "tests/TestB.py": 8.0,
+            "tests/TestC.py": 7.0,
+        }
+        shards = run_tests.partition_lpt(files, workers=2, timings=timings)
+        self.assertEqual(2, len(shards))
+        self.assertIn(["tests/TestHeavy.py"], shards)
+        other = [s for s in shards if s != ["tests/TestHeavy.py"]][0]
+        self.assertEqual(sorted(other), ["tests/TestA.py", "tests/TestB.py", "tests/TestC.py"])
+
+    def test_heavy_module_expands_into_disjoint_sub_shards(self):
+        items = run_tests._expand_heavy_work_items(
+            ["tests/TestHeavy.py", "tests/TestLight.py"],
+            workers=4,
+            timings={"tests/TestHeavy.py": 80.0, "tests/TestLight.py": 1.0},
+            heavy_sec_threshold=25.0,
+        )
+        heavy_parts = [spec for _w, spec in items if spec["file"] == "tests/TestHeavy.py"]
+        light_parts = [spec for _w, spec in items if spec["file"] == "tests/TestLight.py"]
+        self.assertEqual(4, len(heavy_parts))
+        self.assertEqual([0, 1, 2, 3], [p["part"] for p in heavy_parts])
+        self.assertTrue(all(p["parts"] == 4 for p in heavy_parts))
+        self.assertEqual([{"file": "tests/TestLight.py", "part": 0, "parts": 1}], light_parts)
+
 
 _TEST_BODY = '''import unittest
 

@@ -1,10 +1,10 @@
-"""Run the project's full local checks: unit tests, i18n consistency, strict docs build.
+"""Run the project's full local checks: unit tests, i18n consistency, strict docs build, and golden replay.
 
 This is the commit / pull-request gate. During iteration run only related tests
 with ``python run_tests.py <selector>`` (see run_tests.py --help).
 
 Usage:
-    python tools/check.py [--skip-docs] [--skip-i18n]
+    python tools/check.py [-j N] [--changed] [--skip-docs] [--skip-i18n] [--skip-golden] [--golden-dir DIR]
 """
 from __future__ import annotations
 
@@ -26,13 +26,43 @@ def _run(name: str, args: list[str]) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "-j",
+        "--workers",
+        type=int,
+        default=0,
+        help="parallel test worker count (default: 0 = auto CPU count up to 8; 1 = serial)",
+    )
+    parser.add_argument(
+        "--changed",
+        action="store_true",
+        help="run only tests transitively affected by git changes instead of the full suite",
+    )
     parser.add_argument("--skip-docs", action="store_true")
     parser.add_argument("--skip-i18n", action="store_true")
+    parser.add_argument("--skip-golden", action="store_true")
+    parser.add_argument(
+        "--golden-dir",
+        action="append",
+        default=[],
+        help="extra screenshot directory for tools/golden_replay.py (repeatable)",
+    )
     args = parser.parse_args()
 
-    steps: list[tuple[str, list[str]]] = [
-        ("unit tests", [sys.executable, os.path.join("run_tests.py")]),
-    ]
+    test_cmd = [sys.executable, os.path.join("run_tests.py"), "-j", str(args.workers)]
+    if args.changed:
+        test_cmd.extend(["--changed", "--transitive"])
+
+    steps: list[tuple[str, list[str]]] = [("unit tests", test_cmd)]
+
+    if not args.skip_golden:
+        golden_script = os.path.join("tools", "golden_replay.py")
+        if os.path.isfile(os.path.join(ROOT, golden_script)):
+            golden_cmd = [sys.executable, golden_script]
+            for d in args.golden_dir:
+                golden_cmd.extend(["--dir", d])
+            steps.append(("golden screenshot replay", golden_cmd))
+
     if not args.skip_i18n:
         helper = os.path.join(
             ".agents", "skills", "ok-script-i18n", "scripts", "task_i18n_helper.py"
