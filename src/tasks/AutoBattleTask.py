@@ -132,6 +132,8 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         self._grace_timer = None
         self._grace_generation = 0
         self._last_diagnostic_state = None
+        self._last_info_state = None
+        self._last_info_state_at = None
         self._pause_listener_unregister = None
         self.default_config.update({
             "_enabled": True,
@@ -329,7 +331,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                     self, "attack_hold", action="release", result="ok",
                     reason="pause_raw_release",
                 )
-            self.info_set("State", "Waiting for Game")
+            self._set_state_info("Waiting for Game")
             self._record_state("paused_inputs_released", interval=2.0)
 
     def validate_config(self, key, value):
@@ -583,6 +585,29 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             return "foreign_" + "_".join(foreign)
         return None
 
+    def _set_state_info(self, state, *, interval=30.0):
+        """Emit info_set('State', ...) on change or at most once per interval."""
+        with self._state_lock:
+            now = time.monotonic()
+            current_info = (
+                self.info.get("State")
+                if isinstance(getattr(self, "info", None), dict)
+                else None
+            )
+            should_emit = (
+                state != self._last_info_state
+                or current_info != state
+                or self._last_info_state_at is None
+                or now < self._last_info_state_at
+                or now - self._last_info_state_at >= interval
+            )
+            if not should_emit:
+                return False
+            self.info_set("State", state)
+            self._last_info_state = state
+            self._last_info_state_at = now
+            return True
+
     def _record_state(self, state, *, interval=2.0, **fields):
         """Log state changes immediately and heartbeats at a bounded rate."""
         with self._state_lock:
@@ -672,7 +697,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                 self._arm_grace_timer_locked(deadline)
                 return
             self._release_attack("hud_grace_expired")
-            self.info_set("State", "Waiting for Combat HUD")
+            self._set_state_info("Waiting for Combat HUD")
             self._record_state("waiting_combat_hud", interval=2.0)
 
     def _on_hud_present_locked(self, frame, hud, now):
@@ -714,7 +739,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             self._hold_attack("combat_hud")
         else:
             self._refresh_background_attack()
-        self.info_set("State", "Attacking")
+        self._set_state_info("Attacking")
         self._record_state(
             "attacking_hud", interval=2.0,
             holding=self._holding_attack,
@@ -735,7 +760,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                 # covers ultimate/effect animations which hide the fixed HUD;
                 # an attack can never start from this branch.
                 self._arm_grace_timer_locked(self._last_hud_at + grace)
-                self.info_set("State", "Attacking")
+                self._set_state_info("Attacking")
                 self._record_state(
                     "attacking_hud_brief_gap", interval=2.0,
                     holding=True, hud_confidence=0.0,
@@ -745,7 +770,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         if self._lock_session_active:
             if self._last_hud_at <= 0.0 or now - self._last_hud_at > self._session_gap():
                 self._lock_session_active = False
-        self.info_set("State", "Waiting for Combat HUD")
+        self._set_state_info("Waiting for Combat HUD")
         self._record_state("waiting_combat_hud", interval=2.0)
         return False
 
@@ -790,7 +815,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             self._cancel_grace_timer_locked()
             self._hold_attack("prompt_resumed")
         if self._holding_attack:
-            self.info_set("State", "Attacking")
+            self._set_state_info("Attacking")
         record_diagnostic(
             self, "attack_resume", result=self._holding_attack,
             reason="resumed" if self._holding_attack else "not_holding",
@@ -1037,12 +1062,12 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             # (including lock, skills and prompt responses) in this window.
             # Yield instead of racing it with another held left button.
             self._release_attack("training_owns_combat")
-            self.info_set("State", "Auto Training Controls Combat")
+            self._set_state_info("Auto Training Controls Combat")
             self._record_state("yielded_to_training", interval=2.0)
             return False
         if not self._is_foreground():
             self._release_inputs("not_foreground")
-            self.info_set("State", "Waiting for Game")
+            self._set_state_info("Waiting for Game")
             self._record_state("waiting_game", interval=2.0)
             return False
         if combat_input.is_prompt_response_active():
@@ -1062,7 +1087,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                     or now - self._last_hud_at > self._session_gap()
                 ):
                     self._lock_session_active = False
-                self.info_set("State", "Waiting for Combat HUD")
+                self._set_state_info("Waiting for Combat HUD")
                 self._record_state("waiting_combat_hud", interval=2.0)
             return False
 
@@ -1089,7 +1114,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                         box=describe_box(prompt[1]),
                     )
                 self._release_inputs("not_foreground")
-                self.info_set("State", "Waiting for Game")
+                self._set_state_info("Waiting for Game")
                 self._record_state("waiting_game", interval=2.0)
                 return False
             if combat_input.is_prompt_response_active():
