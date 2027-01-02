@@ -16,16 +16,21 @@ has no public API for the remaining questions the safety guard needs:
 
 Scope, guarantees and removal
 -----------------------------
-Only ``src/foreground_click.py`` (training clicks) and
+``src/foreground_click.py`` (training clicks) and
 ``src/compat/ok_script/launcher_click.py`` (official launcher buttons) call
-these functions, right before a click.  They never send input and never change
-window state.  Every function fails closed: an invalid handle, a missing
-Win32 API or a probe exception is reported as "not safe" so the caller refuses
-the click.
+the hit-test/visibility functions right before a click.
+``src/admin_mode_ui.py`` (title-bar elevation indicator) calls
+``probe_uipi_status`` / ``window_process_id`` because ok-script 3.0.31 has no
+public Integrity Level / UIPI query API on ``HwndWindow`` or ``ok.util.process``.
+These functions are strictly read-only: they never send input, never read
+process memory, and never change window state.  Click-guard probes fail closed
+(an invalid handle, missing Win32 API or probe exception is reported as "not
+safe" so the caller refuses the click); IL probes return ``None`` / ``unknown``.
 
 Remove this adapter when ok-script ships a public hit-test/occlusion query on
 ``HwndWindow`` (or ``interaction.click`` itself refuses covered targets and
-checks visibility); then call the framework API instead.
+checks visibility) and a public IL/UIPI status helper; then call the framework
+API instead.
 ``TestWindowProbeContract`` in ``tests/TestInputGuard.py`` pins the
 ok-script 3.0.31 ``HwndWindow`` attributes the guard relies on.
 """
@@ -279,9 +284,13 @@ def diagnose_print_window_error(
                 f"（当前 ok-spa: {integrity_level_name(self_il)} / 0x{self_il:X}，"
                 f"目标游戏: {integrity_level_name(target_il)} / 0x{target_il:X}）"
             )
+        if self_il is not None and target_il is not None and target_il > self_il:
+            cause = "目标游戏窗口权限级别高于当前 ok-spa 进程，后台截图与消息输入会被系统拦截。"
+        else:
+            cause = "可能由 UIPI 或权限不匹配导致后台截图与消息输入被系统拦截。"
         return (
             f"检测到 PrintWindow 访问被拒绝（err=5，UIPI 隔离）{detail}："
-            "目标游戏窗口权限级别高于当前 ok-spa 进程，后台截图与消息输入会被系统拦截。"
+            f"{cause}"
             "请关闭后以与游戏相同的管理员权限重启 ok-spa，或改用同权限的 WGC 捕获。"
         )
     if error_code is None:
@@ -325,6 +334,10 @@ def probe_uipi_status(
             "message_zh": diagnose_print_window_error(
                 _ERROR_ACCESS_DENIED, self_il=resolved_self, target_il=resolved_target
             ),
+            "message_zh_tw": (
+                "檢測到 PrintWindow 訪問被拒絕（err=5，UIPI 隔離）。"
+                "可能由遊戲窗口權限高於 ok-spa 導致；請以與遊戲相同的管理員權限重啟 ok-spa。"
+            ),
             "message_en": (
                 "PrintWindow was denied by Windows UIPI (err=5). "
                 "The game window may be running at a higher integrity level than ok-spa; "
@@ -349,6 +362,12 @@ def probe_uipi_status(
                     "Windows 会拦截跨完整性级别的截图（如 PrintWindow err=5）与键鼠输入，"
                     "建议点击“以管理员重启”以匹配游戏权限。"
                 ),
+                "message_zh_tw": (
+                    f"檢測到權限級別失配（UIPI）：當前 ok-spa 為 {self_name}（0x{resolved_self:X}），"
+                    f"遊戲窗口為 {target_name}（0x{resolved_target:X}）。"
+                    "Windows 會攔截跨完整性級別的截圖（如 PrintWindow err=5）與鍵鼠輸入，"
+                    "建議點擊「以管理員重啟」以匹配遊戲權限。"
+                ),
                 "message_en": (
                     f"Integrity level mismatch (UIPI): ok-spa is {self_name} (0x{resolved_self:X}) "
                     f"while the game is {target_name} (0x{resolved_target:X}). "
@@ -368,6 +387,9 @@ def probe_uipi_status(
             "message_zh": (
                 f"权限级别匹配（ok-spa: {self_name}，游戏: {target_name}），未检测到 UIPI 阻断。"
             ),
+            "message_zh_tw": (
+                f"權限級別匹配（ok-spa: {self_name}，遊戲: {target_name}），未檢測到 UIPI 阻斷。"
+            ),
             "message_en": (
                 f"Integrity levels match (ok-spa: {self_name}, game: {target_name}); no UIPI block detected."
             ),
@@ -383,9 +405,15 @@ def probe_uipi_status(
         "reason": "unknown",
         "print_window_err": print_window_err,
         "message_zh": (
-            f"ok-spa 当前以 {self_name} 权限运行（未检测到游戏窗口权限高于 ok-spa）。"
+            f"ok-spa 当前以 {self_name} 权限运行，但无法读取目标游戏窗口的权限级别，"
+            "暂无法判断是否存在 UIPI 阻断。"
+        ),
+        "message_zh_tw": (
+            f"ok-spa 當前以 {self_name} 權限運行，但無法讀取目標遊戲窗口的權限級別，"
+            "暫無法判斷是否存在 UIPI 阻斷。"
         ),
         "message_en": (
-            f"ok-spa is running at {self_name} integrity (no higher-integrity game window detected)."
+            f"ok-spa is running at {self_name} integrity, but the game window's integrity "
+            "level could not be read; UIPI status is unknown."
         ),
     }

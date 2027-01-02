@@ -74,6 +74,9 @@ class TestWindowProbeUipi(unittest.TestCase):
         )
         self.assertFalse(status["blocked"])
         self.assertEqual(status["reason"], "unknown")
+        self.assertIn("无法读取", status["message_zh"])
+        self.assertIn("無法讀取", status["message_zh_tw"])
+        self.assertIn("unknown", status["message_en"])
 
     def test_diagnose_print_window_error_messages(self):
         msg5 = window_probe.diagnose_print_window_error(
@@ -83,6 +86,14 @@ class TestWindowProbeUipi(unittest.TestCase):
         self.assertIn("UIPI", msg5)
         self.assertIn("0x2000", msg5)
         self.assertIn("0x3000", msg5)
+        self.assertIn("高于当前 ok-spa", msg5)
+
+        msg5_non_higher = window_probe.diagnose_print_window_error(
+            5, self_il=window_probe.IL_HIGH, target_il=window_probe.IL_MEDIUM
+        )
+        self.assertIn("可能由 UIPI", msg5_non_higher)
+        self.assertNotIn("高于当前 ok-spa", msg5_non_higher)
+
         self.assertIn("err=1400", window_probe.diagnose_print_window_error(1400))
         self.assertIn("未取得", window_probe.diagnose_print_window_error(None))
 

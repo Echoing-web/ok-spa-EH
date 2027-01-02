@@ -22,7 +22,7 @@ from ok import Logger
 from ok.ui.qt.kit.buttons import Button
 from ok.ui.qt.kit.feedback import Pill, show_toast
 from ok.util.process import is_admin
-from src.compat.ok_script.window_probe import probe_uipi_status
+from src.compat.ok_script.window_probe import probe_uipi_status, window_process_id
 from src.ui_text import uses_simplified_chinese_ui, uses_traditional_chinese_ui
 
 logger = Logger.get_logger(__name__)
@@ -99,6 +99,15 @@ def _copy() -> dict[str, str]:
     return _COPY["en"]
 
 
+def _localized_uipi_message(status: dict) -> str:
+    """Pick UIPI diagnostic text without falling back from Traditional Chinese to English."""
+    if uses_simplified_chinese_ui():
+        return str(status.get("message_zh") or "")
+    if uses_traditional_chinese_ui():
+        return str(status.get("message_zh_tw") or status.get("message_zh") or "")
+    return str(status.get("message_en") or "")
+
+
 def elevated_launch_command(
     executable: str | None = None,
     original_argv: Sequence[str] | None = None,
@@ -173,6 +182,8 @@ class AdminModeStatus(QWidget):
         target_hwnd: int | None = None,
         launcher: Callable[[], int] | None = None,
         quit_application: Callable[[], None] | None = None,
+        poll_interval_ms: int = 1000,
+        auto_poll: bool = True,
     ):
         super().__init__(parent)
         self.setObjectName("adminModeStatus")
@@ -182,9 +193,16 @@ class AdminModeStatus(QWidget):
         self._launcher = launcher or _launch_elevated_copy
         self._quit_application = quit_application or _quit_application
         self._restarting = False
+        self._last_observed_hwnd: int | None = None
+        self._last_observed_pid: int = 0
         if uipi_status is None and not self._is_elevated:
             hwnd = target_hwnd if target_hwnd is not None else _current_game_hwnd()
+            self._last_observed_hwnd = hwnd
+            self._last_observed_pid = window_process_id(hwnd) if hwnd else 0
             uipi_status = probe_uipi_status(hwnd) if hwnd else probe_uipi_status(None)
+        elif target_hwnd is not None:
+            self._last_observed_hwnd = target_hwnd
+            self._last_observed_pid = window_process_id(target_hwnd) if target_hwnd else 0
         self._uipi_status = dict(uipi_status or {"blocked": False, "reason": "ok"})
 
         layout = QHBoxLayout(self)
@@ -206,6 +224,12 @@ class AdminModeStatus(QWidget):
         layout.addWidget(self.restart_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self._apply_status_state()
 
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(max(100, int(poll_interval_ms)))
+        self._poll_timer.timeout.connect(self._poll_game_window)
+        if auto_poll and IS_WINDOWS and not self._is_elevated:
+            self._poll_timer.start()
+
     @property
     def is_elevated(self) -> bool:
         return self._is_elevated
@@ -219,7 +243,6 @@ class AdminModeStatus(QWidget):
         return (not self._is_elevated) and bool(self._uipi_status.get("blocked"))
 
     def _apply_status_state(self) -> None:
-        is_zh = uses_simplified_chinese_ui()
         if self._is_elevated:
             label = self._copy["admin_status"]
             tip = self._copy["admin_tip"]
@@ -227,15 +250,16 @@ class AdminModeStatus(QWidget):
             show_button = False
         elif self._uipi_status.get("blocked"):
             label = self._copy["uipi_status"]
-            tip = str(
-                self._uipi_status.get("message_zh" if is_zh else "message_en")
-                or self._copy["standard_tip"]
-            )
+            tip = _localized_uipi_message(self._uipi_status) or self._copy["standard_tip"]
             tone = "warning"
             show_button = True
         else:
             label = self._copy["standard_status"]
-            tip = self._copy["standard_tip"]
+            tip = (
+                _localized_uipi_message(self._uipi_status)
+                if self._uipi_status.get("reason") == "unknown"
+                else ""
+            ) or self._copy["standard_tip"]
             tone = "neutral"
             show_button = False
         self.indicator.setText(label)
@@ -244,6 +268,15 @@ class AdminModeStatus(QWidget):
         self.indicator.setAccessibleName(label)
         self.indicator.setAccessibleDescription(tip)
         self.restart_button.setVisible(show_button)
+
+    def _poll_game_window(self) -> None:
+        if self._is_elevated:
+            self._poll_timer.stop()
+            return
+        hwnd = _current_game_hwnd()
+        pid = window_process_id(hwnd) if hwnd else 0
+        if hwnd != self._last_observed_hwnd or pid != self._last_observed_pid:
+            self.refresh_uipi_status(hwnd)
 
     def refresh_uipi_status(
         self,
@@ -259,6 +292,8 @@ class AdminModeStatus(QWidget):
             self._uipi_status = dict(uipi_status)
         else:
             target = hwnd if hwnd is not None else _current_game_hwnd()
+            self._last_observed_hwnd = target
+            self._last_observed_pid = window_process_id(target) if target else 0
             self._uipi_status = probe_uipi_status(target, print_window_err=print_window_err)
         self._apply_status_state()
         return self.uipi_status

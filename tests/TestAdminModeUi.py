@@ -291,6 +291,68 @@ class TestAdminModeWidgets(unittest.TestCase):
                 assert broken.restart_button.isEnabled()
                 broken.deleteLater()
 
+            with (
+                patch.object(admin_ui, 'IS_WINDOWS', True),
+                patch.object(admin_ui, 'uses_simplified_chinese_ui', return_value=False),
+                patch.object(admin_ui, 'uses_traditional_chinese_ui', return_value=True),
+                patch.object(admin_ui, 'is_admin', return_value=False),
+                patch.object(admin_ui, 'probe_uipi_status', return_value={'blocked': False, 'reason': 'ok'}),
+            ):
+                tw_status = AdminModeStatus(elevated=False, auto_poll=False)
+                assert tw_status.indicator.text() == '標準權限運行'
+                tw_status.refresh_uipi_status(uipi_status={
+                    'blocked': True,
+                    'reason': 'uipi_il_mismatch',
+                    'message_zh': '检测到 UIPI 失配',
+                    'message_zh_tw': '檢測到 UIPI 失配',
+                    'message_en': 'UIPI mismatch',
+                })
+                assert tw_status.indicator.text() == '權限低於遊戲 (UIPI)'
+                assert tw_status.indicator.toolTip() == '檢測到 UIPI 失配'
+                assert 'UIPI mismatch' != tw_status.indicator.toolTip()
+                tw_status.refresh_uipi_status(uipi_status={
+                    'blocked': True,
+                    'reason': 'uipi_il_mismatch',
+                    'message_zh': '简中回退提示',
+                    'message_en': 'English should not appear in zh_TW',
+                })
+                assert tw_status.indicator.toolTip() == '简中回退提示'
+                tw_status.deleteLater()
+
+            poll_host = Host()
+            hwnd_seq = [None, 1234, 1234, 5678]
+            pid_map = {1234: 100, 5678: 200}
+            probe_calls = []
+            def fake_probe(hwnd, print_window_err=None):
+                probe_calls.append(hwnd)
+                if hwnd == 1234:
+                    return {
+                        'blocked': True,
+                        'reason': 'uipi_il_mismatch',
+                        'message_zh': 'PID 100 高权限',
+                        'message_en': 'PID 100 elevated',
+                    }
+                return {'blocked': False, 'reason': 'ok' if hwnd else 'unknown'}
+            with (
+                patch.object(admin_ui, 'IS_WINDOWS', True),
+                patch.object(admin_ui, 'uses_simplified_chinese_ui', return_value=True),
+                patch.object(admin_ui, 'is_admin', return_value=False),
+                patch.object(admin_ui, '_current_game_hwnd', side_effect=lambda: hwnd_seq.pop(0) if hwnd_seq else 5678),
+                patch.object(admin_ui, 'window_process_id', side_effect=lambda h: pid_map.get(h, 0)),
+                patch.object(admin_ui, 'probe_uipi_status', side_effect=fake_probe),
+            ):
+                polled = AdminModeStatus(poll_host, elevated=False, auto_poll=False)
+                assert not polled.needs_elevation
+                polled._poll_game_window()
+                assert polled.needs_elevation
+                assert polled.indicator.text() == '权限低于游戏 (UIPI)'
+                polled._poll_game_window()
+                assert len(probe_calls) == 2, 'unchanged hwnd/pid must not re-probe'
+                polled._poll_game_window()
+                assert not polled.needs_elevation
+                assert len(probe_calls) == 3
+            poll_host.close()
+
             print('ADMIN_MODE_UI_OK')
             """
         )
