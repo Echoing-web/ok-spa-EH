@@ -33,8 +33,12 @@ ok-script 3.0.31 ``HwndWindow`` attributes the guard relies on.
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import os
+
+try:
+    from ctypes import wintypes
+except ImportError:  # pragma: no cover - non-Windows
+    wintypes = None
 
 _GA_ROOT = 2
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -60,12 +64,16 @@ _IL_NAMES = (
 )
 
 
-class _SID_AND_ATTRIBUTES(ctypes.Structure):
-    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+if wintypes is not None:
+    class _SID_AND_ATTRIBUTES(ctypes.Structure):
+        _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
 
 
-class _TOKEN_MANDATORY_LABEL(ctypes.Structure):
-    _fields_ = [("Label", _SID_AND_ATTRIBUTES)]
+    class _TOKEN_MANDATORY_LABEL(ctypes.Structure):
+        _fields_ = [("Label", _SID_AND_ATTRIBUTES)]
+else:  # pragma: no cover - non-Windows
+    _SID_AND_ATTRIBUTES = None
+    _TOKEN_MANDATORY_LABEL = None
 
 
 def _win32gui():
