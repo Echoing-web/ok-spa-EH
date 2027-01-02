@@ -871,11 +871,11 @@ class InspectRunner:
             return
         name = f"inspect-{self.run_id}-evidence.png"
         try:
-            import cv2
+            from src.image_io import safe_imwrite
 
             self.directory.mkdir(parents=True, exist_ok=True)
             target = self.directory / name
-            if cv2.imwrite(str(target), frame):
+            if safe_imwrite(target, frame):
                 report["evidence_file"] = name
             else:
                 notes.append("The evidence screenshot could not be written.")

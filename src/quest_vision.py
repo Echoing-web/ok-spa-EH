@@ -633,7 +633,9 @@ def find_objective_marker(
         return None
     if template is not None:
         if isinstance(template, (str, bytes)) or hasattr(template, "__fspath__"):
-            template = cv2.imread(str(template), cv2.IMREAD_GRAYSCALE)
+            from src.image_io import safe_imread
+
+            template = safe_imread(template, cv2.IMREAD_GRAYSCALE)
         if isinstance(template, np.ndarray) and template.size:
             gray_template = template
             if gray_template.ndim == 3:
