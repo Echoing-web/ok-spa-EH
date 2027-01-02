@@ -22,6 +22,7 @@ from ok import Logger
 from ok.ui.qt.kit.buttons import Button
 from ok.ui.qt.kit.feedback import Pill, show_toast
 from ok.util.process import is_admin
+from src.compat.ok_script.window_probe import probe_uipi_status
 from src.ui_text import uses_simplified_chinese_ui, uses_traditional_chinese_ui
 
 logger = Logger.get_logger(__name__)
@@ -37,8 +38,12 @@ _COPY = {
     "zh": {
         "admin_status": "管理员模式",
         "admin_tip": "ok-spa 当前以管理员身份运行。",
-        "standard_status": "未以管理员运行",
-        "standard_tip": "ok-spa 当前未以管理员身份运行。推荐点击右侧按钮以管理员身份重启。",
+        "standard_status": "标准权限运行",
+        "standard_tip": (
+            "ok-spa 当前以普通用户权限运行，WGC 捕获与前台输入在此模式下工作最稳定。"
+            "仅当游戏以管理员运行或检测到 UIPI 阻断（如 PrintWindow err=5）时才需要提权。"
+        ),
+        "uipi_status": "权限低于游戏 (UIPI)",
         "restart": "以管理员重启",
         "restart_tip": "以管理员身份重新启动 ok-spa；Windows 将显示用户账户控制确认。",
         "restarting": "正在请求…",
@@ -50,8 +55,13 @@ _COPY = {
     "en": {
         "admin_status": "Administrator mode",
         "admin_tip": "ok-spa is running as administrator.",
-        "standard_status": "Not running as administrator",
-        "standard_tip": "ok-spa is running without administrator rights. Use the button to restart it as administrator.",
+        "standard_status": "Standard user mode",
+        "standard_tip": (
+            "ok-spa is running with standard user privileges, which is best for WGC capture "
+            "and foreground input. Elevation is only needed when the game runs elevated or "
+            "Windows UIPI blocks capture (e.g. PrintWindow err=5)."
+        ),
+        "uipi_status": "Below game privilege (UIPI)",
         "restart": "Restart as administrator",
         "restart_tip": "Restart ok-spa as administrator. Windows will ask for confirmation.",
         "restarting": "Requesting…",
@@ -129,14 +139,34 @@ def _quit_application() -> None:
     og.app.quit()
 
 
+def _current_game_hwnd() -> int | None:
+    try:
+        from ok import og
+
+        hwnd_window = getattr(getattr(og, "device_manager", None), "hwnd_window", None)
+        hwnd = getattr(hwnd_window, "hwnd", None)
+        if isinstance(hwnd, int) and hwnd > 0:
+            return hwnd
+    except Exception:
+        return None
+    return None
+
+
 class AdminModeStatus(QWidget):
-    """Title-bar pill showing elevation, plus an elevate-and-restart action."""
+    """Title-bar pill showing elevation / UIPI state and conditional relaunch.
+
+    Standard user mode stays neutral and hides the elevation prompt unless the
+    read-only UIPI probe reports that the target game runs at a higher
+    integrity level or ``PrintWindow`` failed with ``ERROR_ACCESS_DENIED (5)``.
+    """
 
     def __init__(
         self,
         parent: QWidget | None = None,
         *,
         elevated: bool | None = None,
+        uipi_status: dict | None = None,
+        target_hwnd: int | None = None,
         launcher: Callable[[], int] | None = None,
         quit_application: Callable[[], None] | None = None,
     ):
@@ -148,21 +178,17 @@ class AdminModeStatus(QWidget):
         self._launcher = launcher or _launch_elevated_copy
         self._quit_application = quit_application or _quit_application
         self._restarting = False
+        if uipi_status is None and not self._is_elevated:
+            hwnd = target_hwnd if target_hwnd is not None else _current_game_hwnd()
+            uipi_status = probe_uipi_status(hwnd) if hwnd else probe_uipi_status(None)
+        self._uipi_status = dict(uipi_status or {"blocked": False, "reason": "ok"})
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
 
-        self.indicator = Pill(
-            self._copy["admin_status" if self._is_elevated else "standard_status"],
-            "success" if self._is_elevated else "warning",
-        )
+        self.indicator = Pill("", "neutral")
         self.indicator.setObjectName("adminModeIndicator")
-        self.indicator.setToolTip(
-            self._copy["admin_tip" if self._is_elevated else "standard_tip"],
-        )
-        self.indicator.setAccessibleName(self.indicator.text())
-        self.indicator.setAccessibleDescription(self.indicator.toolTip())
         layout.addWidget(self.indicator, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.restart_button = Button(
@@ -173,12 +199,65 @@ class AdminModeStatus(QWidget):
         self.restart_button.setAccessibleName(self._copy["restart"])
         self.restart_button.setAccessibleDescription(self._copy["restart_tip"])
         self.restart_button.clicked.connect(self._request_restart)
-        self.restart_button.setVisible(not self._is_elevated)
         layout.addWidget(self.restart_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._apply_status_state()
 
     @property
     def is_elevated(self) -> bool:
         return self._is_elevated
+
+    @property
+    def uipi_status(self) -> dict:
+        return dict(self._uipi_status)
+
+    @property
+    def needs_elevation(self) -> bool:
+        return (not self._is_elevated) and bool(self._uipi_status.get("blocked"))
+
+    def _apply_status_state(self) -> None:
+        is_zh = uses_simplified_chinese_ui()
+        if self._is_elevated:
+            label = self._copy["admin_status"]
+            tip = self._copy["admin_tip"]
+            tone = "success"
+            show_button = False
+        elif self._uipi_status.get("blocked"):
+            label = self._copy["uipi_status"]
+            tip = str(
+                self._uipi_status.get("message_zh" if is_zh else "message_en")
+                or self._copy["standard_tip"]
+            )
+            tone = "warning"
+            show_button = True
+        else:
+            label = self._copy["standard_status"]
+            tip = self._copy["standard_tip"]
+            tone = "neutral"
+            show_button = False
+        self.indicator.setText(label)
+        self.indicator.set_tone(tone)
+        self.indicator.setToolTip(tip)
+        self.indicator.setAccessibleName(label)
+        self.indicator.setAccessibleDescription(tip)
+        self.restart_button.setVisible(show_button)
+
+    def refresh_uipi_status(
+        self,
+        hwnd: int | None = None,
+        *,
+        print_window_err: int | None = None,
+        uipi_status: dict | None = None,
+    ) -> dict:
+        """Re-evaluate UIPI mismatch against ``hwnd`` (or an injected result)."""
+        if self._is_elevated:
+            self._uipi_status = {"blocked": False, "reason": "elevated"}
+        elif uipi_status is not None:
+            self._uipi_status = dict(uipi_status)
+        else:
+            target = hwnd if hwnd is not None else _current_game_hwnd()
+            self._uipi_status = probe_uipi_status(target, print_window_err=print_window_err)
+        self._apply_status_state()
+        return self.uipi_status
 
     def _restore_restart_button(self) -> None:
         self.restart_button.setText(self._copy["restart"])
