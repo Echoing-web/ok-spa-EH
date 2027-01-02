@@ -115,6 +115,42 @@ class TestMapRecognition(unittest.TestCase):
                 self.assertEqual(confirm_button(dialog), (CONFIRM, CONFIRM_POINT))
                 self.assertFalse(panel_open(cv2.resize(BLANK, size, interpolation=cv2.INTER_AREA)))
 
+    def test_inverted_polarity_artwork_is_rejected(self):
+        inverted_travel = 255 - TRAVEL_ONLY
+        inverted_dialog = 255 - DIALOG
+        score_t, _ = find_mark(inverted_travel, TRAVEL)
+        score_c, _ = find_mark(inverted_dialog, CONFIRM)
+        self.assertLess(score_t, 0.72)
+        self.assertLess(score_c, 0.72)
+        self.assertIsNone(panel_button(inverted_travel))
+        self.assertIsNone(confirm_button(inverted_dialog))
+
+    def test_normalize_frame_crops_titled_16x9_handles_gray_bgra_and_rejects_non_16x9(self):
+        from src.map_travel import normalize_frame
+
+        # Legacy 1924x1134 titled capture crops to 1920x1080 BGR.
+        titled = np.full((1134, 1924, 3), 90, dtype=np.uint8)
+        titled[52:1132, 2:1922] = TRAVEL_ONLY
+        norm_titled = normalize_frame(titled)
+        self.assertIsNotNone(norm_titled)
+        self.assertEqual(norm_titled.shape, (1080, 1920, 3))
+        self.assertTrue(norm_titled.flags.c_contiguous)
+        self.assertEqual(panel_button(titled)[0], TRAVEL)
+
+        # 2D grayscale and 4-channel BGRA 16:9 inputs convert cleanly to BGR.
+        gray_720 = cv2.cvtColor(cv2.resize(TRAVEL_ONLY, (1280, 720)), cv2.COLOR_BGR2GRAY)
+        bgra_720 = cv2.cvtColor(cv2.resize(TRAVEL_ONLY, (1280, 720)), cv2.COLOR_BGR2BGRA)
+        for sample in (gray_720, bgra_720):
+            norm = normalize_frame(sample)
+            self.assertIsNotNone(norm)
+            self.assertEqual(norm.shape, (1080, 1920, 3))
+            self.assertTrue(norm.flags.c_contiguous)
+
+        # Non-16:9 frames without dark letterbox bars must be rejected.
+        for bad_shape in ((800, 1280, 3), (960, 1280, 3), (720, 720, 3)):
+            with self.subTest(shape=bad_shape):
+                self.assertIsNone(normalize_frame(np.full(bad_shape, 90, dtype=np.uint8)))
+
 
 class TestMapTracker(unittest.TestCase):
     def test_confirm_dialog_is_not_clicked_without_our_goto_click(self):

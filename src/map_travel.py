@@ -12,6 +12,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from src.frame_geometry import FrameGeometryError, client_area, resize_reference
+
 REFERENCE_WIDTH = 1920
 REFERENCE_HEIGHT = 1080
 
@@ -47,7 +49,12 @@ class MapTravelTemplateError(RuntimeError):
 
 
 def normalize_frame(frame):
-    """Return a contiguous 1920x1080 BGR view of *frame*, or ``None``."""
+    """Return a contiguous 1920x1080 BGR view of *frame*, or ``None``.
+
+    Accepts 2D grayscale, 3-channel BGR, and 4-channel BGRA inputs, crops
+    title-bar/letterboxed 16:9 captures via ``frame_geometry.client_area``,
+    and rejects non-16:9 frames instead of stretching them.
+    """
     if frame is None:
         return None
     try:
@@ -60,12 +67,13 @@ def normalize_frame(frame):
         array = cv2.cvtColor(array, cv2.COLOR_BGRA2BGR)
     elif not (array.ndim == 3 and array.shape[2] == 3):
         return None
-    height, width = array.shape[:2]
-    if width <= 0 or height <= 0:
-        return None
-    if (width, height) != (REFERENCE_WIDTH, REFERENCE_HEIGHT):
+    try:
+        client = client_area(array)
+        height, width = client.shape[:2]
         interpolation = cv2.INTER_AREA if width >= REFERENCE_WIDTH else cv2.INTER_LINEAR
-        array = cv2.resize(array, (REFERENCE_WIDTH, REFERENCE_HEIGHT), interpolation=interpolation)
+        array = resize_reference(client, (REFERENCE_WIDTH, REFERENCE_HEIGHT), interpolation=interpolation)
+    except FrameGeometryError:
+        return None
     if not array.flags.c_contiguous:
         array = np.ascontiguousarray(array)
     return array
@@ -128,7 +136,8 @@ def _find_mark(frame, name):
     x0, y0, x1, y1 = MARKS[name][1]
     reference = _mark(name)
     gray = cv2.cvtColor(frame[y0:y1, x0:x1, :3], cv2.COLOR_BGR2GRAY)
-    scores = np.abs(cv2.matchTemplate(gray, reference, cv2.TM_CCOEFF_NORMED))
+    scores = cv2.matchTemplate(gray, reference, cv2.TM_CCOEFF_NORMED)
+    np.nan_to_num(scores, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     y, x = np.unravel_index(int(scores.argmax()), scores.shape)
     center = (
         int(x0 + x + reference.shape[1] // 2),
@@ -138,7 +147,7 @@ def _find_mark(frame, name):
 
 
 def find_mark(frame, name):
-    """Return ``(score, centre)`` for a known label (light or dark glyphs)."""
+    """Return ``(score, centre)`` for a positive-polarity template match."""
     if name not in MARKS:
         raise KeyError(name)
     bgr = normalize_frame(frame)
