@@ -447,6 +447,30 @@ class TestEstateReaderAssistReport(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(reader.last_wallet_diag, ())
 
+    def test_read_balance_retries_1_5x_padded_scan_when_3x_also_misses(self):
+        calls = []
+
+        class Retry15xTask:
+            def ocr(self, frame=None, threshold=0.75, **kwargs):
+                calls.append(frame.shape[:2])
+                if len(calls) == 1:
+                    # Primary 2.5x scan returns only the left balance.
+                    return [Box(200, 70, 60, 25, 0.95, "4000")]
+                if len(calls) == 2:
+                    # 3.0x padded retry still misses right side.
+                    return []
+                # 3rd call is 1.5x padded retry: dx=10, dy=5, zoom=1.5.
+                # Target center in 1920x1080: x=1670 -> crop x = (1670 - 1420 + 10) * 1.5 = 390
+                # y=60 -> crop y = (60 - 25 + 5) * 1.5 = 60
+                return [Box(365, 50, 50, 20, 0.95, "7777")]
+
+        reader = EstateReader(Retry15xTask(), 0.75)
+        frame = np.full((1080, 1920, 3), 200, dtype=np.uint8)
+        balance = reader._read_balance(frame)
+        self.assertEqual(balance, (4000, 7777))
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(reader.last_wallet_diag, ())
+
     def test_scan_raw_wallet_maps_720p_coordinates_back_to_1080p_reference(self):
         class RawTask:
             def ocr(self, frame=None, threshold=0.75, **kwargs):
