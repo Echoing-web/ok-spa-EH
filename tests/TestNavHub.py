@@ -441,6 +441,23 @@ class TestRecoveryAndOpenMode(unittest.TestCase):
         self.assertEqual(res.kind, ScreenKind.ACTIVITY_MAP)
         self.assertEqual(res.label, "coffee")
 
+    def test_ocr_exception_fails_closed_without_trusting_template_or_activity(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame[:, :960] = 60
+        frame[:, 960:] = 180
+
+        def broken_ocr(_frame):
+            raise RuntimeError("ocr crash")
+
+        state = classify_screen(
+            frame,
+            ocr_fn=broken_ocr,
+            hit_fn=lambda *a, **kw: (960, 980),
+            is_in_activity=lambda _f: True,
+        )
+        self.assertEqual(state.kind, ScreenKind.UNKNOWN)
+        self.assertIn("OCR 失败", state.reason)
+
 
 if __name__ == "__main__":
     unittest.main()

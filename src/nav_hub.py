@@ -755,8 +755,13 @@ def classify_screen(
         # cannot bypass the safety guard.
         try:
             raw_boxes = ocr_fn(norm) or ()
-        except Exception:
-            raw_boxes = ()
+        except Exception as exc:
+            # Fail closed: if OCR fails, never trust positive template or
+            # activity matches because dangerous-modal checks did not run.
+            return ScreenState(
+                ScreenKind.UNKNOWN,
+                reason=f"OCR 失败（{type(exc).__name__}），已拒绝正向分类",
+            )
         try:
             from src.blocking_dialogs import MODE_SWITCH, parse_blocking_dialog
 
