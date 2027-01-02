@@ -24,7 +24,7 @@ RUNS = tuple(advise.RANKS[i:i + 5] for i in range(9)) + ('A2345',)
 
 
 def _rank_idx(card):
-    return advise.RANKS.index(card[0])
+    return advise._RANK_IDX[card[0]]
 
 
 def _drop_indices(cards, keep):
@@ -206,25 +206,22 @@ def choose(cards, st, need):
     if len(actions) == 1:
         return actions[0]
 
-    @lru_cache(None)
-    def make_state(last, pairs, fives):
-        ks = [dict(k) for k in s['knowers']]
-        for k in ks:
-            if k['name'] in ('双射之冠', '饱和集'):
-                k['red'] = k.get('red', 0) + (8 * pairs if k['name'] == '双射之冠' else 4 * fives)
-        return dict(s, knowers=ks, last_play=last)
+    cs = advise.compile_state(s)
 
     @lru_cache(16384)
     def score_combo(combo, last, d, pairs, fives):
-        res = advise.evaluate(combo, make_state(last, pairs, fives), discards=d)
+        res = advise._evaluate_compiled(combo, cs, discards=d, last_play=last, pairs=pairs, fives=fives)
         return res['分数'], tuple(res['计分牌']), res['牌型'], mc.gain(res)
 
     def _pick_slots(hand, combo):
-        left_c = Counter(combo)
+        left_c = {}
+        for c in combo:
+            left_c[c] = left_c.get(c, 0) + 1
         slots = []
         for i, c in enumerate(hand):
-            if left_c[c] > 0:
-                left_c[c] -= 1
+            n = left_c.get(c, 0)
+            if n > 0:
+                left_c[c] = n - 1
                 slots.append(i)
         return slots
 
@@ -248,10 +245,13 @@ def choose(cards, st, need):
                 if not hand:
                     break
             ordered = tuple(sorted(hand, key=mc.order))
-            (pts, used, cname, boost), combo = max(
-                ((score_combo(x, p == 1, d, pairs, fives), x) for x in mc.proposals(ordered, owned)),
-                key=lambda t: t[0][0],
-            )
+            best_key = None
+            combo = None
+            for candidate in mc.proposals(ordered, owned):
+                key = score_combo(candidate, p == 1, d, pairs, fives)
+                if best_key is None or key[0] > best_key[0]:
+                    best_key, combo = key, candidate
+            pts, used, cname, boost = best_key
             gap = need - total
             if (offset == len(deck) or pts >= gap or (p == 1 and not d)
                     or (p > 1 and (pts >= 400 or (pts * p >= gap and len(used) == 5)))):
@@ -276,11 +276,14 @@ def choose(cards, st, need):
                         break
             else:
                 keep_cards = list(used)
-            keep_cnt = Counter(keep_cards)
+            keep_cnt = {}
+            for c in keep_cards:
+                keep_cnt[c] = keep_cnt.get(c, 0) + 1
             drop_pos = []
             for i, c in enumerate(hand):
-                if keep_cnt[c] > 0:
-                    keep_cnt[c] -= 1
+                n = keep_cnt.get(c, 0)
+                if n > 0:
+                    keep_cnt[c] = n - 1
                 else:
                     drop_pos.append(i)
             if len(drop_pos) > 5:

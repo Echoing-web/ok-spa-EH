@@ -124,7 +124,34 @@ _DIFFICULTY_NAMES = (
     "门外人大厅", "公共休息室", "静默廊道", "竞秘者沙龙",
     "圆桌小厅", "丝绒耳室", "烛照之台", "红藤深处",
 )
-_DIFFICULTY_RE = re.compile(r"难度\s*[:：]?\s*(VIII|VII|III|VI|IV|II|V|I)(?![A-Z])")
+_DIFFICULTY_UNICODE_MAP = str.maketrans({
+    "Ⅰ": "I", "Ⅱ": "II", "Ⅲ": "III", "Ⅳ": "IV",
+    "Ⅴ": "V", "Ⅵ": "VI", "Ⅶ": "VII", "Ⅷ": "VIII",
+    "ⅰ": "I", "ⅱ": "II", "ⅲ": "III", "ⅳ": "IV",
+    "ⅴ": "V", "ⅵ": "VI", "ⅶ": "VII", "ⅷ": "VIII",
+})
+_DIFFICULTY_TOKEN_PATTERN = (
+    r"[Vv][Ii1l]{3}|[Vv][Ii1l]{2}|[Ii1l]{3}"
+    r"|[Vv][Ii1l]|[Ii1l][Vv]|[Ii1l]{2}|[Vv]|[Ii1l]"
+)
+_DIFFICULTY_RE = re.compile(
+    rf"难度\s*[:：]?\s*({_DIFFICULTY_TOKEN_PATTERN})(?![A-Za-z0-9Ⅰ-Ⅷⅰ-ⅷ])"
+)
+_DIFFICULTY_PIPE_RE = re.compile(
+    r"难度\s*[:：]?\s*("
+    r"[Vv][Ii1l|｜]{3}|[Vv][Ii1l|｜]{2}|[Ii1l|｜]{3}"
+    r"|[Vv][Ii1l|｜]|[Ii1l|｜][Vv]|[Ii1l|｜]{2}"
+    r")(?![A-Za-z0-9Ⅰ-Ⅷⅰ-ⅷ|｜])"
+)
+_DIFFICULTY_PIPE_SINGLE_RE = re.compile(
+    r"难度\s*[:：]\s*([|｜])(?:\s*$)"
+)
+_DIFFICULTY_TOKEN_FULL_RE = re.compile(
+    rf"^(?:{_DIFFICULTY_TOKEN_PATTERN})$"
+)
+_DIFFICULTY_DETAIL_MIN_X = 350.0
+_DIFFICULTY_LIST_MAX_X = 420.0
+_DIFFICULTY_LIST_MIN_Y = 100.0
 _CHARACTER_NAMES = {
     "red rose": "红蔷薇", "red_rose": "红蔷薇", "01_red_rose": "红蔷薇", "红蔷薇": "红蔷薇",
     "alf": "阿芙", "02_alf": "阿芙", "阿芙": "阿芙",
@@ -153,16 +180,178 @@ def _progress(text):
     return None
 
 
-def _selected_difficulty(text):
-    text = str(text)
-    match = _DIFFICULTY_RE.search(text)
-    if match:
-        return _DIFFICULTY_ROMANS.index(match.group(1)) + 1
-    compact = re.sub(r"[\s:：|｜]", "", text)
+def _line_cx(line, default=0.0):
+    try:
+        return float(line.get("cx", default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _line_cy(line, default=0.0):
+    try:
+        return float(line.get("cy", default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_difficulty_text(text):
+    return str(text).translate(_DIFFICULTY_UNICODE_MAP)
+
+
+def _parse_difficulty_token(token, *, allow_pipe=False):
+    raw = _normalize_difficulty_text(token).strip().strip(":：")
+    raw = re.sub(r"\s+", "", raw)
+    if allow_pipe:
+        raw = raw.replace("|", "I").replace("｜", "I")
+    if not raw or not _DIFFICULTY_TOKEN_FULL_RE.fullmatch(raw):
+        return None
+    canonical = raw.upper().replace("1", "I").replace("L", "I")
+    if canonical in _DIFFICULTY_ROMANS:
+        return _DIFFICULTY_ROMANS.index(canonical) + 1
+    return None
+
+
+def _difficulty_name_index(text):
+    compact = re.sub(r"[\s:：|｜]", "", str(text))
     for index, name in enumerate(_DIFFICULTY_NAMES, 1):
         if name in compact:
             return index
     return None
+
+
+def _unique_difficulty_name(text):
+    compact = re.sub(r"[\s:：|｜]", "", str(text))
+    hits = {
+        index for index, name in enumerate(_DIFFICULTY_NAMES, 1)
+        if name in compact
+    }
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
+def _difficulty_from_line(text):
+    """Parse a difficulty number from a single OCR box without '|' separators."""
+    raw = _normalize_difficulty_text(text).replace("|", "I").replace("｜", "I")
+    match = _DIFFICULTY_RE.search(raw)
+    if match:
+        level = _parse_difficulty_token(match.group(1))
+        if level is not None:
+            return level
+    return None
+
+
+def _difficulty_from_joined_text(text):
+    """Parse ``难度`` followed by a Roman/confused token from joined text.
+
+    Joined OCR text uses ``|`` as a field delimiter, so ``难度|II`` is treated
+    as two adjacent fields while ``难度||`` / ``难度|||`` are recognised as
+    OCR-confused pipe glyphs instead of empty segments.
+    """
+    raw = _normalize_difficulty_text(text)
+    segments = [seg.strip() for seg in re.split(r"[|｜]", raw)]
+    for idx in range(len(segments) - 1):
+        if re.search(r"难度\s*[:：]?$", segments[idx]):
+            nxt = segments[idx + 1]
+            if not nxt:
+                continue
+            level = _parse_difficulty_token(nxt)
+            if level is not None:
+                return level
+            compact_nxt = re.sub(r"[\s:：]", "", nxt)
+            for d_idx, name in enumerate(_DIFFICULTY_NAMES, 1):
+                if compact_nxt == name:
+                    return d_idx
+    for match in _DIFFICULTY_PIPE_RE.finditer(raw):
+        token = match.group(1)
+        after = raw[match.end():]
+        only_pipe_v = bool(re.fullmatch(r"[Vv|｜]+", token)) and ("|" in token or "｜" in token)
+        if ("|" in token or "｜" in token) and (only_pipe_v or re.match(r"^\s*$", after)):
+            level = _parse_difficulty_token(token, allow_pipe=True)
+            if level is not None:
+                return level
+    match = _DIFFICULTY_RE.search(raw)
+    if match:
+        level = _parse_difficulty_token(match.group(1))
+        if level is not None:
+            return level
+    if _DIFFICULTY_PIPE_SINGLE_RE.search(raw):
+        return 1
+    return None
+
+
+def _adjacent_difficulty(anchor, pool):
+    """Match a ``难度`` anchor box against the nearest right/below value box."""
+    ax, ay = _line_cx(anchor), _line_cy(anchor)
+    candidates = []
+    for other in pool:
+        if other is anchor:
+            continue
+        ox, oy = _line_cx(other), _line_cy(other)
+        dx, dy = ox - ax, oy - ay
+        same_row = abs(dy) <= 40 and 0 <= dx <= 260
+        below = 0 < dy <= 75 and abs(dx) <= 220
+        if not (same_row or below):
+            continue
+        t = str(other.get("t", "")).strip()
+        if not t:
+            continue
+        level = _parse_difficulty_token(t, allow_pipe=True)
+        if level is None:
+            compact = re.sub(r"[\s:：|｜]", "", t)
+            for index, name in enumerate(_DIFFICULTY_NAMES, 1):
+                if compact == name:
+                    level = index
+                    break
+        if level is not None:
+            dist = (0 if same_row else 1, abs(dy) * 3 + abs(dx))
+            candidates.append((dist, level))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1]
+
+
+def _detail_locked(lines):
+    detail = [line for line in lines if _line_cx(line) >= _DIFFICULTY_DETAIL_MIN_X]
+    target_lines = detail if detail else lines
+    return bool(_LOCKED_RE.search(_text(target_lines)))
+
+
+def _parse_difficulty_in_lines(target_lines, neighbor_pool):
+    for line in target_lines:
+        t = str(line.get("t", ""))
+        if "难度" not in t:
+            continue
+        level = _difficulty_from_line(t)
+        if level is not None:
+            return level
+        level = _adjacent_difficulty(line, neighbor_pool)
+        if level is not None:
+            return level
+    return None
+
+
+def _selected_difficulty(text, lines=None):
+    if lines is not None:
+        detail_lines = [line for line in lines if _line_cx(line) >= _DIFFICULTY_DETAIL_MIN_X]
+        if detail_lines:
+            level = _parse_difficulty_in_lines(detail_lines, detail_lines)
+            if level is not None:
+                return level
+            # If the right detail area names a single unique stage, prefer it
+            # over anything in the left difficulty list.
+            level = _unique_difficulty_name(_text(detail_lines))
+            if level is not None:
+                return level
+        # Fallback for layouts/tests where a "难度" box sits left of x=350.
+        level = _parse_difficulty_in_lines(lines, lines)
+        if level is not None:
+            return level
+        # Never blindly pick the first name when the left list shows multiple.
+        return _unique_difficulty_name(_text(lines))
+    level = _difficulty_from_joined_text(text)
+    if level is not None:
+        return level
+    return _unique_difficulty_name(text)
 
 
 def _normalize_difficulty(value):
@@ -514,6 +703,7 @@ class CardGameRunner:
         attempts=2,
         before=None,
         confirm_reads=1,
+        require_change=False,
         click=None,
         confirm_frame=None,
     ):
@@ -525,6 +715,8 @@ class CardGameRunner:
         does not satisfy the expected state is ambiguous and is never clicked
         again. Two consecutive changed reads are required to count as a real
         transition so a single noisy OCR frame cannot suppress a retry.
+        ``require_change`` also rejects an otherwise valid state that still
+        matches the pre-click OCR signature.
         """
         baseline = _ocr_signature(before if before is not None else self._look())
         lines = []
@@ -549,6 +741,8 @@ class CardGameRunner:
                     if changed >= 2:
                         moved = True
                 verified = verify is None or verify(lines)
+                if verified and require_change:
+                    verified = changed > 0
                 if verified and confirm_frame is not None:
                     verified = confirm_frame(self._last_frame)
                 if verified:
@@ -829,6 +1023,24 @@ class CardGameRunner:
             confirm_frame=self._selection_cleared,
         )
 
+    def _deselect_raised(self):
+        """在界面无“重置”按钮时，逐张点击已抬起手牌使其落回平放。"""
+        for _ in range(2):
+            _, hand = self._hand(stable=False)
+            raised = [
+                card for card in hand
+                if card.get("selected") or card.get("y", _FLAT_CARD_MIN_Y) < _FLAT_CARD_MIN_Y
+            ]
+            if not raised:
+                return True
+            for card in raised:
+                self._click(card["x"], min(card["y"], _FLAT_CARD_MIN_Y - 50))
+                self._sleep(_SELECT_CLICK_SETTLE)
+            self._sleep(_SELECT_SETTLE)
+            if self._selection_cleared(self._screen()):
+                return True
+        return self._selection_cleared(self._screen())
+
     # --------------------------------------------------------------- game text
     @staticmethod
     def _status(lines):
@@ -999,16 +1211,35 @@ class CardGameRunner:
 
     def _switch_character(self):
         """Advance past every cleared character; return switched/all_cleared."""
+        seen_characters = set()
         for _hop in range(self.max_character_hops):
             before = self._look()
+            current_character = self._page_character(_text(before))
+            if current_character is not None:
+                seen_characters.add(current_character)
+
+            def next_character(lines):
+                text = _text(lines)
+                if _LOCKED_RE.search(text):
+                    return True
+                if not _btn(lines, "挑战"):
+                    return False
+                next_name = self._page_character(text)
+                if current_character is not None:
+                    return next_name is not None and next_name != current_character
+                return _ocr_signature(lines) != _ocr_signature(before)
+
             ok, ls2 = self._click_verified(
                 *FIX["右箭头"],
-                lambda lines: bool(_btn(lines, "挑战") or _LOCKED_RE.search(_text(lines))),
+                next_character,
                 name="切换角色",
                 timeout=4.5,
                 delay=1.65,
                 poll=1.5,
+                attempts=1,
                 before=before,
+                confirm_reads=2,
+                require_change=True,
             )
             if not ok:
                 raise _Stop("切换下一个角色点击未生效（看 char_done）")
@@ -1017,11 +1248,50 @@ class CardGameRunner:
                 return "all_cleared"
             if _btn(ls2, "挑战") and not _cleared(t2):
                 return "switched"
+            next_name = self._page_character(t2)
+            if next_name is not None and next_name in seen_characters:
+                return "all_cleared"
         self._save_debug(self._last_frame, "char_done")
         raise _Stop("切换下一个角色失败（看 char_done）")
 
     # ------------------------------------------------------- extended options
-    def _difficulty_point(self, level):
+    def _find_difficulty_line(self, level, lines):
+        if not lines or not 1 <= level <= len(_DIFFICULTY_NAMES):
+            return None
+        target_name = _DIFFICULTY_NAMES[level - 1]
+        left_lines = [
+            line for line in lines
+            if 0 <= _line_cx(line, 1e9) < _DIFFICULTY_LIST_MAX_X
+            and _line_cy(line, 0.0) >= _DIFFICULTY_LIST_MIN_Y
+        ]
+        for line in left_lines:
+            compact = re.sub(r"[\s:：|｜]", "", str(line.get("t", "")))
+            if target_name in compact:
+                return line
+        for line in left_lines:
+            t = str(line.get("t", ""))
+            if "难度" in t and _difficulty_from_line(t) == level:
+                return line
+        for line in left_lines:
+            t = str(line.get("t", ""))
+            if "/" in t or "／" in t:
+                continue
+            token = re.sub(r"[\s:：]", "", t)
+            if not token:
+                continue
+            # Avoid mistaking a lone stage digit like "1" for Roman "I" in
+            # arbitrary list text; accept real Roman glyphs and multi-char
+            # OCR confusions (e.g. "11", "ll", "||", "111", "lll").
+            if re.fullmatch(r"[1-9]", token):
+                continue
+            if _parse_difficulty_token(token, allow_pipe=True) == level:
+                return line
+        return None
+
+    def _difficulty_point(self, level, lines=None):
+        line = self._find_difficulty_line(level, lines)
+        if line is not None:
+            return (int(round(_line_cx(line))), int(round(_line_cy(line))))
         return (158, 177 + 111 * (level - 1))
 
     def _choose_finale(self):
@@ -1032,7 +1302,7 @@ class CardGameRunner:
         return False
 
     def _select_difficulty(self, ls, text):
-        selected = _selected_difficulty(text)
+        selected = _selected_difficulty(text, ls)
         target = self.difficulty
         if target == 0:
             if self._cleared_progress:
@@ -1043,26 +1313,46 @@ class CardGameRunner:
         if not 1 <= target <= 8:
             raise _Stop("目标难度无效，已停止")
         label = _DIFFICULTY_ROMANS[target - 1]
+        target_name = _DIFFICULTY_NAMES[target - 1]
         if selected == target:
             self._log("难度已选中", label)
             return ls
-        if self.difficulty == 0 and selected is None:
+        matched_line = self._find_difficulty_line(target, ls)
+        if self.difficulty == 0 and selected is None and matched_line is None:
             self._log("难度自动：当前难度未识别，沿用当前选择")
             return ls
-        x, y = self._difficulty_point(target)
+        x, y = self._difficulty_point(target, ls)
+        before_detail = [line for line in ls if _line_cx(line) >= _DIFFICULTY_DETAIL_MIN_X]
+        before_detail_compact = re.sub(r"[\s:：|｜]", "", _text(before_detail))
+        before_sig = _ocr_signature(ls)
+
+        def _confirmed(fresh):
+            if _detail_locked(fresh):
+                return False
+            if _selected_difficulty(_text(fresh), fresh) == target:
+                return True
+            detail_lines = [line for line in fresh if _line_cx(line) >= _DIFFICULTY_DETAIL_MIN_X]
+            if not detail_lines:
+                return False
+            detail_compact = re.sub(r"[\s:：|｜]", "", _text(detail_lines))
+            return target_name in detail_compact and target_name not in before_detail_compact
+
         ok, lines = self._click_verified(
             x,
             y,
-            lambda fresh: _selected_difficulty(_text(fresh)) == target,
+            _confirmed,
             name=f"选择难度{label}",
             timeout=2.0,
             delay=0.2,
             poll=0.12,
+            attempts=2,
             before=ls,
         )
         if not ok:
-            if _LOCKED_RE.search(_text(lines)):
+            if _detail_locked(lines):
                 raise _Stop(f"难度 {label} 未解锁，已停止")
+            if _ocr_signature(lines) == before_sig:
+                raise _Stop(f"难度 {label} 点击后画面未变化，已停止")
             raise _Stop(f"难度 {label} 选择未确认，已停止")
         self._log("选择难度", label)
         return lines
@@ -1088,7 +1378,10 @@ class CardGameRunner:
                 timeout=4.5,
                 delay=1.65,
                 poll=1.5,
+                attempts=1,
                 before=before,
+                confirm_reads=2,
+                require_change=True,
             )
             if not ok:
                 raise _Stop("切换角色点击未生效（查找指定角色）")
@@ -1267,7 +1560,22 @@ class CardGameRunner:
                 self._log("只看建议：当前页面保持原样，不关闭提示", t[:100])
             self._sleep(_UNKNOWN_PAGE_POLL)
 
+    def _advance_cleared_progress(self, played_difficulty):
+        if (not self._cleared_progress
+                or not isinstance(played_difficulty, int)
+                or isinstance(played_difficulty, bool)):
+            return
+        cleared, total = self._cleared_progress
+        if total <= 0 or not 1 <= played_difficulty <= total:
+            return
+        updated = min(max(cleared, played_difficulty), total)
+        if updated != cleared:
+            self._cleared_progress = (updated, total)
+            self._log("通关进度推进", f"{cleared}/{total} -> {updated}/{total}")
+
     def _finish_completed_win(self, state):
+        played = state.pop("played_difficulty", None)
+        self._advance_cleared_progress(played)
         if not self.continue_after_claim:
             self._log("胜利后不继续下一关，停止")
             return "claim_done"
@@ -1310,9 +1618,12 @@ class CardGameRunner:
         # every short-label settlement/challenge branch below.
         if _btn(ls, "继续游戏"):
             self._log("选关，继续游戏")
+            if state.pop("awaiting_post_skip", False):
+                ended = self._finish_completed_win(state)
+                if ended is not None:
+                    return ended
             state["tried"] = False
             state["last"] = None
-            state.pop("awaiting_post_skip", None)
             self._campaign_click(*FIX["继续游戏"], 5, action="继续游戏", retry=True)
             return None
         if "关卡选择" in t and not _btn(ls, "开始竞秘"):
@@ -1408,11 +1719,20 @@ class CardGameRunner:
                 return "runs_done"
             ls = self._select_difficulty(ls, t)
             t = _text(ls)
+            played = _selected_difficulty(t, ls)
+            if played is None and 1 <= self.difficulty <= 8:
+                played = self.difficulty
+            state["played_difficulty"] = played
             state["tried"] = False
             state["last"] = None
             self._new_run()
-            difficulty = re.search(r"难度\S{0,4}", t)
-            self._log("开新局", difficulty[0] if difficulty else "")
+            norm_t = _normalize_difficulty_text(t)
+            difficulty = _DIFFICULTY_RE.search(norm_t)
+            diff_log = (
+                difficulty[0] if difficulty
+                else (f"难度{_DIFFICULTY_ROMANS[played - 1]}" if played else "")
+            )
+            self._log("开新局", diff_log)
             self._campaign_click(*FIX["开始竞秘"], 6, action="开始竞秘", retry=True)
             return None
         if _btn(ls, "挑战"):  # character page

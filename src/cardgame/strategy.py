@@ -16,7 +16,7 @@ def names(st):
     return {k['name'] for k in st['knowers']}
 
 
-def two_play_finish(choices, st, need, preferred):
+def _two_play_finish_compiled(choices, st, need, preferred, cs):
     """Find a finish with cards already in hand. Ignore all future draws."""
     boosters = [k for k in st['knowers'] if k['name'] in ('双射之冠', '饱和集')]
     cache = {}
@@ -34,7 +34,8 @@ def two_play_finish(choices, st, need, preferred):
                 for k, gain in zip(active, bonus):
                     k['red'] = k.get('red', 0) + gain
                 final = dict(st, knowers=ks, plays=1, last_play=True)
-                scores = [(advise.evaluate(x['出牌'], final, discards=st['disc'])['分数'],
+                final_cs = advise.compile_state(final)
+                scores = [(advise._evaluate_compiled(x['出牌'], final_cs, discards=st['disc'])['分数'],
                            set(x['位置'])) for x in choices]
                 cache[bonus] = sorted(scores, key=lambda pair: -pair[0])
         return cache[bonus]
@@ -48,7 +49,11 @@ def two_play_finish(choices, st, need, preferred):
     return None
 
 
-def flush_plan(cards, st, need, best):
+def two_play_finish(choices, st, need, preferred):
+    return _two_play_finish_compiled(choices, st, need, preferred, advise.compile_state(st))
+
+
+def _flush_plan_compiled(cards, st, need, best, cs):
     """库拉蒂（月亮/羽毛双牌组）的同族听牌计划。
 
     已是同族/族中秘闻时只替换杂牌；否则保留四张同花并换掉其余牌。
@@ -88,7 +93,7 @@ def flush_plan(cards, st, need, best):
 
         def value(group):
             hand = sorted(group, key=lambda c: advise.RANKS.index(c[0]), reverse=True)
-            return advise.evaluate(hand, st, discards=st['disc'] - 1)['分数']
+            return advise._evaluate_compiled(hand, cs, discards=st['disc'] - 1)['分数']
 
         # Lower bound using the best single replacement from a batch. When
         # already holding a flush, never throw away any of its five cards.
@@ -115,15 +120,19 @@ def flush_plan(cards, st, need, best):
     return None
 
 
-def plan(cards, st, need):
+def flush_plan(cards, st, need, best):
+    return _flush_plan_compiled(cards, st, need, best, advise.compile_state(st))
+
+
+def _plan_compiled(cards, st, need, cs):
     disc = st['disc']
     plays = st['plays']
     owned = names(st)
-    choices = advise.solve(cards, st, discards=disc)
+    choices = advise._solve_compiled(cards, cs, discards=disc)
     best = choices[0]
     goal = need / max(plays, 1)
     if st.get('moon_feather') and st.get('prefer_flush', False):
-        move = flush_plan(cards, st, need, best)
+        move = _flush_plan_compiled(cards, st, need, best, cs)
         if move:
             return move
     if '双射之冠' in owned:
@@ -141,7 +150,7 @@ def plan(cards, st, need):
             return direct
         if disc == 2 and '穷途之冠' in owned and plays > 1 and score >= goal * .55:
             return direct
-        drop = draw(cards, st, need if plays == 1 else goal, score)
+        drop = _draw_compiled(cards, st, need if plays == 1 else goal, score, cs)
         if drop:
             return ('discard', drop, best)
     if plays > 1:
@@ -155,8 +164,12 @@ def plan(cards, st, need):
         best = max((b for b in choices if b['分数'] == score and b['牌型'] == best['牌型'] and b['计分牌'] == best['计分牌']), key=potential)
     if (st.get('enhanced') or st.get('offline_eval')) and plays == 2 and disc == 0:
         # Keep the normal tie-breaker if it already leaves a winning follow-up.
-        best = two_play_finish(choices, st, need, best) or best
+        best = _two_play_finish_compiled(choices, st, need, best, cs) or best
     return 'play', best['位置'], best
+
+
+def plan(cards, st, need):
+    return _plan_compiled(cards, st, need, advise.compile_state(st))
 
 
 def available(pool, st):
@@ -178,7 +191,7 @@ def unseen(cards, st):
     return remaining
 
 
-def draw(cards, st, goal, score):
+def _draw_compiled(cards, st, goal, score, cs):
     remaining = unseen(cards, st)
     if len(remaining) < 5:
         return []
@@ -210,9 +223,11 @@ def draw(cards, st, goal, score):
     samples = [rng.sample(remaining, 5) for _ in range(16)]
     # Scope the cache to a decision: the score depends on the exact state
     # and left-to-right order. No approximation of the scores below the cap.
+    disc_after = st['disc'] - 1
+
     @lru_cache(maxsize=32768)
     def value(combo):
-        return advise.evaluate(combo, st, discards=st['disc'] - 1)['分数']
+        return advise._evaluate_compiled(combo, cs, discards=disc_after)['分数']
 
     def capped(hand):
         maximum = 0
@@ -233,3 +248,7 @@ def draw(cards, st, goal, score):
             top = metric
             result = [i + 1 for i in drop]
     return result if st['plays'] == 1 or top[1] > score * 1.06 else []
+
+
+def draw(cards, st, goal, score):
+    return _draw_compiled(cards, st, goal, score, advise.compile_state(st))

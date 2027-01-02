@@ -235,6 +235,296 @@ class RecogPrimitiveTests(unittest.TestCase):
             self.assertIsNone(recog.load(str(path)))
 
 
+class RankTemplateCacheTests(unittest.TestCase):
+    def setUp(self):
+        recog._rank_template_views_cached.cache_clear()
+
+    def tearDown(self):
+        recog._rank_template_views_cached.cache_clear()
+
+    def test_cached_views_match_original_transforms_and_are_read_only(self):
+        template = recog.templates()["A"][0]
+        for scale in recog._RANK_SCALES:
+            with self.subTest(scale=scale):
+                if scale == 1.0:
+                    raw = template
+                else:
+                    raw = cv2.resize(
+                        template, None, fx=scale, fy=scale,
+                        interpolation=cv2.INTER_AREA,
+                    )
+                expected = (raw, raw.astype(np.float32), recog._rank_dog(raw))
+                with mock.patch.object(cv2, "resize", wraps=cv2.resize) as resize, \
+                        mock.patch.object(cv2, "GaussianBlur", wraps=cv2.GaussianBlur) as blur:
+                    before = recog._rank_template_views_cached.cache_info()
+                    views = recog._rank_template_views(template, scale)
+                    repeated = recog._rank_template_views(template.copy(), scale)
+                    for actual, target in zip(views, expected):
+                        np.testing.assert_array_equal(actual, target)
+                        self.assertFalse(actual.flags.writeable)
+                        with self.assertRaises(ValueError):
+                            actual[0, 0] = 0
+                    self.assertIs(views, repeated)
+                    self.assertEqual(resize.call_count, 0 if scale == 1.0 else 1)
+                    self.assertEqual(blur.call_count, 2)
+                info = recog._rank_template_views_cached.cache_info()
+                self.assertEqual(info.hits - before.hits, 1)
+                self.assertEqual(info.misses - before.misses, 1)
+                self.assertEqual(info.maxsize, recog._RANK_TEMPLATE_CACHE_SIZE)
+
+    def test_cache_key_covers_content_shape_dtype_scale_and_transform_parameters(self):
+        template = recog.templates()["A"][0]
+        recog._rank_template_views(template, 0.95)
+        recog._rank_template_views(template.copy(), 0.95)
+        changed = template.copy()
+        changed[0, 0] = 255 - changed[0, 0]
+        recog._rank_template_views(changed, 0.95)
+        recog._rank_template_views(template, 1.0)
+        recog._rank_template_views(template.astype(np.float32), 0.95)
+        recog._rank_template_views(template.reshape(20, 72), 0.95)
+        with mock.patch.object(recog, "_RANK_RESIZE_INTERPOLATION", cv2.INTER_LINEAR):
+            recog._rank_template_views(template, 0.95)
+        with mock.patch.object(recog, "_RANK_DOG_SIGMAS", (1.5, 4.0)):
+            recog._rank_template_views(template, 0.95)
+
+        info = recog._rank_template_views_cached.cache_info()
+        self.assertEqual(info.hits, 1)
+        self.assertEqual(info.misses, 7)
+        self.assertLessEqual(info.currsize, info.maxsize)
+
+        # In-place mutation of the same array object must miss instead of returning stale views.
+        mutable = template.copy()
+        before_inplace = recog._rank_template_views(mutable, 1.0)
+        mutable[0, 1] = 255 - mutable[0, 1]
+        after_inplace = recog._rank_template_views(mutable, 1.0)
+        self.assertIsNot(before_inplace, after_inplace)
+        self.assertEqual(int(after_inplace[0][0, 1]), int(mutable[0, 1]))
+
+    def test_cache_capacity_is_bounded_and_clear_invalidates_both_caches(self):
+        template = recog.templates()["A"][0]
+        first = template.copy()
+        first[0, 0] = 0
+        recog._rank_template_views(first, 1.0)
+        for value in range(1, recog._RANK_TEMPLATE_CACHE_SIZE + 1):
+            changed = template.copy()
+            changed[0, 0] = value % 256
+            recog._rank_template_views(changed, 1.0)
+        info = recog._rank_template_views_cached.cache_info()
+        self.assertEqual(info.maxsize, recog._RANK_TEMPLATE_CACHE_SIZE)
+        self.assertEqual(info.currsize, recog._RANK_TEMPLATE_CACHE_SIZE)
+
+        # The oldest entry was evicted by LRU, so requesting it again misses.
+        misses_before = info.misses
+        recog._rank_template_views(first, 1.0)
+        self.assertEqual(recog._rank_template_views_cached.cache_info().misses, misses_before + 1)
+
+        # Synchronized invalidation clears both loaded templates and derived views.
+        recog.clear_template_cache()
+        self.assertEqual(recog._templates_at.cache_info().currsize, 0)
+        self.assertEqual(recog._rank_template_views_cached.cache_info().currsize, 0)
+
+    def test_fallback_recognition_equivalence_and_cache_reuse(self):
+        tpls = recog.templates()
+        # 1) Low-confidence binary glyph exercises _rank_robust_score (multi-scale + DoG).
+        base = tpls["8"][0]
+        eroded = cv2.erode(base, np.ones((2, 2), np.uint8), iterations=2)
+        g_pad = cv2.copyMakeBorder(eroded, 4, 4, 4, 4, cv2.BORDER_CONSTANT)
+        initial_max = max(
+            float(cv2.matchTemplate(g_pad, t, cv2.TM_CCOEFF_NORMED).max())
+            for lst in tpls.values() for t in lst
+        )
+        self.assertLess(initial_max, recog._RANK_RETRY_BELOW)
+
+        recog._rank_template_views_cached.cache_clear()
+        with mock.patch.object(cv2, "matchTemplate", wraps=cv2.matchTemplate) as cold_mt, \
+                mock.patch.object(cv2, "resize", wraps=cv2.resize) as cold_resize, \
+                mock.patch.object(cv2, "GaussianBlur", wraps=cv2.GaussianBlur) as cold_blur:
+            cold_rank = recog.rank(eroded, tpls)
+        cold_counts = (cold_mt.call_count, cold_resize.call_count, cold_blur.call_count)
+
+        hits_before = recog._rank_template_views_cached.cache_info().hits
+        with mock.patch.object(cv2, "matchTemplate", wraps=cv2.matchTemplate) as warm_mt, \
+                mock.patch.object(cv2, "resize", wraps=cv2.resize) as warm_resize, \
+                mock.patch.object(cv2, "GaussianBlur", wraps=cv2.GaussianBlur) as warm_blur:
+            warm_rank = recog.rank(eroded, tpls)
+        self.assertEqual(warm_rank, cold_rank)
+        self.assertEqual(warm_mt.call_count, cold_counts[0])
+        self.assertGreater(cold_counts[1], 0)
+        self.assertEqual(warm_resize.call_count, 0)
+        self.assertLess(warm_blur.call_count, cold_counts[2])
+        self.assertGreater(recog._rank_template_views_cached.cache_info().hits, hits_before)
+
+        # 2) Low-contrast frame exercises _rank_gray_scores through read_hand().
+        frame = make_frame([(500, 800, "Q", "R")])
+        crop = frame[806:846, 506:542].copy()
+        lit = crop[..., 0] > 127
+        crop[lit] = (205, 205, 205)
+        crop[~lit] = (132, 132, 132)
+        frame[806:846, 506:542] = crop
+
+        recog.clear_template_cache()
+        recog.LAST_N[0] = None
+        with mock.patch.object(cv2, "matchTemplate", wraps=cv2.matchTemplate) as cold_mt, \
+                mock.patch.object(cv2, "resize", wraps=cv2.resize) as cold_resize:
+            cold_hand = recog.read_hand(frame)
+        cold_hand_mt = cold_mt.call_count
+        self.assertGreater(cold_resize.call_count, 0)
+
+        recog.LAST_N[0] = None
+        with mock.patch.object(cv2, "matchTemplate", wraps=cv2.matchTemplate) as warm_mt, \
+                mock.patch.object(cv2, "resize", wraps=cv2.resize) as warm_resize:
+            warm_hand = recog.read_hand(frame)
+        self.assertEqual(warm_hand, cold_hand)
+        self.assertEqual([c["card"] for c in warm_hand], ["QR"])
+        self.assertEqual(warm_mt.call_count, cold_hand_mt)
+        self.assertEqual(warm_resize.call_count, 0)
+
+    def test_flat_and_raised_hand_results_keep_all_fields_and_order(self):
+        ranks = "KQJT986543"
+        for raised in ((), (5,), (1, 2, 5, 7, 9)):
+            with self.subTest(raised=raised):
+                recog.LAST_N[0] = None
+                hand = recog.read_hand(make_tray_frame(10, raised=raised))
+                expected = [
+                    {
+                        "card": rank + "R",
+                        "rank_conf": 1.0,
+                        "suit_conf": 1.0,
+                        "x": 573 + 88 * i,
+                        "y": 899 - (60 if i in raised else 0),
+                        "selected": i in raised,
+                    }
+                    for i, rank in enumerate(ranks)
+                ]
+                self.assertEqual(hand, expected)
+
+    def test_flat_hand_skips_full_frame_grayscale_conversion(self):
+        frame = make_tray_frame(10)
+        original = cv2.cvtColor
+        gray_shapes = []
+
+        def record_color_conversion(image, code, *args, **kwargs):
+            if code == cv2.COLOR_BGR2GRAY:
+                gray_shapes.append(image.shape)
+            return original(image, code, *args, **kwargs)
+
+        recog.LAST_N[0] = None
+        with mock.patch.object(cv2, "cvtColor", side_effect=record_color_conversion):
+            hand = recog.read_hand(frame)
+
+        self.assertEqual(len(hand), 10)
+        self.assertTrue(gray_shapes)
+        self.assertNotIn(frame.shape, gray_shapes)
+        self.assertTrue(all(shape == recog.GLYPH + (3,) for shape in gray_shapes))
+
+    def test_raised_rank_matches_exhaustive_117_position_reference(self):
+        tpls = recog.templates()
+        frames_and_positions = (
+            (make_raised_tray_frame(), 518 + 5 * 110, 809),
+            (make_tray_frame(10, raised=(5,)), 518 + 5 * 88, 809),
+            (np.zeros((1080, 1920, 3), np.uint8), 900, 809),
+        )
+
+        for frame, left, base in frames_and_positions:
+            with self.subTest(left=left, base=base, frame_sum=int(frame.sum())):
+                best = {}
+                for dx in range(-8, 1):
+                    for top in range(base - 8, base + 5):
+                        glyph = recog.glyph(frame, left + dx, top)
+                        if glyph.shape != recog.GLYPH:
+                            continue
+                        rank, score = recog.rank(
+                            glyph, tpls, recog._glyph_gray(frame, left + dx, top)
+                        )
+                        if score > best.get(rank, 0.0):
+                            best[rank] = score
+                ordered = sorted(best.items(), key=lambda item: -item[1])
+                expected = ("?", 0.0)
+                if ordered:
+                    rank, score = ordered[0]
+                    second = ordered[1][1] if len(ordered) > 1 else 0.0
+                    if score >= recog._RAISED_RANK_ACCEPT and score - second >= recog._RAISED_RANK_MARGIN:
+                        expected = (rank, score)
+
+                gray_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                actual = recog._rank_raised(frame, left, base, tpls, gray_frame)
+                self.assertEqual(actual, expected)
+
+    def test_raised_binary_batch_scores_match_individual_tile_matches(self):
+        tpls = recog.templates()
+        rng = np.random.RandomState(20270102)
+        tiles = [
+            rng.randint(0, 256, size=(48, 44), dtype=np.uint8)
+            for _ in range(recog._RAISED_BATCH_SIZE + 3)
+        ]
+        ranks, rows = recog._rank_raised_binary_scores(tiles, tpls)
+
+        self.assertEqual(ranks, tuple(tpls))
+        self.assertEqual(rows.shape, (len(tiles), len(ranks)))
+        for tile_index, tile in enumerate(tiles):
+            scores = {
+                rank: max(
+                    float(cv2.matchTemplate(tile, template, cv2.TM_CCOEFF_NORMED).max())
+                    for template in templates
+                )
+                for rank, templates in tpls.items()
+            }
+            for rank_index, rank in enumerate(ranks):
+                self.assertLessEqual(abs(rows[tile_index, rank_index] - scores[rank]), 1e-6)
+
+    def test_raised_batch_uses_exact_rank_near_decision_boundaries(self):
+        cases = (
+            np.array([0.80005, 0.70]),
+            np.array([0.91, 0.90995]),
+            np.array([0.91, 0.76]),
+            np.array([0.80505, 0.60]),
+            np.array([0.91, 0.40]),
+        )
+        expected = (True, True, True, True, False)
+        actual = tuple(recog._rank_raised_needs_exact(scores) for scores in cases)
+        self.assertEqual(actual, expected)
+
+
+class RankScoreOptimizationTests(unittest.TestCase):
+    def test_match_max_matches_nan_to_num_for_nonfinite_results(self):
+        finite = np.array([[-0.6, -0.2], [-0.4, -0.8]], np.float32)
+        self.assertEqual(recog._match_max(finite), float(cv2.minMaxLoc(finite)[1]))
+        cases = (
+            np.array([[np.nan, -0.2], [-0.4, -0.8]], np.float32),
+            np.array([[np.inf, -0.2], [-np.inf, -0.8]], np.float32),
+            np.full((3, 4), np.nan, np.float32),
+        )
+        for response in cases:
+            expected = float(np.nan_to_num(
+                response, nan=0.0, posinf=0.0, neginf=0.0
+            ).max())
+            self.assertEqual(recog._match_max(response), expected)
+
+    def test_layout_quality_comparison_stops_after_a_proven_winner(self):
+        left = tuple((index, 0) for index in range(10))
+        right = tuple((index + 10, 0) for index in range(9))
+        calls = []
+
+        def score_at(x, y):
+            calls.append((x, y))
+            return "K", 0.0 if x == 10 else 0.99
+
+        self.assertTrue(recog._layout_quality_better(left, right, score_at))
+        self.assertEqual(len(calls), 11)
+
+    def test_layout_quality_comparison_preserves_ties(self):
+        left = tuple((index, 0) for index in range(10))
+        right = tuple((index + 10, 0) for index in range(9))
+        calls = []
+
+        def score_at(x, y):
+            calls.append((x, y))
+            return "K", 0.5
+
+        self.assertFalse(recog._layout_quality_better(left, right, score_at))
+        self.assertEqual(len(calls), len(left) + len(right))
+
+
 class RecogDetectionTests(unittest.TestCase):
     def setUp(self):
         recog.LAST_N[0] = None
@@ -556,6 +846,64 @@ class RecogImportHygieneTests(unittest.TestCase):
         self.assertEqual(data["forbidden_loaded"], [])
         self.assertTrue(data["tpl_exists"])
         self.assertEqual(Path(data["tpl"]).resolve(), EXPECTED_TPL)
+
+
+class RecogLiveScreenshotTests(unittest.TestCase):
+    """Offline regression on redacted 1920x1080 Simplified Chinese live frames.
+
+    Sample limitations:
+    - Captured from a single Windows 1920x1080 Simplified Chinese client; bottom-left
+      UID/ping watermark (x=0..420, y=1025..1080) and bottom-right corner
+      (x=1560..1920, y=1030..1080) are redacted to solid black.
+    - Covers one 8-card in-battle hand frame (5 raised selected cards + 3 dimmed
+      unselected low-confidence cards that trigger conservative hand_unsure handling)
+      and one stage-select non-hand frame; does not replace multi-resolution or
+      full end-to-end live-client calibration.
+    """
+
+    HAND_FIXTURE = ROOT / "tests" / "images" / "cardgame_hand_live_16x9.png"
+    STAGE_FIXTURE = ROOT / "tests" / "images" / "cardgame_stage_select_live_16x9.png"
+
+    def setUp(self):
+        recog.LAST_N[0] = None
+
+    def test_live_hand_screenshot_cold_and_warm_cache_match(self):
+        self.assertTrue(self.HAND_FIXTURE.is_file(), f"Missing fixture: {self.HAND_FIXTURE}")
+        frame = recog.load(str(self.HAND_FIXTURE))
+        self.assertEqual(frame.shape, (1080, 1920, 3))
+        # Verify redaction zones stay solid black
+        self.assertEqual(int(frame[1025:1080, 0:420].max()), 0)
+        self.assertEqual(int(frame[1030:1080, 1560:1920].max()), 0)
+
+        recog.clear_template_cache()
+        cold = recog.read_hand(frame)
+        warm = recog.read_hand(frame)
+
+        self.assertEqual(cold, warm)
+        self.assertEqual(len(cold), 8)
+        self.assertEqual(
+            [c["card"] for c in cold],
+            ["TF", "9M", "8R", "7R", "9F", "6S", "4M", "2R"],
+        )
+        self.assertEqual(
+            [c["selected"] for c in cold],
+            [True, True, True, True, False, True, False, False],
+        )
+        xs = [c["x"] for c in cold]
+        self.assertEqual(xs, sorted(xs))
+        for card in cold:
+            if card["selected"]:
+                self.assertGreaterEqual(card["rank_conf"], 0.80)
+            else:
+                self.assertLess(card["rank_conf"], 0.60)
+
+    def test_live_stage_select_screenshot_reads_no_hand(self):
+        self.assertTrue(self.STAGE_FIXTURE.is_file(), f"Missing fixture: {self.STAGE_FIXTURE}")
+        frame = recog.load(str(self.STAGE_FIXTURE))
+        self.assertEqual(frame.shape, (1080, 1920, 3))
+        self.assertEqual(int(frame[1025:1080, 0:420].max()), 0)
+        self.assertEqual(int(frame[1030:1080, 1560:1920].max()), 0)
+        self.assertEqual(recog.read_hand(frame), [])
 
 
 if __name__ == "__main__":

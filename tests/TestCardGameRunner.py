@@ -759,15 +759,15 @@ class CharacterSwitchTests(RunnerTestBase):
         r = self.new_runner(mode="campaign")
         self.assertEqual(r._switch_character(), "switched")
         self.assertEqual(self.s.clicks, [(1844.0, 530.0, 1.65)])
-        self.assertEqual(self.s.sleeps, [1.5])
+        self.assertEqual(self.s.sleeps, [1.5, 1.5])
         self.assertEqual(self.s.unexpected, [])
 
     def test_switch_skips_multiple_done_characters_and_stops_at_locked(self):
         locked = page([L("未解锁", 900, 700), L("解锁条件", 900, 800)])
-        third = page([L("挑战", 1600, 900), L("已通 3／3", 500, 250),
+        third = page([L("挑战", 1600, 900), L("劳伦", 400, 200), L("已通 3／3", 500, 250),
                       L("未解锁", 900, 700)])  # locked check has priority over 挑战
-        second = page([L("挑战", 1600, 900), L("已通关3/3", 500, 250)])
-        first = page([L("挑战", 1600, 900), L("已通关3/3", 500, 250)])
+        second = page([L("挑战", 1600, 900), L("阿芙", 400, 200), L("已通关3/3", 500, 250)])
+        first = page([L("挑战", 1600, 900), L("红蔷薇", 400, 200), L("已通关3/3", 500, 250)])
         first["on_click"] = click_transition(second, expected=(1844.0, 530.0))
         second["on_click"] = click_transition(third, expected=(1844.0, 530.0))
         third["on_click"] = click_transition(locked)
@@ -804,19 +804,55 @@ class CharacterSwitchTests(RunnerTestBase):
         r = self.new_runner(mode="campaign")
         self.assertEqual(r._switch_character(), "switched")
         self.assertEqual(self.s.clicks, [(1844.0, 530.0, 1.65)])
-        self.assertEqual(self.s.sleeps, [1.5])
+        self.assertEqual(self.s.sleeps, [1.5, 1.5])
 
     def test_switch_exhaustion_saves_best_effort_debug_and_raises(self):
-        done = page([L("挑战", 1600, 900), L("已通关 3/3", 500, 250)])
-        self.s.set_page(done)
+        third = page([L("挑战", 1600, 900), L("劳伦", 400, 200), L("已通关 3/3", 500, 250)])
+        second = page([L("挑战", 1600, 900), L("阿芙", 400, 200), L("已通关 3/3", 500, 250)])
+        first = page([L("挑战", 1600, 900), L("红蔷薇", 400, 200), L("已通关 3/3", 500, 250)])
+        first["on_click"] = click_transition(second, expected=(1844.0, 530.0))
+        second["on_click"] = click_transition(third, expected=(1844.0, 530.0))
+        self.s.set_page(first)
         r = self.new_runner(mode="campaign", max_character_hops=2)
         with self.assertRaisesRegex(CardGameExit, "切换下一个角色失败"):
             r._switch_character()
         self.assertEqual(self.s.clicks, [(1844.0, 530.0, 1.65), (1844.0, 530.0, 1.65)])
         self.assertEqual(self.s.saves, [("char_done", (1080, 1920, 3))])
 
+    def test_switch_returns_all_cleared_when_carousel_wraps_around(self):
+        second = page([L("挑战", 1600, 900), L("阿芙", 400, 200), L("已通关 3/3", 500, 250)])
+        first = page([L("挑战", 1600, 900), L("红蔷薇", 400, 200), L("已通关 8/8", 500, 250)])
+        first["on_click"] = click_transition(second, expected=(1844.0, 530.0))
+        second["on_click"] = click_transition(first, expected=(1844.0, 530.0))
+        self.s.set_page(first)
+        r = self.new_runner(mode="campaign", max_character_hops=8)
+        self.assertEqual(r._switch_character(), "all_cleared")
+        self.assertEqual(self.s.clicks, [(1844.0, 530.0, 1.65), (1844.0, 530.0, 1.65)])
+
+    def test_switch_does_not_accept_a_stale_completed_page_or_click_again(self):
+        self.s.set_page([L("挑战", 1600, 900), L("红蔷薇", 400, 200), L("已通关 3/3", 500, 250)])
+        r = self.new_runner(mode="campaign")
+        with self.assertRaisesRegex(CardGameExit, "切换下一个角色点击未生效"):
+            r._switch_character()
+        self.assertEqual(self.s.clicks, [(1844.0, 530.0, 1.65)])
+
+    def test_switch_rejects_changed_ocr_when_the_character_name_is_unchanged(self):
+        still_same = page([
+            L("挑战", 1600, 900), L("红蔷薇", 400, 200),
+            L("已通关 3/3", 500, 250), L("载入中", 960, 540),
+        ])
+        before = page([L("挑战", 1600, 900), L("红蔷薇", 400, 200), L("已通关 3/3", 500, 250)])
+        before["on_click"] = click_transition(still_same, expected=(1844.0, 530.0))
+        self.s.set_page(before)
+        r = self.new_runner(mode="campaign")
+        with self.assertRaisesRegex(CardGameExit, "切换下一个角色点击未生效"):
+            r._switch_character()
+        self.assertEqual(self.s.clicks, [(1844.0, 530.0, 1.65)])
+
     def test_switch_ignores_debug_save_failure(self):
-        done = page([L("挑战", 1600, 900), L("已通关 3/3", 500, 250)])
+        next_page = page([L("挑战", 1600, 900), L("阿芙", 400, 200), L("已通关 3/3", 500, 250)])
+        done = page([L("挑战", 1600, 900), L("红蔷薇", 400, 200), L("已通关 3/3", 500, 250)])
+        done["on_click"] = click_transition(next_page, expected=(1844.0, 530.0))
         self.s.set_page(done)
 
         def bad_save(frame, tag):
@@ -826,6 +862,14 @@ class CharacterSwitchTests(RunnerTestBase):
         r = self.new_runner(mode="campaign", max_character_hops=1)
         with self.assertRaisesRegex(CardGameExit, "切换下一个角色失败"):
             r._switch_character()
+
+    def test_target_character_search_stops_on_a_stale_page(self):
+        lines = [L("挑战", 1600, 900), L("阿芙", 400, 200), L("已通关 3/3", 500, 250)]
+        self.s.set_page(lines)
+        r = self.new_runner(mode="campaign", character="劳伦")
+        with self.assertRaisesRegex(CardGameExit, "查找指定角色"):
+            r._select_target_character(lines, "挑战|阿芙|已通关3/3")
+        self.assertEqual(self.s.clicks, [(1844.0, 530.0, 1.65)])
 
     def test_character_page_saves_no_face_then_start_click_creates_new_run(self):
         settlement = page([
@@ -2379,6 +2423,254 @@ class ResetSelectionTests(RunnerTestBase):
 
         self.assertEqual(self.s.clicks, [(350.0, 810.0, 0.2)])
         self.assertIn("selecting", r.st)
+
+    def test_selecting_without_reset_button_deselects_raised_cards_individually(self):
+        r = self._selecting_runner()
+        lines = [L("回合 1/14", 960, 80)]
+        self.s.set_page(lines)
+        raised = hand_cards(5, selected=(1, 3))
+        flat = hand_cards(5)
+
+        with mock.patch.object(runner.recog, "read_hand", side_effect=[raised, flat]):
+            self.assertIsNone(r._pilot_hand(lines, {"round": "1/14"}))
+
+        self.assertEqual(len(self.s.clicks), 2)
+        self.assertNotIn("selecting", r.st)
+
+    def test_uncertain_hand_with_raised_cards_deselects_before_counting_unsure(self):
+        r = self.new_runner(mode="pilot")
+        lines = [L("回合 1/14", 960, 80)]
+        self.s.set_page(lines)
+        raised_dimmed = hand_cards(5, selected=(1, 2, 3))
+        raised_dimmed[3]["rank_conf"] = 0.40
+        raised_dimmed[4]["rank_conf"] = 0.36
+        flat = hand_cards(5)
+
+        with mock.patch.object(
+            runner.recog,
+            "read_hand",
+            side_effect=[raised_dimmed, raised_dimmed, raised_dimmed, flat],
+        ):
+            self.assertIsNone(r._pilot_hand(lines, {"round": "1/14"}))
+
+        self.assertEqual(r.st.get("unsure", 0), 0)
+        self.assertEqual(len(self.s.clicks), 3)
+
+
+class ThreeStageDifficultyProgressionTests(RunnerTestBase):
+    def test_post_skip_continue_game_finishes_win_before_resuming(self):
+        r = self.new_runner(
+            mode="campaign",
+            difficulty="II",
+            progression_mode="Single",
+            runs=1,
+        )
+        r._cleared_progress = (1, 3)
+        state = {
+            "losses": 0,
+            "errors": 0,
+            "last": "win",
+            "tried": True,
+            "runs_done": 0,
+            "played_difficulty": 2,
+            "awaiting_post_skip": True,
+        }
+        self.s.set_page(page([L("继续游戏", *FIX["继续游戏"])]))
+
+        with mock.patch.object(r, "_campaign_click") as click:
+            self.assertEqual(r._campaign_body(state), "runs_done")
+
+        self.assertEqual(r._cleared_progress, (2, 3))
+        self.assertEqual(state["runs_done"], 1)
+        self.assertNotIn("played_difficulty", state)
+        self.assertNotIn("awaiting_post_skip", state)
+        click.assert_not_called()
+
+    def test_post_skip_continue_game_resumes_when_more_single_runs_remain(self):
+        r = self.new_runner(
+            mode="campaign",
+            difficulty="II",
+            progression_mode="Single",
+            runs=2,
+        )
+        r._cleared_progress = (1, 3)
+        state = {
+            "losses": 0,
+            "errors": 0,
+            "last": "win",
+            "tried": True,
+            "runs_done": 0,
+            "played_difficulty": 2,
+            "awaiting_post_skip": True,
+        }
+        self.s.set_page(page([L("继续游戏", *FIX["继续游戏"])]))
+
+        with mock.patch.object(r, "_campaign_click") as click:
+            self.assertIsNone(r._campaign_body(state))
+
+        self.assertEqual(r._cleared_progress, (2, 3))
+        self.assertEqual(state["runs_done"], 1)
+        self.assertNotIn("played_difficulty", state)
+        self.assertNotIn("awaiting_post_skip", state)
+        self.assertIsNone(state["last"])
+        click.assert_called_once_with(*FIX["继续游戏"], 5, action="继续游戏", retry=True)
+
+    def test_three_stage_character_progresses_0_to_3_without_revisiting_role_page(self):
+        # 角色页 0/3 -> 选关第1关 -> 结算跳过/退出直接回选关页 -> 自动选第2关
+        # -> 结算跳过直接回选关页 -> 自动选第3关 -> 结算 -> 3/3。
+        left_list = [
+            L("门外人大厅", 190, 200),
+            L("公共休息室", 190, 320),
+            L("静默廊道", 190, 440),
+        ]
+        role_page = page([L("红藤秘弈", 145, 49), L("已通关 0/3", 500, 250), L("挑战", *FIX["挑战"])])
+
+        def level_page(detail_lines, *, next_page=None, expect_click=None):
+            p = page(left_list + list(detail_lines) + [L("开始竞秘", *FIX["开始竞秘"])])
+            if next_page is not None:
+                p["on_click"] = click_transition(next_page, expected=expect_click)
+            return p
+
+        summary_win = page([L("竞秘成功", 960, 220), L("点击空白处继续", *FIX["继续"])])
+        reward_page = page([L("领取奖励", 840, 760), L("跳过", *FIX["跳过"])])
+        exit_page = page([L("重新挑战", 700, 900), L("退出", 900, 900)])
+        role_done = page([L("红藤秘弈", 145, 49), L("已通关 3/3", 500, 250), L("挑战", *FIX["挑战"])])
+
+        r = self.new_runner(
+            mode="campaign",
+            difficulty="Auto Max",
+            progression_mode="Climb Difficulties",
+            rewards=False,
+        )
+        state = {"losses": 0, "errors": 0, "last": None, "tried": False, "runs_done": 0}
+
+        # 0/3 角色页
+        self.s.set_page(role_page)
+        with mock.patch.object(r, "_campaign_click") as click:
+            self.assertIsNone(r._campaign_body(state))
+            click.assert_called_once_with(*FIX["挑战"], 5, action="挑战", retry=True)
+        self.assertEqual(r._cleared_progress, (0, 3))
+
+        # 第 1 关选关页 -> 开局
+        select_l1 = level_page([L("难度Ⅰ", 1492, 157), L("门外人大厅", 1620, 157)])
+        self.s.set_page(select_l1)
+        with mock.patch.object(r, "_campaign_click") as click:
+            self.assertIsNone(r._campaign_body(state))
+            click.assert_called_once_with(*FIX["开始竞秘"], 6, action="开始竞秘", retry=True)
+        self.assertEqual(state["played_difficulty"], 1)
+
+        # 打赢第 1 关：经过 retry/exit，但之后直接回到选关页（不经过角色页）
+        self.s.set_page(summary_win)
+        with mock.patch.object(r, "_campaign_click"):
+            self.assertIsNone(r._campaign_body(state))
+        self.assertEqual(state["last"], "win")
+
+        self.s.set_page(reward_page)
+        with mock.patch.object(r, "_campaign_click"):
+            self.assertIsNone(r._campaign_body(state))
+        self.s.set_page(exit_page)
+        with mock.patch.object(r, "_campaign_click") as click:
+            self.assertIsNone(r._campaign_body(state))
+            self.assertEqual(click.call_args.kwargs.get("action"), "退出")
+        self.assertEqual(r._cleared_progress, (1, 3))
+        self.assertNotIn("played_difficulty", state)
+
+        # 直接回到第 1 关选关页，应使用动态坐标点击第 2 关并确认，再点开始竞秘
+        select_l2_after = level_page([L("难度11", 1492, 157), L("公共休息室", 1620, 157)])
+        select_l1_again = level_page(
+            [L("难度I", 1492, 157), L("门外人大厅", 1620, 157)],
+            next_page=select_l2_after,
+            expect_click=(190.0, 320.0),
+        )
+        self.s.set_page(select_l1_again)
+        with mock.patch.object(r, "_campaign_click") as click:
+            self.assertIsNone(r._campaign_body(state))
+            click.assert_called_once_with(*FIX["开始竞秘"], 6, action="开始竞秘", retry=True)
+        self.assertEqual(self.s.clicks, [(190.0, 320.0, 0.2)])
+        self.assertEqual(self.s.unexpected, [])
+        self.assertEqual(state["played_difficulty"], 2)
+
+        # 打赢第 2 关：跳过领奖后直接回选关页（无 retry/exit）
+        r._next_lines = None
+        self.s.set_page(summary_win)
+        with mock.patch.object(r, "_campaign_click"):
+            self.assertIsNone(r._campaign_body(state))
+        self.assertEqual(state["last"], "win")
+
+        self.s.set_page(reward_page)
+        with mock.patch.object(r, "_campaign_click"):
+            self.assertIsNone(r._campaign_body(state))
+        self.assertTrue(state["awaiting_post_skip"])
+
+        select_l3_after = level_page([L("难度", 1460, 157), L("III", 1525, 157), L("静默廊道", 1620, 157)])
+        select_l2_again = level_page(
+            [L("难度ll", 1492, 157), L("公共休息室", 1620, 157)],
+            next_page=select_l3_after,
+            expect_click=(190.0, 440.0),
+        )
+        self.s.clicks.clear()
+        self.s.set_page(select_l2_again)
+        with mock.patch.object(r, "_campaign_click") as click:
+            self.assertIsNone(r._campaign_body(state))
+            click.assert_called_once_with(*FIX["开始竞秘"], 6, action="开始竞秘", retry=True)
+        self.assertEqual(r._cleared_progress, (2, 3))
+        self.assertEqual(self.s.clicks, [(190.0, 440.0, 0.2)])
+        self.assertEqual(self.s.unexpected, [])
+        self.assertEqual(state["played_difficulty"], 3)
+
+        # 打赢第 3 关：推进至 3/3 并回到角色页触发完成停止
+        r._next_lines = None
+        self.s.set_page(summary_win)
+        with mock.patch.object(r, "_campaign_click"):
+            self.assertIsNone(r._campaign_body(state))
+        self.assertEqual(state["last"], "win")
+
+        self.s.set_page(reward_page)
+        with mock.patch.object(r, "_campaign_click"):
+            self.assertIsNone(r._campaign_body(state))
+        self.s.set_page(exit_page)
+        with mock.patch.object(r, "_campaign_click"):
+            self.assertIsNone(r._campaign_body(state))
+        self.assertEqual(r._cleared_progress, (3, 3))
+
+        self.s.set_page(role_done)
+        with mock.patch.object(r, "_campaign_click") as click:
+            self.assertEqual(r._campaign_body(state), "character_cleared")
+            click.assert_not_called()
+
+    def test_left_list_with_multiple_stage_names_does_not_misread_selected_level(self):
+        left_list = [
+            L("门外人大厅", 180, 185),
+            L("公共休息室", 180, 295),
+            L("静默廊道", 180, 405),
+        ]
+        # 没有右侧详情线索时，严禁盲目返回左侧第 1 个名称“门外人大厅”
+        self.assertIsNone(runner._selected_difficulty(runner._text(left_list), left_list))
+        self.assertIsNone(runner._selected_difficulty("门外人大厅|公共休息室|静默廊道"))
+
+        # 右侧详情区有唯一关卡名时，能准确识别第 2 关
+        detail_lines = left_list + [L("公共休息室", 1600, 157), L("开始竞秘", *FIX["开始竞秘"])]
+        self.assertEqual(runner._selected_difficulty(runner._text(detail_lines), detail_lines), 2)
+
+        # 右侧详情区同时包含第 2 关难度标签，且左侧第 3 关标有“未解锁”，仍能确认第 2 关
+        r = self.new_runner(difficulty="Auto Max")
+        r._cleared_progress = (1, 3)
+        start_lines = left_list + [
+            L("未解锁", 180, 440),
+            L("难度I", 1492, 157),
+            L("开始竞秘", *FIX["开始竞秘"]),
+        ]
+        target_page = page(left_list + [
+            L("未解锁", 180, 440),
+            L("难度Ⅱ", 1492, 157),
+            L("公共休息室", 1620, 157),
+            L("开始竞秘", *FIX["开始竞秘"]),
+        ])
+        start = page(start_lines, on_click=click_transition(target_page, expected=(180.0, 295.0)))
+        self.s.set_page(start)
+        fresh = r._select_difficulty(start_lines, runner._text(start_lines))
+        self.assertEqual(self.s.clicks, [(180.0, 295.0, 0.2)])
+        self.assertEqual(runner._selected_difficulty(runner._text(fresh), fresh), 2)
 
 
 if __name__ == "__main__":

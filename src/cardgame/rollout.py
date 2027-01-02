@@ -14,7 +14,7 @@ from . import advise, strategy
 
 
 def order(card):
-    return -advise.RANKS.index(card[0]), card[1]
+    return -advise._RANK_IDX[card[0]], card[1]
 
 
 def unseen(cards, st):
@@ -38,32 +38,42 @@ def groups(hand, alliance):
     return ranks, suits
 
 
-def proposals(hand, owned):
-    """Cheap follow-up policy. Score representative hands with the real evaluator."""
-    ranks, suits = groups(hand, '同盟' in owned)
-    yield hand[:1]
-    yield hand[:5]
+@lru_cache(maxsize=8192)
+def _proposals_cached(hand, alliance, jump):
+    owned = ('同盟',) if alliance else ()
+    if jump:
+        owned += ('跳跃',)
+    ranks, suits = groups(hand, alliance)
+    out = [hand[:1], hand[:5]]
     pairs = []
     for group in ranks.values():
         if len(group) >= 2:
             pairs.append(group)
-            yield tuple(group[:2])
+            out.append(tuple(group[:2]))
             if len(group) > 2:
-                yield tuple(group)
+                out.append(tuple(group))
     for a, b in combinations(pairs, 2):
-        yield tuple(a[:2] + b[:2])
+        out.append(tuple(a[:2] + b[:2]))
         if len(a) >= 3:
-            yield tuple(a[:3] + b[:2])
+            out.append(tuple(a[:3] + b[:2]))
         if len(b) >= 3:
-            yield tuple(a[:2] + b[:3])
+            out.append(tuple(a[:2] + b[:3]))
     for group in suits.values():
         if len(group) >= 5:
-            yield tuple(group[:5])
+            out.append(tuple(group[:5]))
     high = [v[0] for v in ranks.values()]
+    rank_idx = advise._RANK_IDX
+    max_span = 8 if jump else 4
     for start in range(len(high) - 4):
         run = high[start:start + 5]
-        if advise.RANKS.index(run[0][0]) - advise.RANKS.index(run[-1][0]) <= (8 if '跳跃' in owned else 4):
-            yield tuple(run)
+        if rank_idx[run[0][0]] - rank_idx[run[-1][0]] <= max_span:
+            out.append(tuple(run))
+    return tuple(out)
+
+
+def proposals(hand, owned):
+    """Cheap follow-up policy. Score representative hands with the real evaluator."""
+    yield from _proposals_cached(tuple(hand), '同盟' in owned, '跳跃' in owned)
 
 
 def gain(result):
@@ -152,17 +162,11 @@ def search(cards, st, need, base, actions, stats):
     if len(pool) < 5 * (st['plays'] + st['disc'] - 1):
         return base
 
-    @lru_cache(None)
-    def state(last, pairs, fives):
-        ks = [dict(k) for k in st['knowers']]
-        for k in ks:
-            if k['name'] in ('双射之冠', '饱和集'):
-                k['red'] = k.get('red', 0) + (8 * pairs if k['name'] == '双射之冠' else 4 * fives)
-        return dict(st, knowers=ks, last_play=last)
+    cs = advise.compile_state(st)
 
     @lru_cache(16384)
     def score(combo, last, disc, pairs, fives):
-        b = advise.evaluate(combo, state(last, pairs, fives), discards=disc)
+        b = advise._evaluate_compiled(combo, cs, discards=disc, last_play=last, pairs=pairs, fives=fives)
         return b['分数'], tuple(b['计分牌']), gain(b)
 
     def rollout(action, deck):
@@ -185,9 +189,13 @@ def search(cards, st, need, base, actions, stats):
             end = offset + len(picked)
             hand = tuple(sorted(without(hand, picked) + list(deck[offset:end]), key=order))
             offset = end
-            (points, used, boost), combo = max(
-                ((score(x, plays == 1, disc, pairs, fives), x) for x in proposals(hand, owned)),
-                key=lambda item: item[0][0])
+            best_key = None
+            combo = None
+            for candidate in proposals(hand, owned):
+                key = score(candidate, plays == 1, disc, pairs, fives)
+                if best_key is None or key[0] > best_key[0]:
+                    best_key, combo = key, candidate
+            points, used, boost = best_key
             if points >= left:
                 return 1
             if disc and (plays == 1 or points * plays < left * .85):

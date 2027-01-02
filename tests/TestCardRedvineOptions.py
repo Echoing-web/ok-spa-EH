@@ -298,6 +298,128 @@ class RunnerOptionTests(unittest.TestCase):
         with self.assertRaisesRegex(CardGameExit, "未解锁"):
             rr._select_difficulty(start["lines"], "难度：I")
 
+    def test_difficulty_ocr_confusions_and_split_boxes(self):
+        cases = [
+            ("难度Ⅰ", 1),
+            ("难度Ⅱ", 2),
+            ("难度Ⅲ", 3),
+            ("难度Ⅳ", 4),
+            ("难度Ⅴ", 5),
+            ("难度Ⅵ", 6),
+            ("难度Ⅶ", 7),
+            ("难度Ⅷ", 8),
+            ("难度11", 2),
+            ("难度ll", 2),
+            ("难度Il", 2),
+            ("难度lI", 2),
+            ("难度||", 2),
+            ("难度111", 3),
+            ("难度lll", 3),
+            ("难度|||", 3),
+            ("难度 1V", 4),
+            ("难度 V1", 6),
+            ("难度 Vll", 7),
+            ("难度 V111", 8),
+            ("难度：I|开始竞秘", 1),
+            ("难度：II|开始竞秘", 2),
+            ("难度|II", 2),
+            ("难度：|11", 2),
+            ("难度|公共休息室", 2),
+            ("难度：IX", None),
+            ("难度：10", None),
+            ("门外人大厅|公共休息室|静默廊道", None),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(runner._selected_difficulty(text), expected)
+
+        # 相邻 OCR 框：难度与罗马数字/混淆字符/关卡名分框
+        split_cases = [
+            ([L("难度", 1460, 157), L("II", 1525, 157)], 2),
+            ([L("难度：", 1460, 157), L("11", 1525, 157)], 2),
+            ([L("难度", 1460, 157), L("||", 1525, 157)], 2),
+            ([L("难度", 1460, 157), L("Ⅲ", 1525, 157)], 3),
+            ([L("难度", 1460, 157), L("公共休息室", 1580, 157)], 2),
+            # 单框内 OCR 竖线混淆
+            ([L("难度 ||", 1492, 157)], 2),
+            ([L("难度 I|", 1492, 157)], 2),
+            ([L("难度 |", 1492, 157)], 1),
+        ]
+        for lines, expected in split_cases:
+            with self.subTest(lines=[x["t"] for x in lines]):
+                self.assertEqual(
+                    runner._selected_difficulty(runner._text(lines), lines),
+                    expected,
+                )
+
+    def test_difficulty_detail_area_wins_over_left_list_and_unicode_noise(self):
+        lines = [
+            L("门外人大厅", 190, 200),
+            L("公共休息室", 190, 320),
+            L("静默廊道", 190, 440),
+            L("未解锁", 190, 440),
+            L("难度：", 1460, 157),
+            L("Ⅲ", 1525, 157),
+            L("静默廊道", 1620, 240),
+        ]
+        self.assertEqual(
+            runner._selected_difficulty(runner._text(lines), lines),
+            3,
+        )
+
+        # Ambiguous left-side names alone never stand in for the right detail.
+        left_only = lines[:4]
+        self.assertIsNone(
+            runner._selected_difficulty(runner._text(left_only), left_only),
+        )
+
+    def test_difficulty_dynamic_point_and_no_change_stop(self):
+        r = CardGameRunner(self.s, difficulty="II", state_dir=self._tmp.name)
+        custom_lines = [
+            L("红藤秘弈", 145, 49),
+            L("关卡选择", 159, 76),
+            L("门外人大厅", 215, 220),
+            L("公共休息室", 218, 355),
+            L("静默廊道", 220, 490),
+            L("难度I", 1492, 157),
+        ]
+        self.assertEqual(r._difficulty_point(2, custom_lines), (218, 355))
+        # 无匹配时回退到硬编码坐标
+        self.assertEqual(r._difficulty_point(2), (158, 288))
+        # 仅标签/罗马数字框也能定位
+        label_lines = [L("难度：Ⅱ", 205, 340), L("II", 205, 340)]
+        self.assertEqual(r._difficulty_point(2, label_lines), (205, 340))
+        roman_lines = [L("11", 210, 345)]
+        self.assertEqual(r._difficulty_point(2, roman_lines), (210, 345))
+        # 单独的“1”不误匹配成罗马 I
+        self.assertEqual(r._difficulty_point(1, [L("1", 210, 220)]), (158, 177))
+
+        # 点击后画面无变化：有界重试 2 次并安全报错，不死循环
+        stuck = page(custom_lines)
+        self.s.set_page(stuck)
+        with self.assertRaisesRegex(CardGameExit, "画面未变化"):
+            r._select_difficulty(custom_lines, runner._text(custom_lines))
+        self.assertEqual(self.s.clicks, [(218.0, 355.0, 0.2), (218.0, 355.0, 0.2)])
+
+        # 左侧有多个关卡名导致无法识别当前选中时，若左侧存在目标框仍应主动点选第 2 关
+        s2 = FakeSession(state_dir=self._tmp.name)
+        r2 = CardGameRunner(s2, difficulty="Auto Max", state_dir=self._tmp.name)
+        r2._cleared_progress = (1, 3)
+        ambiguous = [
+            L("门外人大厅", 215, 220),
+            L("公共休息室", 218, 355),
+            L("静默廊道", 220, 490),
+        ]
+        confirmed_l2 = page(ambiguous + [L("难度", 1460, 157), L("II", 1525, 157)])
+        ambiguous_page = page(
+            ambiguous,
+            on_click=lambda fake, x, y: fake.set_page(confirmed_l2) if (x, y) == (218.0, 355.0) else None,
+        )
+        s2.set_page(ambiguous_page)
+        out = r2._select_difficulty(ambiguous, runner._text(ambiguous))
+        self.assertEqual(s2.clicks, [(218.0, 355.0, 0.2)])
+        self.assertEqual(runner._selected_difficulty(runner._text(out), out), 2)
+
     def test_character_selection_cycles_to_requested_character(self):
         second = page([L("库拉蒂", 300, 200), L("挑战", 1600, 900)])
         first = page([L("红蔷薇", 300, 200), L("挑战", 1600, 900)])
