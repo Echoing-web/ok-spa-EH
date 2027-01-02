@@ -25,8 +25,8 @@ from src.task_control import is_task_cancel, task_is_disabled
 logger = Logger.get_logger(__name__)
 
 # The rest of the app is 16:10 capable; this calibrated panel reader is 16:9 only.
-FATAL_READER_REASONS = {"aspect", "capture", "capture_timeout", "paused"}
-_SKIP_RECOVERY_REASONS = {"capture_timeout", "paused"}
+FATAL_READER_REASONS = {"aspect", "capture", "capture_timeout"}
+_SKIP_RECOVERY_REASONS = {"capture_timeout"}
 
 
 def _resolve_frame_timeout(config) -> float:
@@ -49,9 +49,6 @@ def _reader_error_message(reason):
     if reason == "aspect":
         return ("The captured client area is not 16:9; this calibrated estate reader "
                 "stopped without input.")
-    if reason == "paused":
-        return ("The game remained paused or unfocused while waiting for a frame; "
-                "stopped without input (paused).")
     if reason == "capture_timeout":
         return ("Timed out waiting for a game frame; stopped without input "
                 "(capture_timeout).")
@@ -410,9 +407,11 @@ class AutoEstateTask(ForegroundGuard, MyBaseTask):
         if run.outcome != "stopped" and self._is_stopped():
             run.abort("stopped", "The task was stopped before the final report.")
         if not run.home:
-            if self._skip_recovery and run.outcome != "stopped":
+            if run.outcome == "stopped":
+                pass
+            elif self._skip_recovery:
                 run.notes.append(
-                    "Skipped shared recovery because frame capture was paused or timed out; "
+                    "Skipped shared recovery because frame capture timed out; "
                     "no cleanup input was sent."
                 )
             else:

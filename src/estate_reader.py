@@ -216,49 +216,68 @@ class EstateReader:
                              {ONE_KEY: button_point(buttons, ONE_KEY, ONE_KEY_REGION)})
 
     def _capture_frame(self, timeout=None):
-        """Fetch one frame with a wall-clock bound and pause/stop awareness."""
+        """Fetch one frame with a pause-aware active timeout and stop guard."""
         task = self.task
         if _task_stopped(task):
             return None, "stopped"
         limit = self.frame_timeout if timeout is None else max(0.0, float(timeout))
         if limit <= 0.0:
-            return None, "paused" if timing_paused(task) else "capture_timeout"
-        deadline = time.monotonic() + limit
-
-        # Wait out pause on a wall-clock budget instead of entering
-        # active_next_frame / check_enabled(), where a frozen ActiveClock loops
-        # indefinitely while paused or unfocused.
-        while timing_paused(task):
             if _task_stopped(task):
                 return None, "stopped"
-            remaining = deadline - time.monotonic()
-            if remaining <= 0.0:
-                return None, "paused"
-            time.sleep(min(_FRAME_POLL_INTERVAL, remaining))
+            return None, "capture_timeout"
 
+        def _wait_unpaused():
+            while timing_paused(task):
+                if _task_stopped(task):
+                    return False
+                time.sleep(_FRAME_POLL_INTERVAL)
+            return not _task_stopped(task)
+
+        def _wait_event(done_event, remaining_budget):
+            last_tick = time.monotonic()
+            while True:
+                if _task_stopped(task):
+                    self._capture_inflight = None
+                    return "stopped", remaining_budget
+                if timing_paused(task):
+                    if not _wait_unpaused():
+                        self._capture_inflight = None
+                        return "stopped", remaining_budget
+                    last_tick = time.monotonic()
+                    continue
+                if done_event.is_set():
+                    return "ready", remaining_budget
+                now = time.monotonic()
+                remaining_budget -= max(0.0, now - last_tick)
+                last_tick = now
+                if remaining_budget <= 0.0:
+                    return "capture_timeout", 0.0
+                if done_event.wait(timeout=min(_FRAME_POLL_INTERVAL, remaining_budget)):
+                    return "ready", remaining_budget
+
+        # Wait out pause without consuming the active frame timeout budget so
+        # focus loss or manual pause never turns into a terminal failure.
+        if not _wait_unpaused():
+            return None, "stopped"
+
+        remaining = limit
         # Avoid spawning extra daemon threads if an earlier capture is still hung.
         inflight = self._capture_inflight
         if inflight is not None:
-            done = inflight["done"]
-            while not done.wait(
-                timeout=min(_FRAME_POLL_INTERVAL, max(0.0, deadline - time.monotonic()))
-            ):
-                if _task_stopped(task):
-                    return None, "stopped"
-                if time.monotonic() >= deadline:
-                    return None, "paused" if timing_paused(task) else "capture_timeout"
+            status, remaining = _wait_event(inflight["done"], remaining)
+            if status != "ready":
+                return None, status
             self._capture_inflight = None
             if _task_stopped(task):
                 return None, "stopped"
-            if time.monotonic() >= deadline:
-                return None, "paused" if timing_paused(task) else "capture_timeout"
 
+        if not _wait_unpaused():
+            return None, "stopped"
         fetch = _resolve_next_frame(task)
         if fetch is None:
             return None, "capture"
-        remaining = deadline - time.monotonic()
         if remaining <= 0.0:
-            return None, "paused" if timing_paused(task) else "capture_timeout"
+            return None, "capture_timeout"
         pass_timeout = _accepts_time_out(fetch)
         done = threading.Event()
         outcome = {}
@@ -278,15 +297,10 @@ class EstateReader:
         self._capture_inflight = {"done": done, "thread": thread}
         thread.start()
 
-        while True:
-            wait_s = min(_FRAME_POLL_INTERVAL, max(0.0, deadline - time.monotonic()))
-            if done.wait(timeout=wait_s):
-                self._capture_inflight = None
-                break
-            if _task_stopped(task):
-                return None, "stopped"
-            if time.monotonic() >= deadline:
-                return None, "paused" if timing_paused(task) else "capture_timeout"
+        status, remaining = _wait_event(done, remaining)
+        if status != "ready":
+            return None, status
+        self._capture_inflight = None
 
         error = outcome.get("error")
         if error is not None:
