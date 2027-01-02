@@ -70,6 +70,19 @@ class HotelReturnedHomeHeaderTests(unittest.TestCase):
         )
         self.assertFalse(hotel_vision.returned_home(view))
 
+    def test_header_whitespace_split_handles_todo_and_hotel_titles(self):
+        for header, expected in (
+            ("待 办 事 项\n希尔伯特 旅馆", False),
+            ("希尔伯特 旅馆", True),
+            ("希尔伯特\n旅馆", True),
+        ):
+            with self.subTest(header=header):
+                view = Mock(text_scale=1.0)
+                view.text.side_effect = lambda region, scale=1.0, h=header: (
+                    h if region == hotel_vision.HEADER else ""
+                )
+                self.assertIs(hotel_vision.returned_home(view), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

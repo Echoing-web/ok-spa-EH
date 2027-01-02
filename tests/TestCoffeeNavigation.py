@@ -491,6 +491,44 @@ class ExitConfirmTests(unittest.TestCase):
         self.assertAlmostEqual(click_fn.call_args.args[2], 640 / 1080, places=4)
         self.assertEqual(task.ocr.call_count, 2)
 
+    def test_exit_modal_guard_rejection_returns_guard_without_click(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = FramesTask({"dialog": frame}, "dialog")
+        task.ocr = Mock(return_value=self._exit_boxes())
+        guard_calls = iter([(True, "", ""), (False, "guard", "blocked")])
+        task._input_guard_check = lambda: next(guard_calls)
+        first_fail = NavigationResult(False, UNKNOWN, UNKNOWN, (), "unrecognized_page", "dialog")
+        with patch.object(navigation.daily_navigation, "return_home",
+                          return_value=first_fail), \
+                patch.object(navigation, "click_task_relative") as click_fn:
+            result = navigation.leave_workshop(task)
+        self.assertFalse(result.returned_home)
+        self.assertEqual(result.reason, "guard")
+        click_fn.assert_not_called()
+
+    def test_exit_modal_transient_single_frame_does_not_click(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = FramesTask({"dialog": frame}, "dialog")
+        task.ocr = Mock(side_effect=[self._exit_boxes(), []])
+        first_fail = NavigationResult(False, UNKNOWN, UNKNOWN, (), "unrecognized_page", "dialog")
+        with patch.object(navigation.daily_navigation, "return_home",
+                          return_value=first_fail), \
+                patch.object(navigation, "click_task_relative") as click_fn:
+            result = navigation.leave_workshop(task)
+        self.assertIs(result, first_fail)
+        self.assertEqual(task.ocr.call_count, 2)
+        click_fn.assert_not_called()
+
+    def test_exit_modal_cancellation_propagates(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = FramesTask({"dialog": frame}, "dialog")
+        task.ocr = Mock(side_effect=TaskDisabledException("cancelled during modal ocr"))
+        first_fail = NavigationResult(False, UNKNOWN, UNKNOWN, (), "unrecognized_page", "dialog")
+        with patch.object(navigation.daily_navigation, "return_home",
+                          return_value=first_fail):
+            with self.assertRaises(TaskDisabledException):
+                navigation.leave_workshop(task)
+
 
 if __name__ == "__main__":
     unittest.main()
