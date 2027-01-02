@@ -100,6 +100,8 @@ def client(frame):
 
 _LOGGER = logging.getLogger(__name__)
 _UID_REDACT_RE = re.compile(r"(?i)UID\s*[:：]?\s*\d+")
+_UID_LABEL_RE = re.compile(r"(?i)^UID\s*[:：]?$")
+_PURE_DIGITS_RE = re.compile(r"^\d{5,}$")
 _WALLET_REGION = (1420, 25, 1740, 110)
 _WALLET_PRIMARY_SLOTS = ((1460, 1587), (1612, 1735))
 _WALLET_FALLBACK_SLOTS = ((1440, 1600), (1600, 1755))
@@ -108,11 +110,41 @@ _WALLET_FALLBACK_Y = (34, 88)
 
 
 def _format_wallet_diag(words):
+    raw_list = list(words or ())
+    uid_label_centers = []
+    for box in raw_list:
+        raw_text = str(getattr(box, "name", "") or "").strip()
+        if _UID_LABEL_RE.match(raw_text) or (
+            "uid" in raw_text.lower() and not _UID_REDACT_RE.search(raw_text)
+        ):
+            uid_label_centers.append(_center(box))
+
     cleaned = []
-    for box in words or ():
-        text = _UID_REDACT_RE.sub("UID:****", str(getattr(box, "name", "") or ""))
+    prev_was_uid_label = False
+    for box in raw_list:
+        raw_text = str(getattr(box, "name", "") or "")
         cx, cy = _center(box)
+        stripped = raw_text.strip()
+        is_uid_label = bool(
+            _UID_LABEL_RE.match(stripped)
+            or ("uid" in stripped.lower() and not _UID_REDACT_RE.search(stripped))
+        )
+        if _UID_REDACT_RE.search(raw_text):
+            text = _UID_REDACT_RE.sub("UID:****", raw_text)
+        elif is_uid_label:
+            text = "UID:****"
+        elif _PURE_DIGITS_RE.match(stripped) and (
+            prev_was_uid_label
+            or any(
+                abs(cy - uy) <= 28 and 0 <= (cx - ux) <= 240
+                for ux, uy in uid_label_centers
+            )
+        ):
+            text = "****"
+        else:
+            text = raw_text
         cleaned.append(f"{text}@({round(cx)},{round(cy)})")
+        prev_was_uid_label = is_uid_label
     return cleaned
 
 

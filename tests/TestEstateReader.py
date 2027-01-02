@@ -400,5 +400,89 @@ class TestEstateReaderAssistReport(unittest.TestCase):
         self.assertTrue(971 <= report.buttons[ONE_KEY][1] <= 1005)
 
 
+    def test_fill_balance_resolves_dead_zone_and_preserves_existing_values(self):
+        from src.estate_reader import (
+            _WALLET_FALLBACK_SLOTS,
+            _WALLET_FALLBACK_Y,
+            _fill_balance,
+        )
+
+        # Center x=1595 sits in the 1587..1612 dead zone of primary slots,
+        # while fallback slots cover (1440..1600) and (1600..1755).
+        words = [
+            Box(1575, 45, 40, 24, 0.95, "12,345"),
+            Box(1660, 45, 50, 24, 0.95, "67890"),
+        ]
+        filled = _fill_balance(
+            (None, None), words, _WALLET_FALLBACK_SLOTS,
+            _WALLET_FALLBACK_Y[0], _WALLET_FALLBACK_Y[1],
+        )
+        self.assertEqual(filled, (12345, 67890))
+        # Existing left value is preserved even if new words carry a different left token.
+        kept = _fill_balance(
+            (999, None), words, _WALLET_FALLBACK_SLOTS,
+            _WALLET_FALLBACK_Y[0], _WALLET_FALLBACK_Y[1],
+        )
+        self.assertEqual(kept, (999, 67890))
+
+    def test_read_balance_retries_3x_padded_scan_when_primary_misses_one_side(self):
+        calls = []
+
+        class RetryTask:
+            def ocr(self, frame=None, threshold=0.75, **kwargs):
+                calls.append(frame.shape[:2])
+                if len(calls) == 1:
+                    # Primary 2.5x scan returns only the left balance.
+                    return [Box(200, 70, 60, 25, 0.95, "5000")]
+                # Second call is 3.0x padded retry: return right balance in scaled crop coords.
+                # Region starts at (1420, 25); padded dx=10, dy=5; zoom=3.0.
+                # Target center in 1920x1080: x=1670 -> crop x = (1670 - 1420 + 10) * 3 = 780
+                # y=60 -> crop y = (60 - 25 + 5) * 3 = 120
+                return [Box(750, 108, 60, 24, 0.95, "8888")]
+
+        reader = EstateReader(RetryTask(), 0.75)
+        frame = np.full((1080, 1920, 3), 200, dtype=np.uint8)
+        balance = reader._read_balance(frame)
+        self.assertEqual(balance, (5000, 8888))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(reader.last_wallet_diag, ())
+
+    def test_scan_raw_wallet_maps_720p_coordinates_back_to_1080p_reference(self):
+        class RawTask:
+            def ocr(self, frame=None, threshold=0.75, **kwargs):
+                # 720p sx=1280/1920=2/3, sy=720/1080=2/3.
+                # x0=round(1420*2/3)=947, y0=round(25*2/3)=17, dx=10, dy=5, zoom=2.0.
+                # For ref (1520, 60): raw (1013.3, 40) -> bordered (76.3, 28) -> scaled (152.7, 56).
+                return [Box(132.7, 46.0, 40.0, 20.0, 0.95, "43210")]
+
+        reader = EstateReader(RawTask(), 0.75)
+        raw_720p = np.full((720, 1280, 3), 180, dtype=np.uint8)
+        boxes = reader._scan_raw_wallet(raw_720p)
+        self.assertEqual(len(boxes), 1)
+        cx = boxes[0].x + boxes[0].width / 2
+        cy = boxes[0].y + boxes[0].height / 2
+        self.assertAlmostEqual(cx, 1520.0, delta=3.0)
+        self.assertAlmostEqual(cy, 60.0, delta=3.0)
+        self.assertEqual(boxes[0].name, "43210")
+
+    def test_format_wallet_diag_redacts_single_and_split_box_uid(self):
+        from src.estate_reader import _format_wallet_diag
+
+        words = [
+            Box(100, 1000, 140, 24, 0.95, "UID: 987654321"),
+            Box(300, 1000, 50, 24, 0.95, "UID:"),
+            Box(360, 1002, 110, 24, 0.95, "123456789"),
+            Box(1500, 50, 60, 24, 0.95, "54321"),
+        ]
+        formatted = _format_wallet_diag(words)
+        joined = " ".join(formatted)
+        self.assertNotIn("987654321", joined)
+        self.assertNotIn("123456789", joined)
+        self.assertIn("UID:****", joined)
+        self.assertIn("****@(415,1014)", joined)
+        # Normal wallet balance far from UID label is preserved.
+        self.assertIn("54321@(1530,62)", joined)
+
+
 if __name__ == "__main__":
     unittest.main()
