@@ -12,6 +12,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from src.image_io import safe_imread
 from src.template_vision import best_template_match
 
 
@@ -407,7 +408,7 @@ class StoryVision:
         cached = self._templates.get(filename)
         if cached is not None:
             return cached
-        template = cv2.imread(str(self.anchor_dir / filename), cv2.IMREAD_GRAYSCALE)
+        template = safe_imread(self.anchor_dir / filename, cv2.IMREAD_GRAYSCALE)
         if template is None or template.size == 0:
             raise FileNotFoundError(f"missing story anchor template: {self.anchor_dir / filename}")
         self._templates[filename] = template

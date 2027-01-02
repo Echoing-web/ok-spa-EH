@@ -16,6 +16,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from src.image_io import safe_imread
+
 
 _CANVAS_WIDTH = 2304
 _BATTLE_ASSETS = Path(__file__).resolve().parent.parent / "assets" / "battle"
@@ -264,7 +266,7 @@ def _prepare_frame(frame):
 
 @lru_cache(maxsize=None)
 def _locked_template_mask(path):
-    template = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    template = safe_imread(path, cv2.IMREAD_COLOR)
     if template is None:
         raise FileNotFoundError(f"locked reticle template is missing: {path}")
     return (template.max(axis=2) > _TEMPLATE_WHITE_LEVEL).astype(np.float32)
@@ -273,7 +275,7 @@ def _locked_template_mask(path):
 @lru_cache(maxsize=None)
 def _locked_shape_template(path):
     """Return the grayscale high-pass shape of a locked-reticle template."""
-    template = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    template = safe_imread(path, cv2.IMREAD_GRAYSCALE)
     if template is None:
         raise FileNotFoundError(f"locked reticle template is missing: {path}")
     gray = template.astype(np.float32)
@@ -283,7 +285,7 @@ def _locked_shape_template(path):
 @lru_cache(maxsize=None)
 def _hud_anchor_template(path, rows=None, columns=None):
     """Return a cached high-pass template for one fixed HUD anchor."""
-    patch = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    patch = safe_imread(path, cv2.IMREAD_GRAYSCALE)
     if patch is None:
         raise FileNotFoundError(f"combat HUD anchor template is missing: {path}")
     gray = patch.astype(np.float32)
@@ -523,7 +525,7 @@ def find_combat_hud(frame, threshold=_DEFAULT_HUD_THRESHOLD):
 
 @lru_cache(maxsize=None)
 def _pending_template(path):
-    patch = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    patch = safe_imread(path, cv2.IMREAD_GRAYSCALE)
     if patch is None:
         raise FileNotFoundError(f"pending target template is missing: {path}")
     local = patch.astype(np.float32)
@@ -668,7 +670,7 @@ def find_pending_marker(frame, threshold=_DEFAULT_PENDING_THRESHOLD):
 
 @lru_cache(maxsize=None)
 def _prompt_template(path):
-    patch = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    patch = safe_imread(path, cv2.IMREAD_GRAYSCALE)
     if patch is None:
         raise FileNotFoundError(f"prompt template is missing: {path}")
     gray = cv2.GaussianBlur(

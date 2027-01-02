@@ -26,6 +26,7 @@ import cv2
 import numpy as np
 
 from src.daily_rewards_reader import HEIGHT, RewardsReader, WIDTH, gray
+from src.image_io import safe_imread
 
 ACTIVITY_TITLE = "城中大事"
 ACTIVITY_READY = "待领取"
@@ -102,7 +103,7 @@ MAIL_ENTRY_BOX = (.7109, .2639, .7735, .3403)  # x1, y1, x2, y2 as frame fractio
 
 @lru_cache(maxsize=8)
 def _mail_entry_template(width, height):
-    raw = cv2.imread(str(MAIL_ENTRY_TEMPLATE), cv2.IMREAD_GRAYSCALE)
+    raw = safe_imread(MAIL_ENTRY_TEMPLATE, cv2.IMREAD_GRAYSCALE)
     if raw is None or raw.size == 0 or width <= 0 or height <= 0:
         return None
     tw = max(1, round(raw.shape[1] * width / 1920))
@@ -114,7 +115,7 @@ def _mail_entry_template(width, height):
 
 @lru_cache(maxsize=64)
 def _template(key, width, height):
-    raw = cv2.imread(str(_TEMPLATE_DIR / _MAIL_TEMPLATES[key]), cv2.IMREAD_GRAYSCALE)
+    raw = safe_imread(_TEMPLATE_DIR / _MAIL_TEMPLATES[key], cv2.IMREAD_GRAYSCALE)
     if raw is None or raw.size == 0 or min(raw.shape) < 4 or width <= 0 or height <= 0:
         return None
     tw = max(1, round(raw.shape[1] * width / 1920))
