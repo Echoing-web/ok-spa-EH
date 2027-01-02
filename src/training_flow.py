@@ -1371,6 +1371,10 @@ class _RewardTimeout(RuntimeError):
     """A deadline elapsed before an input or while waiting for a frame."""
 
 
+class _EntryNotConfirmedError(RuntimeError):
+    """Raised when initial entry wait cannot confirm a known training page."""
+
+
 class TrainingFlow:
     """Drive one training run from a confirmed page to a verified reward page."""
 
@@ -1857,15 +1861,22 @@ class TrainingFlow:
             if not callable(ocr_method):
                 return ()
             try:
-                return ocr_method(frame=frame, log=False, screenshot=False) or ()
+                return ocr_method(
+                    frame=frame, threshold=0.75, log=False, screenshot=False,
+                ) or ()
             except TypeError:
-                return ocr_method(frame=frame) or ()
+                try:
+                    return ocr_method(frame=frame, log=False, screenshot=False) or ()
+                except TypeError:
+                    return ocr_method(frame=frame) or ()
 
         try:
             return nav_hub.recover_to_world(
                 _NavSession(),
                 ocr_fn=_ocr,
                 hit_factory=make_hit,
+                step_timeout=12.0,
+                loading_timeout=20.0,
                 guard=self.guard,
                 clock=self.clock,
             )
@@ -1885,12 +1896,15 @@ class TrainingFlow:
             "difficulty", "enter", "battle", "result",
         } | panel_pages
         try:
-            view = self.wait(
-                entry_pages | {"gate_walk"}, 8,
-                reason="未确认历练入口或下一页", recover_entry=True)
-        except RuntimeError as exc:
-            if str(exc) != "未确认历练入口或下一页":
+            try:
+                view = self.wait(
+                    entry_pages | {"gate_walk"}, 8,
+                    reason="未确认历练入口或下一页", recover_entry=True)
+            except RuntimeError as exc:
+                if str(exc) == "未确认历练入口或下一页":
+                    raise _EntryNotConfirmedError(str(exc)) from exc
                 raise
+        except _EntryNotConfirmedError:
             # Unknown page or unexpected overlay: try one bounded safe recovery
             # via nav_hub, then re-verify an entry page before failing.
             self._recover_entry_to_world()
@@ -2355,12 +2369,8 @@ class TrainingFlow:
                             # never auto-click login_reward claim overlays mid-fight.
                             if prompt is not None and prompt.kind == "mode_switch":
                                 if dialog_clicks >= 2:
-                                    dialog_name = {
-                                        "mode_switch": "「模式切换」确认框",
-                                        "login_reward": "登录奖励弹窗",
-                                    }.get(prompt.kind, prompt.kind)
                                     raise RuntimeError(
-                                        f"历练战斗被{dialog_name}遮挡，点击「{prompt.label}」后仍未关闭；"
+                                        f"历练战斗被「模式切换」确认框遮挡，点击「{prompt.label}」后仍未关闭；"
                                         "已释放攻击输入"
                                     )
                                 self._click((round(prompt.x * 1920),

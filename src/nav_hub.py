@@ -1,15 +1,30 @@
 """Shared navigation hub: unified screen classification and safe recovery.
 
 This module intentionally stays near the bottom of the dependency graph
-(stdlib, ``cv2``, ``numpy``, ``src.frame_geometry``, ``src.keybindings`` and
-lazy ``src.game_language`` OCR canonicalization) so ``daily_navigation``,
-``activity_nav``, ``blocking_dialogs``, ``hotel``, ``training_flow`` and task
-entry points can reuse a single safety/classification layer without import
-cycles.
+(stdlib, ``cv2``, ``numpy``, ``src.frame_geometry``, ``src.keybindings``, lazy
+``src.game_language`` OCR canonicalization, and lazy ``src.blocking_dialogs``
+dialog parsing) so ``daily_navigation``, ``activity_nav``, ``hotel``,
+``training_flow`` and task entry points can reuse a single safety/classification
+layer without import cycles.
+
+Compatibility & convergence rationale (AGENTS framework-first contract):
+* ``src.daily_navigation.return_home`` only covers explicit caller-supplied
+  action tables (e.g. Estate back-out chains) and cannot classify Omnipotent
+  Affairs hub pages or perform cross-mode modal safety checks without circular
+  imports; ``src.activity_nav`` is scoped to activity-specific entry flows.
+* ``nav_hub`` reuses ``src.game_language`` for English/multilingual OCR
+  canonicalization and ``src.blocking_dialogs.parse_blocking_dialog`` for
+  blocking modal detection (e.g. ``mode_switch``), and enforces the same
+  fail-closed contract as ``docs/recovery.md`` (never pressing Back on
+  ``UNKNOWN`` frames).
+* Convergence condition: once ``daily_navigation`` and ``activity_nav`` adopt
+  ``nav_hub.classify_screen`` as their shared classifier, duplicate per-task
+  modal/reward classifiers can be retired into this single module.
 
 Safety invariants:
 * Never click confirm on any exit, purchase, recharge, gacha, refill, redeem
   or spending modal.  Dangerous modals halt immediately with ``NavHubError``.
+* Never press Back on ``UNKNOWN`` frames (aligned with ``docs/recovery.md``).
 * Never send blind ``Esc`` presses during black/loading transition frames;
   pause the step timer and wait up to ``loading_timeout`` instead.
 * Omnipotent Affairs (``城中动向 → 万能事务``) recognition combines the
@@ -545,9 +560,12 @@ def _default_ocr_fn(session) -> Callable | None:
     if callable(task_ocr):
         def _call(frame):
             try:
-                return task_ocr(frame=frame) or ()
+                return task_ocr(frame=frame, threshold=0.75) or ()
             except TypeError:
-                return task_ocr(frame) or ()
+                try:
+                    return task_ocr(frame=frame) or ()
+                except TypeError:
+                    return task_ocr(frame) or ()
         return _call
     return None
 
@@ -735,7 +753,24 @@ def classify_screen(
         # Always run dangerous-modal detection before trusting any positive
         # activity/template match so a confirmation dialog covering the HUD
         # cannot bypass the safety guard.
-        cached_items = _safe_ocr_call(ocr_fn, norm)
+        try:
+            raw_boxes = ocr_fn(norm) or ()
+        except Exception:
+            raw_boxes = ()
+        try:
+            from src.blocking_dialogs import MODE_SWITCH, parse_blocking_dialog
+
+            prompt = parse_blocking_dialog(raw_boxes, width, height)
+        except Exception:
+            prompt = None
+        if prompt is not None and prompt.kind == MODE_SWITCH:
+            return ScreenState(
+                ScreenKind.MODAL_CONFIRM,
+                confidence=0.95,
+                label="模式切换",
+                reason="检测到阻塞确认框（模式切换）",
+            )
+        cached_items = _canonicalize_ocr_items(_coerce_ocr_items(raw_boxes))
         risk = is_dangerous_modal(cached_items, width=width)
         if risk is not None:
             return ScreenState(
@@ -1117,6 +1152,7 @@ def open_omnipotent_mode(
             last_tick = now_after_recover
             step_deadline = now_after_recover + float(step_timeout)
             loading_deadline = now_after_recover + float(loading_timeout)
+            retries.clear()
             continue
 
         raise NavHubError(
