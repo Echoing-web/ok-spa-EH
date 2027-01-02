@@ -267,6 +267,37 @@ class TestSafetyClassification(unittest.TestCase):
         )
         self.assertEqual(state.kind, ScreenKind.IN_ACTIVITY)
 
+    def test_template_hit_and_in_activity_cannot_bypass_dangerous_modal(self):
+        frame = make_frame()
+        danger_ocr = [{"t": "确认购买", "cx": 960, "cy": 540}, {"t": "取消", "cx": 800, "cy": 700}]
+
+        def hit_reward(key, *_args, **_kwargs):
+            if key in ("obtained", "close_text"):
+                return (960, 980)
+            return None
+
+        tpl_state = classify_screen(frame, ocr_fn=lambda _f: danger_ocr, hit_fn=hit_reward)
+        self.assertEqual(tpl_state.kind, ScreenKind.MODAL_CONFIRM)
+        self.assertIn("购买", tpl_state.label)
+
+        act_state = classify_screen(
+            frame,
+            ocr_fn=lambda _f: danger_ocr,
+            is_in_activity=lambda _f: True,
+        )
+        self.assertEqual(act_state.kind, ScreenKind.MODAL_CONFIRM)
+        self.assertIn("购买", act_state.label)
+
+    def test_english_dangerous_modal_stops_without_input(self):
+        session = ScriptedSession(
+            [make_frame()],
+            ocr_seq=[[{"t": "Exit Game", "cx": 960, "cy": 540}]],
+        )
+        with self.assertRaises(NavHubError) as caught:
+            recover_to_world(session, ocr_fn=session.ocr)
+        self.assertIn("退出游戏", str(caught.exception))
+        self.assertEqual(session.actions, [])
+
 
 class TestRecoveryAndOpenMode(unittest.TestCase):
     def test_recover_to_world_halts_immediately_on_dangerous_modal(self):
@@ -361,6 +392,54 @@ class TestRecoveryAndOpenMode(unittest.TestCase):
                 self.assertIn("暂未接入", res.reason)
                 self.assertEqual(session.actions[0], ("press", "esc"))
                 self.assertEqual(len(session.actions), 4)
+
+    def test_recover_to_world_unknown_stops_without_pressing_back(self):
+        session = ScriptedSession(
+            [make_frame()],
+            ocr_seq=[[{"t": "完全未知文本", "cx": 960, "cy": 540}]],
+        )
+        with self.assertRaises(NavHubError) as caught:
+            recover_to_world(session, ocr_fn=session.ocr)
+        self.assertIn("unknown", str(caught.exception))
+        self.assertEqual(session.actions, [])
+
+    def test_open_omnipotent_mode_caps_reward_overlay_clicks(self):
+        reward_ocr = [{"t": "已获得", "cx": 960, "cy": 240}, {"t": "点击空白处关闭", "cx": 960, "cy": 980}]
+        session = ScriptedSession([make_frame()], ocr_seq=[reward_ocr])
+        with self.assertRaises(NavHubError) as caught:
+            open_omnipotent_mode("coffee", session, ocr_fn=session.ocr)
+        self.assertIn("3", str(caught.exception))
+        self.assertEqual(len(session.actions), 3)
+        self.assertTrue(all(a[0] == "click" for a in session.actions))
+
+    def test_open_omnipotent_mode_resets_budget_after_recovery(self):
+        todo_ocr = [{"t": "待办事项", "cx": 120, "cy": 60}]
+        world_ocr = [{"t": "H", "cx": 335, "cy": 55}, {"t": "Esc", "cx": 1840, "cy": 100}]
+        menu_ocr = [{"t": "待办事项", "cx": 300, "cy": 300}, {"t": "背包", "cx": 300, "cy": 400}, {"t": "城中动向", "cx": 450, "cy": 600}]
+        trends_ocr = [{"t": "城中动向", "cx": 150, "cy": 60}, {"t": "万能事务", "cx": 960, "cy": 400}]
+        hub_ocr = hub_ocr_lines()
+        coffee_map = [{"t": "咖啡工坊", "cx": 1480, "cy": 60}, {"t": "快速移动", "cx": 1620, "cy": 985}]
+        session = ScriptedSession(
+            [make_frame()] * 6,
+            ocr_seq=[todo_ocr, world_ocr, menu_ocr, trends_ocr, hub_ocr, coffee_map],
+        )
+
+        # Simulate recover_to_world consuming more time than outer step_timeout (0.5s).
+        orig_recover = nav_hub.recover_to_world
+
+        def slow_recover(*args, **kwargs):
+            res = orig_recover(*args, **kwargs)
+            session.time += 4.0
+            return res
+
+        nav_hub.recover_to_world = slow_recover
+        try:
+            res = open_omnipotent_mode("coffee", session, ocr_fn=session.ocr, step_timeout=3.0)
+        finally:
+            nav_hub.recover_to_world = orig_recover
+
+        self.assertEqual(res.kind, ScreenKind.ACTIVITY_MAP)
+        self.assertEqual(res.label, "coffee")
 
 
 if __name__ == "__main__":

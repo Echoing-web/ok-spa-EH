@@ -1,9 +1,11 @@
 """Shared navigation hub: unified screen classification and safe recovery.
 
 This module intentionally stays near the bottom of the dependency graph
-(stdlib, ``cv2``, ``numpy``, ``src.frame_geometry`` and ``src.keybindings``)
-so ``activity_nav``, ``hotel``, ``training_flow`` and task entry points can
-all reuse it without introducing import cycles.
+(stdlib, ``cv2``, ``numpy``, ``src.frame_geometry``, ``src.keybindings`` and
+lazy ``src.game_language`` OCR canonicalization) so ``daily_navigation``,
+``activity_nav``, ``blocking_dialogs``, ``hotel``, ``training_flow`` and task
+entry points can reuse a single safety/classification layer without import
+cycles.
 
 Safety invariants:
 * Never click confirm on any exit, purchase, recharge, gacha, refill, redeem
@@ -486,11 +488,30 @@ def _normalize_frame(frame: np.ndarray | None) -> tuple[np.ndarray | None, int, 
         return frame, w, h
 
 
+def _canonicalize_ocr_items(items: list[_OcrItem]) -> list[_OcrItem]:
+    """Translate English OCR items to canonical Chinese via game_language."""
+    if not items:
+        return items
+    try:
+        from src import game_language
+        translate = game_language.canonicalize_text
+    except Exception:
+        return items
+    translated_items: list[_OcrItem] = []
+    for item in items:
+        translated = translate(item.text)
+        if translated and translated != item.text:
+            translated_items.append(_OcrItem(translated, item.cx, item.cy, item.has_point))
+        else:
+            translated_items.append(item)
+    return translated_items
+
+
 def _safe_ocr_call(ocr_fn: Callable | None, frame: np.ndarray) -> list[_OcrItem]:
     if ocr_fn is None or frame is None:
         return []
     raw = ocr_fn(frame)
-    return _coerce_ocr_items(raw)
+    return _canonicalize_ocr_items(_coerce_ocr_items(raw))
 
 
 def _find_text_point(
@@ -709,8 +730,21 @@ def classify_screen(
     if norm is None:
         return ScreenState(ScreenKind.LOADING, confidence=1.0, reason="无效画面帧")
 
-    # Check positive in-activity match before generic modal keyword checks so
-    # in-game labels (e.g. card descriptions mentioning 消耗) never false-block.
+    cached_items: list[_OcrItem] | None = None
+    if ocr_fn is not None:
+        # Always run dangerous-modal detection before trusting any positive
+        # activity/template match so a confirmation dialog covering the HUD
+        # cannot bypass the safety guard.
+        cached_items = _safe_ocr_call(ocr_fn, norm)
+        risk = is_dangerous_modal(cached_items, width=width)
+        if risk is not None:
+            return ScreenState(
+                ScreenKind.MODAL_CONFIRM,
+                confidence=0.95,
+                label=risk,
+                reason=f"检测到敏感确认框（{risk}）",
+            )
+
     if is_in_activity is not None and bool(is_in_activity(norm)):
         return ScreenState(ScreenKind.IN_ACTIVITY, confidence=0.95, reason="已处于目标玩法界面")
 
@@ -725,7 +759,7 @@ def classify_screen(
                 return delegated
         return ScreenState(ScreenKind.UNKNOWN, reason="模板未命中且未提供 OCR")
 
-    items = _safe_ocr_call(ocr_fn, norm)
+    items = cached_items if cached_items is not None else _safe_ocr_call(ocr_fn, norm)
     state = _classify_with_ocr(items, width, height)
     if state.kind == ScreenKind.UNKNOWN and fallback_classifier is not None:
         delegated = fallback_classifier(norm)
@@ -878,8 +912,10 @@ def recover_to_world(
             if unknown_streak < 2:
                 session.sleep(poll_interval)
                 continue
-        else:
-            unknown_streak = 0
+            raise NavHubError(
+                "无法识别当前界面（unknown），已停止且未发送返回"
+            )
+        unknown_streak = 0
 
         if back_presses >= max_back_presses:
             raise NavHubError(
@@ -948,6 +984,7 @@ def open_omnipotent_mode(
     step_deadline = start + float(step_timeout)
     loading_deadline = start + float(loading_timeout)
     retries: dict[str, int] = {}
+    reward_clicks = 0
     recovered = False
 
     while True:
@@ -991,9 +1028,13 @@ def open_omnipotent_mode(
             )
 
         if state.kind == ScreenKind.REWARD_OVERLAY:
+            if reward_clicks >= 3:
+                raise NavHubError("奖励浮层连续关闭 3 次仍未消失，已停止")
             guard()
             tx, ty = _scale_click_point(state.point or (960, 980), click_ref_size)
             session.click(tx, ty)
+            reward_clicks += 1
+            _log(session, f"安全关闭奖励浮层 ({reward_clicks}/3)")
             session.sleep(0.5)
             continue
 
@@ -1072,6 +1113,10 @@ def open_omnipotent_mode(
                 guard=guard,
                 clock=clock,
             )
+            now_after_recover = float(clock())
+            last_tick = now_after_recover
+            step_deadline = now_after_recover + float(step_timeout)
+            loading_deadline = now_after_recover + float(loading_timeout)
             continue
 
         raise NavHubError(
