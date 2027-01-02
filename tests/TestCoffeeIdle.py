@@ -1064,7 +1064,7 @@ class TestAutoCoffeeTaskSettings(unittest.TestCase):
             action, _why = decide_refill_modal(parse_modal_words(**base))
             self.assertEqual(action, "cancel", override)
 
-    def test_balance_wide_fallback_reads_unclipped_settlement_and_lobby_balance(self):
+    def test_balance_wide_fallback_reads_lobby_and_peak_balance(self):
         from src.coffee import bill, reward
 
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -1074,10 +1074,9 @@ class TestAutoCoffeeTaskSettings(unittest.TestCase):
             lambda region: {
                 (864, 372, 1054, 450): ("获得道具",),
                 (1190, 900, 1384, 953): ("消耗：20",),
-                (895, 574, 1026, 657): ("1/1",),
+                (895, 574, 1026, 657): ("1/1", "耗费空闲行程"),
                 (895, 705, 1034, 768): ("20000",),
                 (1228, 958, 1346, 1012): ("领取奖励",),
-                (899, 534, 1026, 648): ("1/1",),
                 **lobby_reads,
             }.get(tuple(region), ()),
             expected_cost=20,
@@ -1087,35 +1086,12 @@ class TestAutoCoffeeTaskSettings(unittest.TestCase):
             frame,
             lambda region: {
                 bill.PEAK_BALANCE_WIDE_REGION: ("268/300",),
-                bill.PEAK_FRACTION_REGION: ("9/9",),
+                bill.PEAK_FRACTION_REGION: ("9/9", "耗费空闲行程"),
                 bill.PEAK_COINS_REGION: ("18000",),
                 bill.PEAK_COST_REGION: ("消耗：18",),
             }.get(tuple(region), ()),
         )
-        self.assertEqual(peak.energy, 268)
-        self.assertEqual(peak.cap, 300)
-
-
-
-    def test_refill_forbidden_words_checked_in_buttons_and_cross_counts(self):
-        for override in (
-            {"confirm_words": ("确认购买",)},
-            {"cancel_words": ("续订",)},
-            {"count_words": ("拥有1月卡",)},
-            {"desc_words": ("消耗 1 行程计划表 兑换次数:2",)},
-            {"desc_words": ("消耗 2 行程计划表 兑换次数:1",)},
-        ):
-            base = dict(
-                title_words=("空闲行程补充",),
-                desc_words=("消耗 1 行程计划表 补充 60 空闲行程",),
-                cancel_words=("取消",),
-                confirm_words=("确认",),
-                count_words=("拥有2",),
-                energy_words=("50/300",),
-            )
-            base.update(override)
-            action, _why = decide_refill_modal(parse_modal_words(**base))
-            self.assertEqual(action, "cancel", override)
+        self.assertEqual(peak, bill.PeakBill(268, 300, 9, 9, 18, 18000, False))
 
     def test_balance_wide_fallback_reads_unclipped_settlement_and_lobby_balance(self):
         from src.coffee import bill, reward

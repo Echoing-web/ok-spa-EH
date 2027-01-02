@@ -5,10 +5,13 @@ limit is reached.  The generic daily page classifier does not know the coffee
 receipt or workshop-menu screens, so queued coffee runs need their own page
 evidence before the shared recovery driver may send the back key.
 
-This module only classifies pages and delegates every frame read, guard,
-action and fresh-frame confirmation to :func:`src.daily_navigation.return_home`.
-It never runs or rewrites the coffee engine, never clicks a claim/exit/start
-button, and never sleeps or loops on its own.
+This module classifies coffee pages and delegates normal back-key recovery and
+fresh-frame confirmation to :func:`src.daily_navigation.return_home`.  When
+leaving the workshop lands on the exact ``结束经营 / 是否退出咖啡工坊？``
+confirmation modal, it verifies the modal across two fresh frames under the
+input guards, clicks the unique ``退出`` button, and hands verification back
+to :func:`src.daily_navigation.return_home`.  It never runs or rewrites the
+coffee engine and never clicks claim/start/purchase controls.
 """
 from __future__ import annotations
 
@@ -215,6 +218,12 @@ def detect_exit_confirm(frame, *, task=None) -> tuple[int, int] | None:
     return None
 
 
+def _guard_passed(result) -> bool:
+    if isinstance(result, tuple):
+        return bool(result[0]) if result else False
+    return bool(result)
+
+
 def _guard_ok(task) -> bool:
     if task_is_disabled(task):
         return False
@@ -225,10 +234,8 @@ def _guard_ok(task) -> bool:
     if callable(fg) and not fg():
         return False
     check = getattr(task, "_input_guard_check", None)
-    if callable(check):
-        ok, _reason, _detail = daily_navigation._decision(check())
-        if not ok:
-            return False
+    if callable(check) and not _guard_passed(check()):
+        return False
     return True
 
 
