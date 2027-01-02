@@ -316,7 +316,10 @@ class TestAdminModeWidgets(unittest.TestCase):
                     'message_zh': '简中回退提示',
                     'message_en': 'English should not appear in zh_TW',
                 })
-                assert tw_status.indicator.toolTip() == '简中回退提示'
+                # Missing message_zh_tw falls back to zh_TW _COPY tooltip, never Simplified or English.
+                assert tw_status.indicator.toolTip() == admin_ui._COPY['zh_TW']['standard_tip']
+                assert tw_status.indicator.toolTip() != '简中回退提示'
+                assert tw_status.indicator.toolTip() != 'English should not appear in zh_TW'
                 tw_status.deleteLater()
 
             poll_host = Host()

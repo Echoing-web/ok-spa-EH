@@ -100,11 +100,11 @@ def _copy() -> dict[str, str]:
 
 
 def _localized_uipi_message(status: dict) -> str:
-    """Pick UIPI diagnostic text without falling back from Traditional Chinese to English."""
+    """Pick UIPI diagnostic text for the active UI language without cross-script fallback."""
     if uses_simplified_chinese_ui():
         return str(status.get("message_zh") or "")
     if uses_traditional_chinese_ui():
-        return str(status.get("message_zh_tw") or status.get("message_zh") or "")
+        return str(status.get("message_zh_tw") or "")
     return str(status.get("message_en") or "")
 
 
